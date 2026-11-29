@@ -83,7 +83,12 @@ def test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata(tmp_p
 
     assert trusted_tests.main() == 0
     result = json.loads((tmp_path / "repair-test-result.json").read_text(encoding="utf-8"))
-    assert result["status"] == "PASS"
+    # Oracle verified completion, but without a runner signing key there is no
+    # independent attestation: status stays UNKNOWN (never PASS).
+    assert result["status"] == "UNKNOWN"
+    assert result["attestation"] is None
+    assert result["completion"]["status"] == "COMPLETE"
+    assert any("signing key" in r for r in result["completion"]["unknown_reasons"])
     assert result["results"][0]["returncode"] == 0
     assert result["isolation"]["source_checkout_git_metadata"] == "NOT_EXPOSED"
     assert result["isolation"]["environment"] == "ALLOWLIST_ONLY"

@@ -23,7 +23,7 @@ def _git(root: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=root, text=True, capture_output=True, check=True).stdout.strip()
 
 
-def _case(tmp_path, monkeypatch):
+def _hmac_case(tmp_path, monkeypatch):
     monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "test-authority-attestation-secret")
     monkeypatch.setenv("AIOS_PROVIDER_SIGNING_KEYS", SIGNING_KEYS_JSON)
     monkeypatch.setenv("AIOS_PROVIDER_KEYRING", KEYRING_JSON)
@@ -98,10 +98,103 @@ def _case(tmp_path, monkeypatch):
     return aios, kwargs, effect
 
 
+T_NOW = None
+
+
+def _ed_keys():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from core.provider_ed25519 import Ed25519ReceiptSigner
+    from core.trusted_test_evidence import TestRunnerSigner
+    provider = Ed25519ReceiptSigner("repo_patch", Ed25519PrivateKey.generate())
+    runner = TestRunnerSigner(Ed25519PrivateKey.generate())
+    return provider, runner
+
+
+def _attested_test(runner, *, repository, run_id, base, patch, **overrides):
+    from core.trusted_test_evidence import build_statement, inventory_digest
+    inventory = ["tests/test_repaired.py::test_repaired_value"]
+    completion = {"status": "COMPLETE", "verdict": "PASS", "reasons": [],
+                  "base_inventory_count": 1, "base_inventory_digest": inventory_digest(inventory),
+                  "collected": 1, "passed": 1, "failed": 0, "skipped": 0}
+    completion.update(overrides.pop("completion", {}))
+    statement = build_statement(
+        repository=repository, run_id=run_id, base_sha=base, base_tree="b" * 40, patch_digest=patch,
+        test_config_digest="c" * 64, base_inventory=inventory,
+        environment={"runner": "test", "os_sandbox": "REQUIRED_AND_USED"},
+        completion=completion, stdout="1 passed", stderr="", junit_xml=b"<testsuite tests='1'/>",
+        **overrides)
+    attestation = runner.sign(statement)
+    return {"status": statement["status"], "run_id": run_id, "repository": repository,
+            "base_sha": base, "patch_digest": patch, "attestation": attestation}
+
+
+def _case(tmp_path, monkeypatch):
+    """Promotable chain: Ed25519 repo_patch receipt + Ed25519 runner attestation."""
+    from core.effect_authority import create_effect, dispatch, observe
+    from core.provider_ed25519 import ED25519_KEYRING_ENV
+    from core.trusted_test_evidence import TEST_RUNNER_KEYRING_ENV
+    provider, runner = _ed_keys()
+    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "test-authority-attestation-secret")
+    monkeypatch.setenv("AIOS_PROVIDER_KEYRING", KEYRING_JSON)
+    monkeypatch.setenv(ED25519_KEYRING_ENV, json.dumps({"repo_patch": {
+        "key_id": provider.key_id, "public_key": provider.public_key_hex, "revoked": False}}))
+    monkeypatch.setenv(TEST_RUNNER_KEYRING_ENV, json.dumps({runner.key_id: {
+        "public_key": runner.public_key_hex, "revoked": False}}))
+    base, run_id, repository, actor = "1" * 40, 731042, "owner/repo", "ci-repair-worker"
+    aios = tmp_path / "authority-store"
+    aios.mkdir()
+    registry = CapabilityRegistry()
+    registry.register(Capability("repo_patch", "1", "AIOS", "external_effect",
+                                 inputs=("patch",), outputs=("observation",), status="ACTIVE"))
+    registry.persist(aios, actor=actor)
+    policy_digest = persist_policy(aios, {
+        "policy_type": "GOVERNING_POLICY", "task": "ci-repair", "allowed_effects": ["external_effect"],
+    })
+    contract = {
+        "contract_type": CONTRACT_TYPE, "task_id": f"ci-repair-{run_id}", "scope": "repository",
+        "actor": actor, "capabilities": ["repo_patch@1"],
+        "input_digest": "sha256:" + __import__("hashlib").sha256(
+            f"ci-failure:{repository}:{run_id}:{base}".encode()).hexdigest(),
+        "allowed_effects": ["external_effect"], "evidence_required": ["OBSERVED"],
+        "max_attempts": 3, "terminal_states": ["OBSERVED_SUCCESS", "OBSERVED_FAILURE"],
+        "policy_digest": policy_digest,
+    }
+    stored = persist_contract(aios, contract)
+    permit = persist_permit(aios, stored, issuer="ci-repair-test-authority")
+    files = [{"path": "module.py", "content": "VALUE = 2\n"}]
+    effect = create_effect(str(aios), stored["contract_id"], f"repair-test:{run_id}:1", actor,
+                           permit["permit_id"], "external_effect")
+    attempt_id = effect["effect_id"] + ":attempt:1"
+    effect = dispatch(str(aios), effect["effect_id"], actor, attempt_id, "repo_patch")
+    raw = {"patch_digest": patch_digest(files), "base_sha": base, "changed": [
+        {"path": "module.py", "content_sha256": __import__("hashlib").sha256(b"VALUE = 2\n").hexdigest()}]}
+    auth = provider.sign(effect=effect, attempt_id=attempt_id, provider_operation_id="repo_patch:op-1",
+                         outcome="OBSERVED_SUCCESS", observation=raw)
+    observe(str(aios), effect["effect_id"], actor, "OBSERVED_SUCCESS", {
+        "effect_id": effect["effect_id"], "attempt_id": attempt_id, "provider": "repo_patch",
+        "provider_operation_id": "repo_patch:op-1", "observation": raw, "authentication": auth})
+    proposal = {"schema": 2, "run_id": run_id, "repository": repository, "base_sha": base, "attempt": 1,
+                "files": files}
+    test = _attested_test(runner, repository=repository, run_id=run_id, base=base, patch=patch_digest(files))
+    kwargs = dict(
+        contract_id=stored["contract_id"], permit_id=permit["permit_id"], actor=actor,
+        repository=repository, run_id=run_id, base_sha=base,
+        effects=[{"attempt": 1, "effect_id": effect["effect_id"]}], proposals=[proposal], test=test,
+    )
+    kwargs["_runner"] = runner
+    return aios, kwargs, effect
+
+
+def _call(aios, kwargs):
+    kw = {k: v for k, v in kwargs.items() if not k.startswith("_")}
+    return reconcile_repair(aios, **kw)
+
+
 def test_repair_reconcile_accepts_verified_full_chain(tmp_path, monkeypatch):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     assert kwargs["test"]["status"] == "PASS"
-    result = reconcile_repair(aios, **kwargs)
+    result = _call(aios, kwargs)
+    assert result["attestation_id"].startswith("TA-")
     assert result["status"] == "RECONCILED"
     assert result["effects"][0]["state"] == "OBSERVED_SUCCESS"
     assert result["changed_paths"] == ["module.py"]
@@ -114,18 +207,53 @@ def test_repair_reconcile_rejects_unknown_effect_even_if_tests_pass(tmp_path, mo
     record["state"] = "UNKNOWN"
     path.write_text(json.dumps(record), encoding="utf-8")
     with pytest.raises(TransitionError, match="not OBSERVED_SUCCESS"):
-        reconcile_repair(aios, **kwargs)
+        _call(aios, kwargs)
+
+
+def test_load_effects_rejects_direct_unsigned_observed_state(tmp_path, monkeypatch):
+    from core.external_effect import load_effects
+    from core.mutation import commit_batch
+    aios, kwargs, effect = _hmac_case(tmp_path, monkeypatch)
+    path = aios / _effect_rel(effect["effect_id"])
+    forged = json.loads(path.read_text(encoding="utf-8"))
+    forged["state"] = "OBSERVED_SUCCESS"
+    forged.pop("provider_observation", None)
+    commit_batch(str(aios), [(_effect_rel(effect["effect_id"]), forged)])
+    with pytest.raises(TransitionError, match="persisted observed effect has no provider receipt"):
+        load_effects(str(aios))
+    from core.gateway_effect_adapter import _load_persisted_effect
+    with pytest.raises(TransitionError, match="persisted observed effect has no provider receipt"):
+        _load_persisted_effect(str(aios), effect["effect_id"])
+
+
+def test_repair_reconcile_rejects_expired_provider_receipt(tmp_path, monkeypatch):
+    aios, kwargs, effect = _case(tmp_path, monkeypatch)
+    observed = json.loads((aios / _effect_rel(effect["effect_id"])).read_text(encoding="utf-8"))
+    expires_at = observed["provider_observation"]["provider_authentication"]["expires_at"]
+    import core.effect_authority as effect_authority
+    monkeypatch.setattr(effect_authority.time, "time", lambda: float(expires_at) + 1.0)
+    with pytest.raises(TransitionError, match="provider receipt has expired"):
+        _call(aios, kwargs)
 
 
 def test_repair_reconcile_rejects_changed_proposal_after_receipt(tmp_path, monkeypatch):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     kwargs["proposals"][0]["files"][0]["content"] = "VALUE = 999\n"
     with pytest.raises(TransitionError, match="does not bind the proposal patch/base"):
-        reconcile_repair(aios, **kwargs)
+        _call(aios, kwargs)
 
 
 def test_repair_reconcile_rejects_tampered_test_evidence(tmp_path, monkeypatch):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
-    kwargs["test"]["results"][0]["returncode"] = 1
-    with pytest.raises(TransitionError, match="test command is not trusted"):
+    kwargs["test"]["attestation"]["statement"]["completion"]["failed"] = 1
+    with pytest.raises(TransitionError, match="signature is invalid"):
+        _call(aios, kwargs)
+
+
+def test_repair_reconcile_rejects_self_attested_hmac_receipt_and_unsigned_pass(tmp_path, monkeypatch):
+    """Previously accepted: in-process HMAC receipt + forged PASS JSON with recomputed SHA-256."""
+    aios, kwargs, _ = _hmac_case(tmp_path, monkeypatch)
+    assert kwargs["test"]["status"] == "PASS"
+    assert kwargs["test"]["digest"] == compute_test_evidence_digest(kwargs["test"])
+    with pytest.raises(TransitionError, match="not asymmetrically signed"):
         reconcile_repair(aios, **kwargs)

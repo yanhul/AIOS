@@ -56,10 +56,12 @@ def receipt_digest(observation) -> str:
 
 
 def ed25519_payload(*, key_id, receipt_id, effect_id, contract_id, permit_id, attempt_id, provider,
-                    provider_operation_id, outcome, observation, issued_at, expires_at) -> bytes:
-    """Canonical bytes signed by the workload and rebuilt by the verifier from trusted state."""
+                    provider_operation_id, outcome, observation, issued_at, expires_at, store_id) -> bytes:
+    """Canonical bytes signed by the workload and rebuilt by the verifier from trusted state.
+
+    ``store_id`` binds the receipt to one authority store (cross-store replay)."""
     return canonical_json({
-        "type": ED25519_RECEIPT_TYPE, "algorithm": ED25519_ALGORITHM, "key_id": key_id,
+        "type": ED25519_RECEIPT_TYPE, "algorithm": ED25519_ALGORITHM, "key_id": key_id, "store_id": store_id,
         "receipt_id": receipt_id, "effect_id": effect_id, "contract_id": contract_id,
         "permit_id": permit_id, "attempt_id": attempt_id, "provider": provider,
         "provider_operation_id": provider_operation_id, "outcome": outcome,
@@ -164,7 +166,8 @@ class Ed25519ReceiptSigner:
             key_id=self.key_id, receipt_id=auth["receipt_id"], effect_id=effect["effect_id"],
             contract_id=auth["contract_id"], permit_id=auth["permit_id"], attempt_id=attempt_id,
             provider=self.provider, provider_operation_id=provider_operation_id, outcome=outcome,
-            observation=observation, issued_at=issued_at, expires_at=auth["expires_at"])
+            observation=observation, issued_at=issued_at, expires_at=auth["expires_at"],
+            store_id=effect.get("store_id"))
         auth["signature"] = self._key.sign(payload).hex()
         return auth
 

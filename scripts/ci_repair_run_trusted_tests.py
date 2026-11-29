@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""Run candidate tests with a minimal environment and an optional mandatory OS sandbox."""
+"""Run candidate tests in an OS sandbox with an independent completion oracle.
+
+PASS is emitted only when (a) the candidate ran under a different UID than
+the runner, (b) the out-of-process completion oracle verified a complete run
+of the trusted base inventory, and (c) the runner signed an Ed25519
+attestation with a key the sandboxed UID cannot read. Otherwise UNKNOWN.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 
+from core import trusted_test_evidence as tte
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
 
 
@@ -43,28 +51,6 @@ def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
     return env
 
 
-def _run_pytest(command: list[str], *, cwd: Path, env: dict[str, str],
-                timeout: int, require_os_sandbox: bool, sandbox_root: Path) -> subprocess.CompletedProcess:
-    if not require_os_sandbox:
-        return subprocess.run(command, cwd=cwd, text=True, capture_output=True,
-                              timeout=timeout, check=False, env=env)
-
-    # The trusted-test process receives a fresh UID, PID namespace and network
-    # namespace. It cannot inspect host processes or reach external services.
-    # Missing sudo/unshare/setpriv or namespace support is a hard failure.
-    sandbox_path = "/usr/sbin:/usr/bin:/sbin:/bin"
-    allowed = [f"{key}={value}" for key, value in sorted(env.items())]
-    isolated = [
-        "sudo", "-n", "env", "-i", f"PATH={sandbox_path}", f"HOME={env['HOME']}",
-        "unshare", "--net", "--pid", "--mount-proc", "--fork",
-        "setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
-        "env", "-i", f"PATH={env['PATH']}", *allowed,
-        *command,
-    ]
-    return subprocess.run(isolated, cwd=cwd, text=True, capture_output=True,
-                          timeout=timeout, check=False)
-
-
 def main() -> int:
     run_id = int(os.environ["AIOS_REPAIR_RUN_ID"])
     base = os.environ["AIOS_REPAIR_SHA"]
@@ -88,21 +74,33 @@ def main() -> int:
             files[item["path"]] = item["content"]
     expected_patch = patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])
 
-    command = [sys.executable, "-m", "pytest", "-q"]
     repo_root = Path.cwd().resolve()
     require_sandbox = os.environ.get("AIOS_REPAIR_REQUIRE_OS_SANDBOX") == "1"
-    returncode = 1
-    stdout = ""
-    stderr = ""
+    unknown_reasons: list[str] = []
+    protected = sorted(path for path in files if tte.is_protected_test_path(path))
+    if protected:
+        # Immutable test inventory/configuration: a candidate may not edit tests.
+        unknown_reasons.append(f"candidate patch modifies protected test paths: {protected}")
+    signer = _load_runner_signer(unknown_reasons) if require_sandbox else None
+    if not require_sandbox:
+        unknown_reasons.append("OS sandbox not required: candidate shares the runner UID; no attestation")
+
+    completion = {"status": "INCOMPLETE", "verdict": "UNKNOWN", "reasons": ["not run"]}
+    run = {"returncode": None, "timed_out": False, "stdout": "", "stderr": "", "junit_xml": None}
+    base_inventory: list[str] = []
+    test_config = ""
+    base_tree = ""
     with tempfile.TemporaryDirectory(prefix="aios-repair-tests-") as temp_dir:
         temp_root = Path(temp_dir)
+        base_root = temp_root / "base"
         test_root = temp_root / "repo"
         home = temp_root / "home"
         tmp = temp_root / "tmp"
-        test_root.mkdir()
-        home.mkdir()
-        tmp.mkdir()
+        oracle_dir = temp_root / "oracle"
+        for d in (base_root, test_root, home, tmp):
+            d.mkdir()
         os.chmod(temp_root, 0o755)
+        tte.install_oracle_plugin(oracle_dir)
 
         # Export only the trusted base tree, not a Git worktree. The test process
         # therefore has no .git pointer into the secret-bearing apply checkout.
@@ -114,11 +112,15 @@ def main() -> int:
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_TERMINAL_PROMPT": "0",
         }
+        base_tree = subprocess.run(["git", "rev-parse", f"{base}^{{tree}}"], cwd=repo_root, env=git_env,
+                                   text=True, capture_output=True, check=True).stdout.strip()
         with archive_path.open("wb") as archive_file:
             subprocess.run(["git", "archive", "--format=tar", base], cwd=repo_root,
                            env=git_env, stdout=archive_file, check=True)
-        with tarfile.open(archive_path, "r:") as archive:
-            archive.extractall(test_root, filter="data")
+        for target_root in (base_root, test_root):
+            with tarfile.open(archive_path, "r:") as archive:
+                archive.extractall(target_root, filter="data")
+        test_config = _test_config_digest(base_root)
 
         for path, content in files.items():
             relative = Path(path)
@@ -138,49 +140,74 @@ def main() -> int:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
 
-        test_env = _trusted_test_env(
-            test_root=test_root, home=home, tmp=tmp,
-            run_id=run_id, repository=repository,
-        )
         if require_sandbox:
             # The namespace process drops to nobody. Give it write access only to
-            # its private extracted source tree, HOME and TMPDIR.
+            # its private extracted source trees, HOME and TMPDIR. The oracle
+            # plugin directory stays runner-owned and read-only.
             os.chmod(home, 0o700)
             os.chmod(tmp, 0o700)
-            subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(test_root),
+            subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(base_root), str(test_root),
                             str(home), str(tmp)], check=True, capture_output=True, text=True)
         try:
-            proc = _run_pytest(command, cwd=test_root, env=test_env, timeout=900,
-                               require_os_sandbox=require_sandbox, sandbox_root=temp_root)
-            returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            returncode = 124
-            stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            stderr += "\\ntrusted test command timed out after 900 seconds"
+            base_env = _trusted_test_env(test_root=base_root, home=home, tmp=tmp,
+                                         run_id=run_id, repository=repository)
+            inv_run = tte.run_pytest_with_oracle(
+                _launch_prefix(require_sandbox, base_env), python=sys.executable, cwd=base_root,
+                env=base_env, oracle_dir=oracle_dir, extra_args=["--collect-only"], timeout=300)
+            try:
+                base_inventory = tte.collect_inventory(inv_run)
+            except tte.TestEvidenceUnknown as exc:
+                unknown_reasons.append(str(exc))
+            test_env = _trusted_test_env(test_root=test_root, home=home, tmp=tmp,
+                                         run_id=run_id, repository=repository)
+            run = tte.run_pytest_with_oracle(
+                _launch_prefix(require_sandbox, test_env), python=sys.executable, cwd=test_root,
+                env=test_env, oracle_dir=oracle_dir, junit_path=tmp / "junit.xml", timeout=900)
+            completion = tte.evaluate_completion(
+                records=run["records"], base_inventory=base_inventory, returncode=run["returncode"],
+                timed_out=run["timed_out"], junit_xml=run["junit_xml"])
         finally:
             if require_sandbox:
                 # Restore ownership so TemporaryDirectory can securely remove the tree.
                 owner = f"{os.getuid()}:{os.getgid()}"
-                subprocess.run(["sudo", "-n", "chown", "-R", owner,
+                subprocess.run(["sudo", "-n", "chown", "-R", owner, str(base_root),
                                 str(test_root), str(home), str(tmp)],
                                check=True, capture_output=True, text=True)
 
+    isolation = {
+        "environment": "ALLOWLIST_ONLY",
+        "source_checkout_git_metadata": "NOT_EXPOSED",
+        "os_sandbox": "REQUIRED_AND_USED" if require_sandbox else "NOT_REQUIRED_FOR_LOCAL_TEST",
+        "network": "DENIED" if require_sandbox else "NOT_ISOLATED",
+        "uid": 65534 if require_sandbox else os.getuid(),
+        "pid_namespace": "ISOLATED" if require_sandbox else "NOT_ISOLATED",
+    }
+    stdout, stderr = run["stdout"], run["stderr"]
+    attestation = None
+    status = "UNKNOWN"
+    if not unknown_reasons and signer is not None and completion.get("status") == "COMPLETE":
+        statement = tte.build_statement(
+            repository=repository, run_id=run_id, base_sha=base, base_tree=base_tree,
+            patch_digest=expected_patch, test_config_digest=test_config, base_inventory=base_inventory,
+            environment={"runner": "aios-ci-trusted-test-runner/2", "python": sys.version.split()[0],
+                         "platform": sys.platform, **isolation},
+            completion=completion, stdout=stdout, stderr=stderr, junit_xml=run["junit_xml"])
+        attestation = signer.sign(statement)
+        status = statement["status"]
+    completion = dict(completion)
+    completion["unknown_reasons"] = list(unknown_reasons)
+
     result = {
-        "status": "PASS" if returncode == 0 else "FAIL", "run_id": run_id,
+        "status": status, "run_id": run_id,
         "repository": repository, "base_sha": base,
         "patch_digest": expected_patch,
-        "isolation": {
-            "environment": "ALLOWLIST_ONLY",
-            "source_checkout_git_metadata": "NOT_EXPOSED",
-            "os_sandbox": "REQUIRED_AND_USED" if require_sandbox else "NOT_REQUIRED_FOR_LOCAL_TEST",
-            "network": "DENIED" if require_sandbox else "NOT_ISOLATED",
-            "uid": 65534 if require_sandbox else os.getuid(),
-            "pid_namespace": "ISOLATED" if require_sandbox else "NOT_ISOLATED",
-        },
-        "evidence_refs": [f"test:0:{returncode}"],
+        "completion": completion,
+        "isolation": isolation,
+        "attestation": attestation,
+        "evidence_refs": [f"test:0:{run['returncode']}"],
         "results": [{
-            "command": command, "returncode": returncode,
+            "command": list(tte.TRUSTED_TEST_COMMAND), "returncode": run["returncode"],
+            "timed_out": run["timed_out"],
             "stdout_sha256": hashlib.sha256(stdout.encode("utf-8")).hexdigest(),
             "stderr_sha256": hashlib.sha256(stderr.encode("utf-8")).hexdigest(),
             "stdout_tail": stdout[-4000:], "stderr_tail": stderr[-4000:],
@@ -188,9 +215,55 @@ def main() -> int:
     }
     result["digest"] = compute_test_evidence_digest(result)
     Path("repair-test-result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
-    print(json.dumps({"status": result["status"], "returncode": returncode,
-                      "patch_digest": expected_patch, "isolation": result["isolation"]}))
+    print(json.dumps({"status": result["status"], "returncode": run["returncode"],
+                      "completion": completion.get("status"), "patch_digest": expected_patch,
+                      "isolation": result["isolation"]}))
     return 0
+
+
+def _launch_prefix(require_os_sandbox: bool, env: dict[str, str]) -> list[str]:
+    if not require_os_sandbox:
+        return []
+    # The trusted-test process receives a fresh UID, PID namespace and network
+    # namespace. It cannot inspect host processes or reach external services.
+    # Missing sudo/unshare/setpriv or namespace support is a hard failure.
+    return [
+        "sudo", "-n", "env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={env['HOME']}",
+        "unshare", "--net", "--pid", "--mount-proc", "--fork",
+        "setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
+    ]
+
+
+def _load_runner_signer(reasons: list[str]):
+    path = os.environ.get(tte.TEST_RUNNER_KEY_PATH_ENV)
+    if not path:
+        reasons.append("no trusted test-runner signing key configured; evidence cannot be attested")
+        return None
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        reasons.append(f"test-runner signing key unavailable: {exc}")
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid == 65534
+            or info.st_uid != os.geteuid()):
+        reasons.append("test-runner signing key must be a private file owned by the runner UID")
+        return None
+    try:
+        return tte.TestRunnerSigner.from_pem_file(path)
+    except (OSError, ValueError) as exc:
+        reasons.append(f"test-runner signing key is unusable: {type(exc).__name__}")
+        return None
+
+
+def _test_config_digest(base_root: Path) -> str:
+    entries = []
+    for path in sorted(base_root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            rel = path.relative_to(base_root).as_posix()
+            if tte.is_protected_test_path(rel):
+                entries.append([rel, hashlib.sha256(path.read_bytes()).hexdigest()])
+    body = {"files": entries, "command": list(tte.TRUSTED_TEST_COMMAND), "oracle": tte.PLUGIN_SHA256}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 if __name__ == "__main__":
