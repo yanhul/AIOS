@@ -40,7 +40,29 @@ provider and a CI runner key/sandbox exist (see Residual risks). Code paths fail
 
 ## F6/F7 test evidence (`core/trusted_test_evidence.py`, `scripts/ci_repair_run_trusted_tests.py`)
 
-* Completion oracle: runner-owned plugin (loaded first, `python -P`, autoload disabled) emits
+> **PR #184 independent audit (on 3c1d976): F7 BLOCKED, contained.** Candidate *source* code
+> (no protected path touched) forged a fully consistent PASS for a failing suite in five ways:
+> registering a hook wrapper on the live `Config` (via `gc`), rebinding the oracle's `_emit`,
+> shadowing the `pytest` package through `PYTHONPATH` (`-P` only drops cwd), a `sitecustomize.py`
+> executed before the oracle, and a `.pytest.ini` (`addopts = -p <plugin>`). With a runner key
+> configured, the sandboxed runner **signed** that forged PASS and `verify_test_attestation`
+> accepted it. The in-process oracle is therefore a crash/truncation detector, not a trust boundary.
+>
+> Enforced now:
+> * the runner records `environment.oracle_isolation = IN_PROCESS_WITH_CANDIDATE` and never signs
+>   (UNKNOWN reason "F7"); the verifier rejects any statement without
+>   `oracle_isolation = INDEPENDENT_PROCESS` — a claim no runner in this repository can make;
+> * the test interpreter starts as `python -I <runner-owned bootstrap>`: no `PYTHONPATH`, cwd or user
+>   site; pytest and the oracle are imported before the candidate tree is appended to `sys.path`;
+> * protected paths add `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `sitecustomize.py`,
+>   `usercustomize.py`, `*.pth`, and top-level `pytest`/`_pytest`/`pluggy`/`py`/`iniconfig`/`packaging`
+>   and the oracle/bootstrap names; `oracle_plugin_sha256` covers plugin + bootstrap.
+>
+> Unblocking F7 requires an oracle that observes outcomes outside the candidate interpreter
+> (e.g. per-test verdicts computed by a separate trusted process from artefacts the candidate
+> cannot write). Not available here; not faked.
+
+* Completion oracle: runner-owned plugin (loaded first, `python -I` bootstrap, autoload disabled) emits
   nonce-tagged start/collected/report/finish records on a dup of the original stderr; nonce arrives
   over stdin. The runner requires a complete, consistent lifecycle, the trusted base inventory
   (collected from the unpatched base tree), matching exit status and JUnit totals. Otherwise UNKNOWN.
@@ -55,7 +77,24 @@ provider and a CI runner key/sandbox exist (see Residual risks). Code paths fail
 
 1. Same-UID/root attacker on the store or runner host: out of scope.
 2. Power-loss durability: not tested (only exception injection and SIGKILL).
-3. A deliberate in-process forger can introspect interpreter memory and forge oracle records;
-   the oracle defeats premature exit/crash/truncation, not this.
-4. Runtime receipt/attestation expiry is enforced at reconcile time (live clock).
+3. F7: any candidate code in the test interpreter can forge oracle records with ordinary Python
+   (not only "memory introspection"). Contained by the never-sign / verifier gate above; F7 BLOCKED.
+4. Runtime receipt/attestation expiry is enforced on every load and at reconcile and publish time
+   (live clock). Consequence: an OBSERVED effect stops loading once its receipt expires (<= 1 h) and
+   publish must happen within the attestation TTL. Retained fail-closed (see below).
+6. Pre-commit crash (journal-less `batch-<id>`) quarantines the store until operator review, although
+   the protocol makes that state unambiguous. Availability cost, not an integrity gap.
+7. Attestations are not bound to a store identity; an attestation for the same repository/run/base/
+   patch could be consumed once in each of two stores. Each store still needs its own Ed25519 receipts.
+8. `base_tree`, `test_config_digest`, `inventory_digest` and `environment` are runner-asserted; the
+   verifier checks format, not an independent recomputation.
+
+## Receipt expiry state model (proposal, not implemented)
+
+Distinguish (a) verifying a new receipt (live clock, as now), (b) loading a durable observation,
+(c) authorizing a new side effect (live clock, as now). (b) could verify signature and bindings with
+`now = observed_at`, where `observed_at` is written into the create-once consumption ledger in the
+same journaled batch and checked `issued_at - skew <= observed_at <= expires_at`. `observed_at` would
+be store-owner asserted, i.e. no stronger than the store itself; it is not implemented because it
+cannot be proven safer than the current fail-closed behaviour without an independent time anchor.
 5. No CI attestation exists yet; `ci-autonomous-repair.yml` jobs remain disabled (`if: false`).

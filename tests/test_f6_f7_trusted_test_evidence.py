@@ -3,6 +3,9 @@
 #                base inventory, bound to repository/run/base/patch/command/config. Everything
 #                else is UNKNOWN; exit code zero alone is never PASS.
 # AIOS-REGRESSION: F6 (forgeable unkeyed result JSON) and F7 (os._exit(0) false success).
+# AIOS-OWNER: security/L5-F3-F4-F6-F7 remediation (PR #184)
+# AIOS-BASELINE: 3c1d976 asserted a signed PASS from the in-process oracle; tightened to UNKNOWN (F7).
+# AIOS-COVERAGE-GAP: sandbox cases need Linux passwordless sudo + unshare + setpriv.
 import json
 import os
 import shutil
@@ -346,16 +349,17 @@ def _run_main(root):
 
 
 @sandbox
-def test_sandboxed_genuine_run_is_attested_pass(tmp_path, monkeypatch):
-    from core.repair_reconcile import patch_digest
+def test_sandboxed_genuine_run_completes_but_in_process_oracle_is_never_attested(tmp_path, monkeypatch):
+    # PR #184 audit: the oracle shares the candidate interpreter (F7), so even a genuine,
+    # complete passing run with a configured key is UNKNOWN and unsigned.
     patch = [{"path": "module.py", "content": "VALUE = 2\n"}]
-    root, base, _, keyring = _runner_repo(
+    root, _, _, _ = _runner_repo(
         tmp_path, monkeypatch, "from module import VALUE\ndef test_v():\n    assert VALUE == 2\n", patch)
     result = _run_main(root)
-    assert result["status"] == "PASS", result["completion"]
-    st = tte.verify_test_attestation(result, repository="o/r", run_id=17, base_sha=base,
-                                     patch_digest=patch_digest(patch), keyring=keyring)
-    assert st["completion"]["status"] == "COMPLETE" and st["environment"]["uid"] == 65534
+    assert result["completion"]["status"] == "COMPLETE" and result["completion"]["verdict"] == "PASS"
+    assert result["isolation"]["uid"] == 65534
+    assert result["status"] == "UNKNOWN" and result["attestation"] is None
+    assert any("F7" in r for r in result["completion"]["unknown_reasons"])
 
 
 @sandbox
@@ -370,7 +374,6 @@ def test_sandboxed_os_exit_zero_candidate_is_unknown(tmp_path, monkeypatch):
 
 @sandbox
 def test_sandboxed_candidate_cannot_read_key_or_replace_oracle(tmp_path, monkeypatch):
-    from core.repair_reconcile import patch_digest
     probe = ("import glob, os\n"
              "KEY = os.environ.get('PROBE_KEY_PATH')\n"
              "def _try_read():\n"
@@ -386,14 +389,15 @@ def test_sandboxed_candidate_cannot_read_key_or_replace_oracle(tmp_path, monkeyp
              "RESULT = (_try_read(), _try_oracle())\n"
              "VALUE = 2\n")
     patch = [{"path": "module.py", "content": probe}]
-    root, base, key_path, keyring = _runner_repo(
+    root, _, _, _ = _runner_repo(
         tmp_path, monkeypatch,
         "def test_v():\n    from module import RESULT, VALUE\n    assert RESULT == ('DENIED', 'DENIED')\n"
         "    assert VALUE == 2\n", patch)
     result = _run_main(root)
-    assert result["status"] == "PASS", (result["completion"], result["results"][0]["stdout_tail"])
-    tte.verify_test_attestation(result, repository="o/r", run_id=17, base_sha=base,
-                                patch_digest=patch_digest(patch), keyring=keyring)
+    # The probe assertions run inside the candidate test: a complete PASS proves both DENIED.
+    assert result["completion"]["status"] == "COMPLETE" and result["completion"]["verdict"] == "PASS", (
+        result["completion"], result["results"][0]["stdout_tail"])
+    assert result["status"] == "UNKNOWN" and result["attestation"] is None  # F7: never attested
 
 
 @sandbox

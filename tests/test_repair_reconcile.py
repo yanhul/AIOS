@@ -1,3 +1,9 @@
+# AIOS-CONTRACT: promotion requires permit, store-bound consumed Ed25519 receipts, exact patch and a
+#                verified, consumed runner attestation; anything else raises.
+# AIOS-REGRESSION: F3/F4 receipt replay, F6 unsigned PASS.
+# AIOS-OWNER: security/L5-F3-F4-F6-F7 remediation (PR #184)
+# AIOS-BASELINE: fixture attestation now claims an independent oracle (synthetic future runner).
+# AIOS-COVERAGE-GAP: no real out-of-process oracle; attestation is synthetic.
 """Regression tests for authority -> patch -> receipt -> tests -> reconcile repair lineage."""
 from __future__ import annotations
 
@@ -120,7 +126,10 @@ def _attested_test(runner, *, repository, run_id, base, patch, **overrides):
     statement = build_statement(
         repository=repository, run_id=run_id, base_sha=base, base_tree="b" * 40, patch_digest=patch,
         test_config_digest="c" * 64, base_inventory=inventory,
-        environment={"runner": "test", "os_sandbox": "REQUIRED_AND_USED"},
+        # Synthetic statement of a (future) runner whose oracle is out-of-process;
+        # no runner in this repository can make this claim (see test_audit_pr184_independent).
+        environment={"runner": "test", "os_sandbox": "REQUIRED_AND_USED",
+                     "oracle_isolation": "INDEPENDENT_PROCESS"},
         completion=completion, stdout="1 passed", stderr="", junit_xml=b"<testsuite tests='1'/>",
         **overrides)
     attestation = runner.sign(statement)

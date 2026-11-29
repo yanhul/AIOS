@@ -181,7 +181,12 @@ def main() -> int:
         "network": "DENIED" if require_sandbox else "NOT_ISOLATED",
         "uid": 65534 if require_sandbox else os.getuid(),
         "pid_namespace": "ISOLATED" if require_sandbox else "NOT_ISOLATED",
+        # F7: the completion oracle shares the candidate interpreter; never claim otherwise.
+        "oracle_isolation": tte.ORACLE_ISOLATION_THIS_RUNNER,
     }
+    if isolation["oracle_isolation"] != tte.ORACLE_ISOLATION_REQUIRED:
+        unknown_reasons.append("completion oracle runs inside the candidate interpreter (F7): candidate "
+                               "code can rewrite its records, so PASS cannot be attested")
     stdout, stderr = run["stdout"], run["stderr"]
     attestation = None
     status = "UNKNOWN"

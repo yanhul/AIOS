@@ -22,10 +22,27 @@ match the reports; a process exit status equal to the reported session status;
 JUnit totals that agree; no timeout and no signal. Anything else is UNKNOWN.
 PASS is never inferred from exit code zero.
 
-Residual (documented, not claimed): candidate code runs in the SAME process as
-the plugin and can, with targeted effort, introspect interpreter memory and
-forge lifecycle records. The oracle detects premature termination, crashes,
-truncation and wrapper exits; it does not defeat a deliberate in-process forger.
+F7 boundary (PR #184 independent audit): candidate code runs in the SAME
+interpreter as the plugin and pytest. It can register hook wrappers through
+the live ``Config`` object, rebind ``_emit`` in the oracle module, or rewrite
+reports before they are emitted, producing a fully consistent forged
+lifecycle (records, JUnit, exit status). That is not "targeted memory
+introspection"; it is a few lines of ordinary Python. Therefore the in-process
+oracle is NOT a trust boundary: it is a crash/truncation detector only.
+
+Enforced consequence: the runner records ``oracle_isolation`` =
+``IN_PROCESS_WITH_CANDIDATE`` and never signs a PASS, and the verifier refuses
+any statement that does not attest ``oracle_isolation`` =
+``INDEPENDENT_PROCESS``. No runner in this repository can make that claim, so
+trusted test status stays UNKNOWN (F7 BLOCKED) until an oracle that observes
+test outcomes from outside the candidate interpreter exists.
+
+Defence in depth that IS enforced here: the test interpreter starts in
+isolated mode (``python -I``) through a runner-owned bootstrap, so a candidate
+cannot shadow ``pytest``/stdlib/the oracle via ``PYTHONPATH``, cannot run
+``sitecustomize``/``usercustomize`` before the oracle, and the candidate tree
+is appended to ``sys.path`` only after pytest and the oracle are imported.
+Every pytest configuration file name is a protected path.
 """
 from __future__ import annotations
 
@@ -95,8 +112,37 @@ def pytest_sessionfinish(session, exitstatus):
 
 PLUGIN_SHA256 = hashlib.sha256(PLUGIN_SOURCE.encode("utf-8")).hexdigest()
 
-_PROTECTED_NAMES = {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini",
-                    ORACLE_MODULE + ".py"}
+ORACLE_BOOTSTRAP = "aios_trusted_oracle_bootstrap.py"
+ORACLE_ISOLATION_REQUIRED = "INDEPENDENT_PROCESS"
+ORACLE_ISOLATION_THIS_RUNNER = "IN_PROCESS_WITH_CANDIDATE"
+
+# Every file pytest or the interpreter reads as configuration / startup code.
+_PROTECTED_NAMES = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+                    "pyproject.toml", "setup.cfg", "tox.ini", "sitecustomize.py", "usercustomize.py",
+                    ORACLE_MODULE + ".py", ORACLE_BOOTSTRAP}
+# Top-level modules/packages that a candidate must not shadow in its tree.
+_PROTECTED_TOP_LEVEL = {"pytest", "_pytest", "pluggy", "py", "iniconfig", "packaging",
+                        ORACLE_MODULE, ORACLE_BOOTSTRAP[:-3]}
+
+BOOTSTRAP_SOURCE = '''"""AIOS trusted oracle bootstrap (runner-owned; started with python -I)."""
+import sys
+_ARGS = sys.argv[1:]
+_SEP = _ARGS.index("--")
+_TREE, _PYTEST_ARGS = _ARGS[:_SEP], _ARGS[_SEP + 1:]
+# python -I: no PYTHONPATH, no cwd/script dir, no user site. Put only this runner-owned
+# directory first. Import pytest and the oracle BEFORE the candidate tree is reachable.
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import json, signal, xml.etree.ElementTree  # noqa: F401,E401
+import pytest
+import _pytest.junitxml  # noqa: F401
+import aios_trusted_completion_oracle  # noqa: F401  (reads the nonce from stdin)
+sys.path.extend(_TREE)  # candidate tree last: cannot shadow stdlib/site-packages
+raise SystemExit(pytest.main(_PYTEST_ARGS))
+'''
+BOOTSTRAP_SHA256 = hashlib.sha256(BOOTSTRAP_SOURCE.encode("utf-8")).hexdigest()
+# Oracle identity covers both runner-owned files that execute in the test interpreter.
+PLUGIN_SHA256 = hashlib.sha256((PLUGIN_SOURCE + "\0" + BOOTSTRAP_SOURCE).encode("utf-8")).hexdigest()
 
 
 class TestEvidenceUnknown(TransitionError):
@@ -109,7 +155,11 @@ def is_protected_test_path(path: str) -> bool:
     if not parts:
         return True
     name = parts[-1]
-    if name in _PROTECTED_NAMES or name.startswith("test_") or name.endswith("_test.py"):
+    if name in _PROTECTED_NAMES or name.startswith("test_") or name.endswith("_test.py") \
+            or name.endswith(".pth"):
+        return True
+    top = parts[0][:-3] if len(parts) == 1 and parts[0].endswith(".py") else parts[0]
+    if top in _PROTECTED_TOP_LEVEL:
         return True
     return any(p in ("tests", "test", ".github") for p in parts[:-1])
 
@@ -249,6 +299,10 @@ def install_oracle_plugin(directory) -> str:
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(PLUGIN_SOURCE)
     os.chmod(path, 0o644)
+    boot = os.path.join(directory, ORACLE_BOOTSTRAP)
+    with open(boot, "w", encoding="utf-8") as fh:
+        fh.write(BOOTSTRAP_SOURCE)
+    os.chmod(boot, 0o644)
     os.chmod(directory, 0o755)
     return path
 
@@ -264,12 +318,16 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
         raise TestEvidenceUnknown("completion oracle requires Python >= 3.11 (-P safe path)")
     nonce = secrets.token_hex(32)
     run_env = dict(env)
-    run_env["PYTHONPATH"] = os.pathsep.join([str(oracle_dir)] + [x for x in [env.get("PYTHONPATH")] if x])
+    # The candidate tree reaches the bootstrap as argv, never via PYTHONPATH
+    # (python -I ignores it anyway; dropped so nothing else honours it).
+    tree = [x for x in (run_env.pop("PYTHONPATH", "") or "").split(os.pathsep) if x] or [str(cwd)]
     run_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    run_env.pop("PYTEST_ADDOPTS", None)
-    # -P: do not prepend the (candidate-controlled) cwd to sys.path, so a
-    # candidate module cannot shadow the runner-owned oracle plugin.
-    args = [python, "-P", "-m", "pytest", "-q", "-p", ORACLE_MODULE, "-p", "no:cacheprovider"]
+    for name in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONINSPECT"):
+        run_env.pop(name, None)
+    # -I: isolated mode. No PYTHONPATH, no cwd on sys.path, no user site, so
+    # candidate files cannot shadow pytest, the stdlib, sitecustomize or the oracle.
+    boot = os.path.join(str(oracle_dir), ORACLE_BOOTSTRAP)
+    args = [python, "-I", boot, *tree, "--", "-q", "-p", ORACLE_MODULE, "-p", "no:cacheprovider"]
     if junit_path is not None:
         args += ["--junitxml", str(junit_path)]
     args += list(extra_args)
@@ -478,6 +536,11 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
     env = st["environment"]
     if not isinstance(env, Mapping) or env.get("os_sandbox") != "REQUIRED_AND_USED":
         raise TestEvidenceUnknown("attested run was not isolated from the runner key")
+    if env.get("oracle_isolation") != ORACLE_ISOLATION_REQUIRED:
+        # F7: an oracle inside the candidate interpreter can be rewritten by the
+        # candidate; its "COMPLETE/PASS" is not independent evidence.
+        raise TestEvidenceUnknown("completion oracle was not isolated from candidate code "
+                                  "(F7); test status is UNKNOWN")
     if not _finite(st["issued_at"]) or not _finite(st["expires_at"]) \
             or not 0 < st["expires_at"] - st["issued_at"] <= MAX_ATTESTATION_TTL_SECONDS:
         raise TestEvidenceUnknown("test attestation validity window is invalid")
@@ -512,4 +575,5 @@ __all__ = [
     "TestRunnerSigner", "attestation_consumption", "build_statement", "evaluate_completion",
     "inventory_digest", "is_protected_test_path", "parse_oracle_records", "verify_test_attestation",
     "install_oracle_plugin", "run_pytest_with_oracle", "collect_inventory",
+    "ORACLE_BOOTSTRAP", "BOOTSTRAP_SHA256", "ORACLE_ISOLATION_REQUIRED", "ORACLE_ISOLATION_THIS_RUNNER",
 ]
