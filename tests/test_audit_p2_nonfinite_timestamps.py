@@ -68,7 +68,8 @@ def _hmac_receipt(effect, issued_at, expires_at):
     auth = {"type": ea.PROVIDER_RECEIPT_TYPE, "receipt_id": "PR-" + "b" * 32, "contract_id": effect["contract_id"],
             "permit_id": effect["permit_id"], "issued_at": issued_at, "expires_at": expires_at,
             "algorithm": "HMAC-SHA256"}
-    body = {"type": ea.PROVIDER_RECEIPT_TYPE, "receipt_id": auth["receipt_id"], "effect_id": effect["effect_id"],
+    body = {"type": ea.PROVIDER_RECEIPT_TYPE, "receipt_id": auth["receipt_id"], "store_id": effect["store_id"],
+            "effect_id": effect["effect_id"],
             "contract_id": effect["contract_id"], "permit_id": effect["permit_id"], "attempt_id": obs["attempt_id"],
             "provider": PROVIDER, "provider_operation_id": "op-1", "outcome": "OBSERVED_SUCCESS",
             "observation_digest": ea.observation_digest(obs["observation"]),
@@ -153,7 +154,7 @@ pytestmark_ed = pytest.mark.skipif(not ed.ED25519_AVAILABLE, reason="cryptograph
 
 
 def _ed_current():
-    return {"effect_id": "EF-" + "1" * 64, "contract_id": "C-1", "permit_id": "P-1",
+    return {"effect_id": "EF-" + "1" * 64, "store_id": "AS-" + "5" * 32, "contract_id": "C-1", "permit_id": "P-1",
             "attempt_id": "EF-" + "1" * 64 + ":attempt:1", "provider": "minimind"}
 
 
@@ -165,7 +166,7 @@ def _ed_record(issued_at, expires_at, *, label="minimind-workload-test-key"):
     observation = {"terminal_state": "PROMOTE"}
     payload = _permissive_canonical({
         "type": ed.ED25519_RECEIPT_TYPE, "algorithm": ed.ED25519_ALGORITHM, "key_id": key_id,
-        "receipt_id": "PR-" + "c" * 32, "effect_id": cur["effect_id"], "contract_id": cur["contract_id"],
+        "store_id": cur["store_id"], "receipt_id": "PR-" + "c" * 32, "effect_id": cur["effect_id"], "contract_id": cur["contract_id"],
         "permit_id": cur["permit_id"], "attempt_id": cur["attempt_id"], "provider": "minimind",
         "provider_operation_id": "op-1", "outcome": "OBSERVED_SUCCESS",
         "receipt_digest": ed.receipt_digest(observation), "issued_at": issued_at, "expires_at": expires_at,

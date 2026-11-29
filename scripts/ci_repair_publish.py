@@ -76,7 +76,7 @@ def main() -> int:
         authority_dir, contract_id=result["contract_id"], permit_id=result["permit_id"],
         actor="ci-repair-worker", repository=repository, run_id=run_id, base_sha=base,
         effects=result["effects"], proposals=proposals, test=result["test"],
-        provider_keyring=provider_keyring,
+        provider_keyring=provider_keyring, attestation_mode="verify_consumed",
     )
     if reconciliation != result.get("reconciliation"):
         raise SystemExit("persisted authority/effect state no longer matches the repair result reconciliation")

@@ -1,6 +1,24 @@
-"""Authoritative AIOS state mutation boundary (M1.5).
+"""Authoritative AIOS state mutation boundary (M1.5, L5 durability).
 
-The operational mutation lock is stored alongside the state tree; every AIOS state mutation produced by the application MUST pass through
+L5 durability / threat model (see docs/SECURITY_L5_F3_F4_F6_F7.md):
+
+- Supported: POSIX filesystems honouring file and directory fsync, rename(2)
+  atomicity and flock(2). Other platforms are rejected (DurabilityError).
+- Protocol: payload temp files are written and fsynced; the journal is
+  written to a temp name, fsynced and atomically renamed (commit point),
+  then the batch directory is fsynced; each rename into place is followed by
+  an fsync of the destination parent; the journal unlink and batch rmdir are
+  each followed by a parent fsync. Every fsync failure is fatal.
+- Recovery validates the whole journal (schema, batch identity, canonical
+  bytes, confinement, prior/new digests, inode/device bindings) before any
+  write and only then rolls forward. Anything ambiguous raises
+  RecoveryQuarantineError and is preserved (UNKNOWN), never deleted.
+- Out of scope: an attacker with the store owner's UID or root (they can
+  rewrite any file and any digest stored beside it), and power loss on
+  storage that lies about fsync. Digests here detect corruption and
+  protocol violations; they are NOT an independent authenticity anchor.
+
+The mutation lock is an flock on the store root directory inode; every AIOS state mutation produced by the application MUST pass through
 ``apply_mutations``. There is deliberately no other supported way to write
 entity or audit-event files.
 
@@ -32,7 +50,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import uuid
 
@@ -219,29 +236,103 @@ def _utc_iso():
 # Staging / atomic commit helpers
 # ---------------------------------------------------------------------------
 
-# Indirection kept module-level so failure-injection tests can patch the
-# actual commit boundary without mocking assertions.
+# Indirections kept module-level so failure/crash-injection tests can patch
+# the actual durability boundary without mocking assertions.
 _replace = os.replace
+_publish_journal = os.replace
+_fsync = os.fsync
+_unlink = os.unlink
+_rmdir = os.rmdir
+_mkdir = os.mkdir
+
+
+class DurabilityError(StateConflictError):
+    """A durability step required by the L5 protocol failed or is unsupported.
+
+    Never treated as success: the operation aborts and any journaled batch is
+    left in place for roll-forward recovery.
+    """
+
+
+class RecoveryQuarantineError(StateConflictError):
+    """Pending L5 state is ambiguous; it is preserved and the store is blocked."""
 
 
 def _fsync_file(fh):
     fh.flush()
-    os.fsync(fh.fileno())
+    try:
+        _fsync(fh.fileno())
+    except OSError as exc:
+        raise DurabilityError(f"file fsync failed: {exc}") from exc
 
 
 def _fsync_dir(path):
-    # Directory fsync is unsupported on some platforms (notably Windows);
-    # it is a durability optimization, never a correctness gate here.
+    """Durably persist directory entries of ``path``. Failure is fatal.
+
+    Directory fsync is part of the L5 durability protocol (create, rename,
+    unlink, rmdir). A platform/filesystem that cannot open or fsync a
+    directory cannot provide the guarantee, so the operation fails closed.
+    """
+    flags = os.O_RDONLY
+    if hasattr(os, "O_DIRECTORY"):
+        flags |= os.O_DIRECTORY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
     try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise DurabilityError(f"cannot open directory for fsync: {path}: {exc}") from exc
     try:
-        os.fsync(fd)
-    except OSError:
-        pass
+        _fsync(fd)
+    except OSError as exc:
+        raise DurabilityError(f"directory fsync failed: {path}: {exc}") from exc
     finally:
         os.close(fd)
+
+
+def _mkdir_durable(path):
+    """Create a private directory and durably record it in its parent."""
+    _mkdir(path, 0o700)
+    _fsync_dir(path)
+    _fsync_dir(os.path.dirname(path))
+
+
+def _require_supported_platform():
+    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise DurabilityError(
+            "L5 authority store requires POSIX directory fsync, O_NOFOLLOW and "
+            "O_DIRECTORY; this platform cannot provide the durability protocol")
+
+
+def _ensure_state_dirs_durable(aios_dir):
+    """Create the store root and standard state dirs, fsyncing each parent."""
+    root = os.path.abspath(aios_dir)
+    if os.path.lexists(root) and os.path.islink(root):
+        raise StateConflictError("authority store root must not be a symlink")
+    missing = []
+    cursor = root
+    while not os.path.lexists(cursor):
+        missing.append(cursor)
+        parent = os.path.dirname(cursor)
+        if parent == cursor:
+            break
+        cursor = parent
+    for path in reversed(missing):
+        try:
+            _mkdir_durable(path)
+        except FileExistsError:
+            pass
+    _assert_safe_directory(root, "authority store root")
+    for name in state_layout.STATE_DIRS:
+        path = os.path.join(root, name)
+        if os.path.lexists(path):
+            _assert_safe_directory(path, "authority state directory")
+            continue
+        try:
+            _mkdir_durable(path)
+        except FileExistsError:
+            pass
+        _assert_safe_directory(path, "authority state directory")
 
 
 def _mutation_lock_path(aios_dir):
@@ -257,6 +348,7 @@ def _assert_safe_directory(path, label):
         raise StateConflictError(f"{label} is not a real directory")
     if os.name != "nt" and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
         raise StateConflictError(f"{label} ownership or write permissions are unsafe")
+    return info
 
 
 def _assert_regular_file(path, label):
@@ -268,6 +360,22 @@ def _assert_regular_file(path, label):
         raise StateConflictError(f"{label} is not a single-link regular file")
     if os.name != "nt" and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
         raise StateConflictError(f"{label} ownership or permissions are unsafe")
+    return info
+
+
+def _read_bound_file(path, label):
+    """Read a regular file without following symlinks; return (bytes, (dev, ino))."""
+    _assert_regular_file(path, label)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        raise StateConflictError(f"{label} cannot be opened safely: {exc}") from exc
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise StateConflictError(f"{label} is not a single-link regular file")
+        data = fh.read()
+    return data, (info.st_dev, info.st_ino)
 
 
 def _safe_destination(aios_dir, rel_dest):
@@ -276,6 +384,8 @@ def _safe_destination(aios_dir, rel_dest):
     normalized = os.path.normpath(rel_dest)
     if normalized in (".", "..") or normalized.startswith(".." + os.sep):
         raise StateConflictError("mutation destination escapes the authority store")
+    if normalized.split(os.sep)[0] == ".staging":
+        raise StateConflictError("mutation destination targets the reserved staging directory")
     root = os.path.realpath(aios_dir)
     dest = os.path.abspath(os.path.join(aios_dir, normalized))
     if os.path.commonpath((root, dest)) != root or dest == root:
@@ -283,7 +393,7 @@ def _safe_destination(aios_dir, rel_dest):
     return dest
 
 
-def _ensure_safe_parent(aios_dir, parent):
+def _ensure_safe_parent(aios_dir, parent, create=True):
     root = os.path.abspath(aios_dir)
     relative = os.path.relpath(parent, root)
     current = root
@@ -295,9 +405,11 @@ def _ensure_safe_parent(aios_dir, parent):
         current = os.path.join(current, component)
         if os.path.lexists(current):
             _assert_safe_directory(current, "mutation destination parent")
-        else:
-            os.mkdir(current, 0o700)
+        elif create:
+            _mkdir_durable(current)
             _assert_safe_directory(current, "new mutation destination parent")
+        else:
+            raise StateConflictError("mutation destination parent is missing")
 
 
 class _MutationLock:
@@ -307,67 +419,45 @@ class _MutationLock:
         self.fd = None
 
     def __enter__(self):
+        _require_supported_platform()
         if os.path.lexists(self.aios_dir) and os.path.islink(self.aios_dir):
             raise StateConflictError("authority store root must not be a symlink")
-        state_layout.ensure_state_dirs(self.aios_dir)
+        _ensure_state_dirs_durable(self.aios_dir)
         _assert_safe_directory(self.aios_dir, "authority store root")
-        if os.name == "nt":
-            path = _mutation_lock_path(self.aios_dir)
-            flags = os.O_CREAT | os.O_RDWR
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            try:
-                self.fd = os.open(path, flags, 0o600)
-                info = os.fstat(self.fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                        or (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
-                    raise StateConflictError("authority mutation lock inode is unsafe")
-                if info.st_size == 0:
-                    os.write(self.fd, b"\\0")
-                    os.fsync(self.fd)
-                import msvcrt
-                os.lseek(self.fd, 0, os.SEEK_SET)
-                msvcrt.locking(self.fd, msvcrt.LK_LOCK, 1)
-            except OSError as exc:
-                if self.fd is not None:
-                    os.close(self.fd)
-                    self.fd = None
-                raise StateConflictError(f"cannot safely open authority mutation lock: {exc}") from exc
-        else:
-            flags = os.O_RDONLY
-            if hasattr(os, "O_DIRECTORY"):
-                flags |= os.O_DIRECTORY
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            try:
-                self.fd = os.open(self.aios_dir, flags)
-                info = os.fstat(self.fd)
-                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-                        or info.st_mode & 0o022):
-                    raise StateConflictError("authority store lock directory inode is unsafe")
-                import fcntl
-                fcntl.flock(self.fd, fcntl.LOCK_EX)
-            except OSError as exc:
-                if self.fd is not None:
-                    os.close(self.fd)
-                    self.fd = None
-                raise StateConflictError(f"cannot safely lock authority store directory: {exc}") from exc
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            self.fd = os.open(self.aios_dir, flags)
+            info = os.fstat(self.fd)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o022):
+                raise StateConflictError("authority store lock directory inode is unsafe")
+            import fcntl
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+            # Bind the lock to the inode currently at the root path: a root
+            # swapped while waiting for the lock must not be mutated.
+            now = os.lstat(self.aios_dir)
+            if (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
+                raise StateConflictError("authority store root was replaced while locking")
+        except OSError as exc:
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd = None
+            raise StateConflictError(f"cannot safely lock authority store directory: {exc}") from exc
+        except StateConflictError:
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd = None
+            raise
         return self
 
     def __exit__(self, exc_type, exc, tb):
         try:
-            if os.name == "nt":
-                import msvcrt
-                os.lseek(self.fd, 0, os.SEEK_SET)
-                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            import fcntl
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
         finally:
             os.close(self.fd)
             self.fd = None
         return False
-
 
 
 def _write_staged(path, payload_bytes):
@@ -400,9 +490,146 @@ def _event_relpath(event):
 # ---------------------------------------------------------------------------
 
 _JOURNAL_NAME = "journal.json"
+_JOURNAL_TMP_NAME = "journal.json.partial"
+_JOURNAL_VERSION = 2
 _BATCH_ID_RE = re.compile(r"batch-([0-9a-f]{32})\Z")
+_DONE_ID_RE = re.compile(r"done-[0-9a-f]{32}\Z")
 _DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 _TEMP_RE = re.compile(r"[0-9a-f]{32}\.tmp\Z")
+
+
+def _quarantine(message):
+    raise RecoveryQuarantineError(
+        f"{message}; pending L5 state preserved for operator review (UNKNOWN)")
+
+
+def _validate_journal(aios_dir, batch_dir, batch_id, journal_path):
+    """Phase 1: validate the complete journal and every op before any write."""
+    data, _ident = _read_bound_file(journal_path, "authority journal")
+    try:
+        journal = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        _quarantine(f"authority journal is unreadable: {exc}")
+    if (not isinstance(journal, dict)
+            or set(journal) != {"version", "batch_id", "ops"}
+            or journal.get("version") != _JOURNAL_VERSION
+            or journal.get("batch_id") != batch_id
+            or not isinstance(journal.get("ops"), list) or not journal["ops"]):
+        _quarantine("authority journal schema or batch identity is invalid")
+    if data != canonical_json(journal).encode("utf-8"):
+        _quarantine("authority journal is not canonical")
+
+    root = os.path.realpath(aios_dir)
+    root_dev = os.lstat(root).st_dev
+    seen_destinations, seen_tmps, plan = set(), set(), []
+    for op in journal["ops"]:
+        if not isinstance(op, dict) or set(op) != {"tmp", "dest", "digest", "prior"}:
+            _quarantine("authority journal operation schema is invalid")
+        tmp_name = os.path.basename(op["tmp"]) if isinstance(op["tmp"], str) else ""
+        if not _TEMP_RE.fullmatch(tmp_name):
+            _quarantine("authority journal temporary name is invalid")
+        tmp = os.path.join(batch_dir, tmp_name)
+        if os.path.abspath(op["tmp"]) != os.path.abspath(tmp):
+            _quarantine("authority journal temporary path escapes its batch")
+        if tmp in seen_tmps:
+            _quarantine("authority journal contains duplicate temporary files")
+        seen_tmps.add(tmp)
+        dest = op["dest"]
+        if not isinstance(dest, str) or not os.path.isabs(dest):
+            _quarantine("authority journal destination is not absolute")
+        dest = os.path.abspath(dest)
+        if os.path.commonpath((root, dest)) != root or dest == root:
+            _quarantine("authority journal destination escapes the store")
+        rel = os.path.relpath(dest, root)
+        if rel.split(os.sep)[0] == ".staging":
+            _quarantine("authority journal destination targets the staging directory")
+        if dest in seen_destinations:
+            _quarantine("authority journal contains duplicate destinations")
+        seen_destinations.add(dest)
+        if not isinstance(op["digest"], str) or not _DIGEST_RE.fullmatch(op["digest"]):
+            _quarantine("authority journal digest is malformed")
+        prior = op["prior"]
+        if prior is not None and (not isinstance(prior, str) or not _DIGEST_RE.fullmatch(prior)):
+            _quarantine("authority journal prior digest is malformed")
+        try:
+            _ensure_safe_parent(aios_dir, os.path.dirname(dest), create=False)
+        except StateConflictError as exc:
+            _quarantine(f"authority journal destination parent is unsafe: {exc}")
+
+        tmp_ident = None
+        if os.path.lexists(tmp):
+            payload, tmp_ident = _read_bound_file(tmp, "authority staged payload")
+            if _digest_bytes(payload) != op["digest"]:
+                _quarantine("authority staged payload digest mismatch")
+            if tmp_ident[0] != root_dev:
+                _quarantine("authority staged payload is on a different device")
+        dest_digest = None
+        if os.path.lexists(dest):
+            dest_bytes, _ = _read_bound_file(dest, "authority committed payload")
+            dest_digest = _digest_bytes(dest_bytes)
+        if tmp_ident is not None:
+            # Not yet renamed: destination must still be exactly its prior state.
+            if dest_digest != prior and dest_digest != op["digest"]:
+                _quarantine(f"destination diverges from journaled prior state: {dest}")
+            plan.append((tmp, dest, tmp_ident))
+        elif dest_digest == op["digest"]:
+            plan.append((None, dest, None))  # already rolled forward
+        elif dest_digest is None:
+            _quarantine(f"journal op unrecoverable (temp and dest both missing): {dest}")
+        else:
+            _quarantine(f"committed file diverges from journal: {dest}")
+    expected_entries = {_JOURNAL_NAME} | {os.path.basename(t) for t, _d, _i in plan if t}
+    for entry in os.listdir(batch_dir):
+        if entry not in expected_entries:
+            _quarantine(f"authority journal batch contains unexpected entry: {entry!r}")
+    return plan
+
+
+def _roll_forward(aios_dir, batch_dir, plan):
+    """Phase 2: idempotent roll-forward of a fully validated journal."""
+    for tmp, dest, ident in plan:
+        if tmp is None:
+            continue
+        info = _assert_regular_file(tmp, "authority staged payload")
+        if (info.st_dev, info.st_ino) != ident:
+            _quarantine("authority staged payload inode changed during recovery")
+        parent = os.path.dirname(dest)
+        _ensure_safe_parent(aios_dir, parent, create=False)
+        if os.path.lexists(dest):
+            _assert_regular_file(dest, "authority committed payload")
+        _replace(tmp, dest)
+        _fsync_dir(parent)
+    _fsync_dir(batch_dir)
+
+
+def _finalize_batch(staging, batch_dir):
+    """Retire a fully rolled-forward batch without creating ambiguity.
+
+    The batch directory is first atomically renamed to ``done-<id>`` so that
+    an empty or journal-less ``batch-<id>`` can only ever mean "crashed before
+    the commit point". Cleanup of ``done-<id>`` is then safe at any step.
+    """
+    name = os.path.basename(batch_dir)
+    match = _BATCH_ID_RE.fullmatch(name)
+    if match is None:
+        raise StateConflictError("cannot finalize unexpected batch directory")
+    done_dir = os.path.join(staging, "done-" + match.group(1))
+    _replace(batch_dir, done_dir)
+    _fsync_dir(staging)
+    _cleanup_done(staging, done_dir)
+
+
+def _cleanup_done(staging, done_dir):
+    _assert_safe_directory(done_dir, "retired authority batch")
+    entries = os.listdir(done_dir)
+    if any(entry != _JOURNAL_NAME for entry in entries):
+        _quarantine(f"retired authority batch contains unexpected entries: {sorted(entries)!r}")
+    if entries:
+        _assert_regular_file(os.path.join(done_dir, _JOURNAL_NAME), "retired authority journal")
+        _unlink(os.path.join(done_dir, _JOURNAL_NAME))
+        _fsync_dir(done_dir)
+    _rmdir(done_dir)
+    _fsync_dir(staging)
 
 
 def _recover_pending_unlocked(aios_dir):
@@ -416,74 +643,21 @@ def _recover_pending_unlocked(aios_dir):
         return
     _assert_safe_directory(staging, "authority staging directory")
     for entry in sorted(os.listdir(staging)):
+        if _DONE_ID_RE.fullmatch(entry):
+            _cleanup_done(staging, os.path.join(staging, entry))
+            continue
         match = _BATCH_ID_RE.fullmatch(entry)
         if match is None:
-            raise StateConflictError(f"unexpected authority staging entry: {entry!r}")
+            _quarantine(f"unexpected authority staging entry: {entry!r}")
         batch_id = match.group(1)
         batch_dir = os.path.join(staging, entry)
         _assert_safe_directory(batch_dir, "authority journal batch")
         journal_path = os.path.join(batch_dir, _JOURNAL_NAME)
         if not os.path.lexists(journal_path):
-            raise StateConflictError(f"orphan authority batch has no journal: {entry}")
-        _assert_regular_file(journal_path, "authority journal")
-        try:
-            with open(journal_path, "r", encoding="utf-8") as fh:
-                journal = json.load(fh)
-        except (OSError, ValueError) as exc:
-            raise StateConflictError(f"authority journal is unreadable: {exc}") from exc
-        if (not isinstance(journal, dict) or set(journal) != {"batch_id", "ops"}
-                or journal.get("batch_id") != batch_id
-                or not isinstance(journal.get("ops"), list) or not journal["ops"]):
-            raise StateConflictError("authority journal schema or batch identity is invalid")
-
-        seen_destinations = set()
-        for op in journal["ops"]:
-            if not isinstance(op, dict) or set(op) != {"tmp", "dest", "digest"}:
-                raise StateConflictError("authority journal operation schema is invalid")
-            tmp_name = os.path.basename(op["tmp"]) if isinstance(op["tmp"], str) else ""
-            if not _TEMP_RE.fullmatch(tmp_name):
-                raise StateConflictError("authority journal temporary name is invalid")
-            tmp = os.path.join(batch_dir, tmp_name)
-            if os.path.abspath(op["tmp"]) != os.path.abspath(tmp):
-                raise StateConflictError("authority journal temporary path escapes its batch")
-            dest = op["dest"]
-            if not isinstance(dest, str) or not os.path.isabs(dest):
-                raise StateConflictError("authority journal destination is not absolute")
-            root = os.path.realpath(aios_dir)
-            dest = os.path.abspath(dest)
-            if os.path.commonpath((root, dest)) != root or dest == root:
-                raise StateConflictError("authority journal destination escapes the store")
-            if dest in seen_destinations:
-                raise StateConflictError("authority journal contains duplicate destinations")
-            seen_destinations.add(dest)
-            if not isinstance(op["digest"], str) or not _DIGEST_RE.fullmatch(op["digest"]):
-                raise StateConflictError("authority journal digest is malformed")
-            _ensure_safe_parent(aios_dir, os.path.dirname(dest))
-
-            if os.path.lexists(tmp):
-                _assert_regular_file(tmp, "authority staged payload")
-                with open(tmp, "rb") as fh:
-                    if _digest_bytes(fh.read()) != op["digest"]:
-                        raise StateConflictError("authority staged payload digest mismatch")
-            if os.path.lexists(dest):
-                _assert_regular_file(dest, "authority committed payload")
-                with open(dest, "rb") as fh:
-                    actual = _digest_bytes(fh.read())
-                if actual != op["digest"]:
-                    raise StateConflictError(f"committed file diverges from journal: {dest}")
-            elif os.path.lexists(tmp):
-                parent = os.path.dirname(dest)
-                _ensure_safe_parent(aios_dir, parent)
-                _replace(tmp, dest)
-                _fsync_dir(parent)
-            else:
-                raise StateConflictError(
-                    f"journal op unrecoverable (temp and dest both missing): {dest}"
-                )
-        os.unlink(journal_path)
-        _fsync_dir(batch_dir)
-        shutil.rmtree(batch_dir)
-
+            _quarantine(f"orphan authority batch has no journal: {entry}")
+        plan = _validate_journal(aios_dir, batch_dir, batch_id, journal_path)
+        _roll_forward(aios_dir, batch_dir, plan)
+        _finalize_batch(staging, batch_dir)
 
 
 def recover_pending(aios_dir):
@@ -566,7 +740,7 @@ def commit_batch(aios_dir, payloads, precondition=None):
     if not isinstance(payloads, (list, tuple)) or not payloads:
         raise ValueError("mutation batch must be a non-empty list or tuple")
     with _MutationLock(aios_dir):
-        state_layout.ensure_state_dirs(aios_dir)
+        _recover_pending_unlocked(aios_dir)
         if precondition is not None:
             precondition(aios_dir)
         prepared = []
@@ -587,37 +761,50 @@ def commit_batch(aios_dir, payloads, precondition=None):
         if os.path.lexists(staging_root):
             _assert_safe_directory(staging_root, "authority staging directory")
         else:
-            os.mkdir(staging_root, 0o700)
+            _mkdir_durable(staging_root)
             _assert_safe_directory(staging_root, "new authority staging directory")
         batch_id = uuid.uuid4().hex
         batch_dir = os.path.join(staging_root, f"batch-{batch_id}")
-        os.mkdir(batch_dir, 0o700)
+        _mkdir_durable(batch_dir)
         _assert_safe_directory(batch_dir, "new authority journal batch")
 
         ops = []
         for dest, payload in prepared:
+            prior = None
+            if os.path.lexists(dest):
+                prior_bytes, _ = _read_bound_file(dest, "existing mutation destination")
+                prior = _digest_bytes(prior_bytes)
             tmp = os.path.join(batch_dir, f"{uuid.uuid4().hex}.tmp")
             _write_staged(tmp, payload)
             ops.append({
                 "tmp": tmp,
                 "dest": dest,
                 "digest": _digest_bytes(payload),
+                "prior": prior,
             })
 
+        # The journal becomes visible only by an atomic rename after its bytes
+        # are durable, so a partially written journal is never interpreted.
         journal_path = os.path.join(batch_dir, _JOURNAL_NAME)
+        journal_tmp = os.path.join(batch_dir, _JOURNAL_TMP_NAME)
         _write_staged(
-            journal_path,
-            canonical_json({"batch_id": batch_id, "ops": ops}).encode("utf-8"),
+            journal_tmp,
+            canonical_json({"version": _JOURNAL_VERSION, "batch_id": batch_id,
+                            "ops": ops}).encode("utf-8"),
         )
+        _publish_journal(journal_tmp, journal_path)
         _fsync_dir(batch_dir)
+        # ---- commit point: journal durable; recovery must roll forward ----
 
         for op in ops:
-            os.makedirs(os.path.dirname(op["dest"]), exist_ok=True)
+            parent = os.path.dirname(op["dest"])
+            _ensure_safe_parent(aios_dir, parent, create=False)
+            if os.path.lexists(op["dest"]):
+                _assert_regular_file(op["dest"], "existing mutation destination")
             _replace(op["tmp"], op["dest"])
-            _fsync_dir(os.path.dirname(op["dest"]))
-
-        os.unlink(journal_path)
-        shutil.rmtree(batch_dir, ignore_errors=True)
+            _fsync_dir(parent)
+        _fsync_dir(batch_dir)
+        _finalize_batch(staging_root, batch_dir)
         return [op["dest"] for op in ops]
 
 

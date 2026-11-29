@@ -8,6 +8,7 @@ from pathlib import Path
 
 from core.effect_authority import ProviderKeyring
 from core.repair_reconcile import reconcile_repair
+from core.trusted_test_evidence import TestEvidenceUnknown
 
 
 def main() -> int:
@@ -47,17 +48,26 @@ def main() -> int:
         provider_keyring = ProviderKeyring.from_env()
         if provider_keyring is None:
             raise SystemExit("trusted AIOS_PROVIDER_KEYRING is required for reconciliation")
-        result["reconciliation"] = reconcile_repair(
-            os.environ["AIOS_REPAIR_AUTHORITY_DIR"], contract_id=result["contract_id"],
-            permit_id=result["permit_id"], actor="ci-repair-worker", repository=repository,
-            run_id=run_id, base_sha=base, effects=result["effects"], proposals=proposals, test=test,
-            provider_keyring=provider_keyring,
-        )
-        result["status"] = "REPAIR_E2E_PASS"
-        Path("repair-result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
-        print(json.dumps({"status": result["status"], "trusted_tests": "PASS",
-                          "reconciliation": result["reconciliation"]["status"]}))
-        status = "PASS"
+        try:
+            result["reconciliation"] = reconcile_repair(
+                os.environ["AIOS_REPAIR_AUTHORITY_DIR"], contract_id=result["contract_id"],
+                permit_id=result["permit_id"], actor="ci-repair-worker", repository=repository,
+                run_id=run_id, base_sha=base, effects=result["effects"], proposals=proposals, test=test,
+                provider_keyring=provider_keyring,
+            )
+        except TestEvidenceUnknown as exc:
+            # A self-declared PASS without verifiable runner attestation is UNKNOWN.
+            result["status"] = "REPAIR_ATTEMPT_TEST_UNKNOWN"
+            result["unknown_reason"] = str(exc)
+            Path("repair-result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
+            print(json.dumps({"status": result["status"], "trusted_tests": "UNKNOWN"}))
+            status = "UNKNOWN"
+        else:
+            result["status"] = "REPAIR_E2E_PASS"
+            Path("repair-result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
+            print(json.dumps({"status": result["status"], "trusted_tests": "PASS",
+                              "reconciliation": result["reconciliation"]["status"]}))
+            status = "PASS"
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as fh:

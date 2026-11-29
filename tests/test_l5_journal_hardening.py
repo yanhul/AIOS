@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from core.mutation import StateConflictError, commit_batch, recover_pending
+from core.mutation import StateConflictError, canonical_json, commit_batch, recover_pending
 
 
 def _batch(root):
@@ -32,15 +32,17 @@ def test_l5_recovery_rejects_journal_destination_escape(tmp_path):
     batch_id, batch = _batch(root)
     tmp_name = f"{uuid.uuid4().hex}.tmp"
     journal = {
+        "version": 2,
         "batch_id": batch_id,
         "ops": [{
             "tmp": str(batch / tmp_name),
             "dest": str(tmp_path / "outside.json"),
             "digest": "a" * 64,
+            "prior": None,
         }],
     }
     journal_path = batch / "journal.json"
-    journal_path.write_text(json.dumps(journal), encoding="utf-8")
+    journal_path.write_text(canonical_json(journal), encoding="utf-8")
     os.chmod(journal_path, 0o600)
 
     with pytest.raises(StateConflictError, match="escapes the store"):
@@ -54,7 +56,7 @@ def test_l5_recovery_rejects_batch_id_mismatch(tmp_path):
     root = tmp_path / ".aios"
     _, batch = _batch(root)
     journal_path = batch / "journal.json"
-    journal_path.write_text(json.dumps({"batch_id": "0" * 32, "ops": [{"bad": 1}]}), encoding="utf-8")
+    journal_path.write_text(canonical_json({"version": 2, "batch_id": "0" * 32, "ops": [{"bad": 1}]}), encoding="utf-8")
     os.chmod(journal_path, 0o600)
 
     with pytest.raises(StateConflictError, match="batch identity"):

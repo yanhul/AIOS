@@ -29,6 +29,7 @@ from .contract import verify_permit
 from .evidence import EvidenceRecord, verify_evidence
 from .mutation import TransitionError, canonical_json
 from .authority_store import commit_authority_batch as commit_batch, recover_authority_store as recover_pending
+from .authority_store import STORE_ID_RE, StoreIdentityError, load_store_identity
 from . import provider_ed25519 as _ed
 
 STATES = ("PLANNED", "DISPATCHED", "UNKNOWN", "OBSERVED_SUCCESS", "OBSERVED_FAILURE")
@@ -81,6 +82,7 @@ def _validate_persisted_effect(aios_dir, effect):
                 "policy_digest", "max_attempts", "state", "attempt")
     if any(key not in effect for key in required):
         raise TransitionError("persisted effect schema is incomplete")
+    _require_store_binding(aios_dir, effect)
     contract, permit = _authorized_contract(
         aios_dir, effect["contract_id"], effect["permit_id"],
         effect["actor"], effect["effect_type"])
@@ -134,6 +136,11 @@ def _validate_persisted_effect(aios_dir, effect):
             "authentication": auth,
         }
         _verify_provider_receipt(effect, effect["state"], verifier_input, None, None)
+        ledger_rel = _receipt_consumption_rel(auth.get("receipt_id"))
+        ledger = _load_json_dict(aios_dir, ledger_rel, "provider receipt consumption record")
+        if canonical_json(ledger) != canonical_json(
+                _receipt_consumption_record(effect, effect["state"], verifier_input, auth)):
+            raise TransitionError("persisted observed effect receipt consumption record mismatch")
         expected_evidence = mint_observation_evidence(
             effect["effect_id"], effect["attempt_id"], effect["provider"],
             observed["provider_operation_id"], raw,
@@ -141,6 +148,43 @@ def _validate_persisted_effect(aios_dir, effect):
         if canonical_json(observed.get("evidence")) != canonical_json(expected_evidence):
             raise TransitionError("persisted observed effect evidence is not AIOS-minted")
     return contract, permit
+
+
+def _require_store_binding(aios_dir, effect):
+    """The effect must belong to THIS store (cross-store replay defence)."""
+    store_id = effect.get("store_id")
+    if not isinstance(store_id, str) or not STORE_ID_RE.fullmatch(store_id):
+        raise TransitionError("persisted effect is not bound to an authority store identity")
+    try:
+        actual = load_store_identity(aios_dir)
+    except StoreIdentityError as exc:
+        raise TransitionError(str(exc)) from exc
+    if store_id != actual:
+        raise TransitionError("persisted effect belongs to a different authority store")
+    return store_id
+
+
+PROVIDER_RECEIPT_LEDGER_DIR = "provider_receipts"
+_RECEIPT_CONSUMPTION_TYPE = "PROVIDER_RECEIPT_CONSUMPTION"
+
+
+def _receipt_consumption_rel(receipt_id):
+    if not isinstance(receipt_id, str) or not _PROVIDER_RECEIPT_ID.fullmatch(receipt_id):
+        raise TransitionError("provider receipt id is malformed")
+    return os.path.join(PROVIDER_RECEIPT_LEDGER_DIR, receipt_id + ".json")
+
+
+def _receipt_consumption_record(effect, outcome, record, auth):
+    """Create-once ledger entry binding a receipt to exactly one transition."""
+    return {
+        "record_type": _RECEIPT_CONSUMPTION_TYPE, "receipt_id": auth["receipt_id"],
+        "store_id": effect["store_id"], "effect_id": effect["effect_id"],
+        "contract_id": effect["contract_id"], "permit_id": effect["permit_id"],
+        "attempt_id": effect["attempt_id"], "provider": effect["provider"],
+        "provider_operation_id": record["provider_operation_id"], "outcome": outcome,
+        "observation_digest": observation_digest(record["observation"]),
+        "signature_sha256": hashlib.sha256(str(auth.get("signature")).encode("utf-8")).hexdigest(),
+    }
 
 
 def _attempt_id(effect_id, attempt):
@@ -208,9 +252,13 @@ def create_effect(aios_dir, contract_id, logical_operation_id, actor, permit_id,
                       ("actor", actor), ("permit_id", permit_id), ("effect_type", effect_type))
     contract, _permit = _authorized_contract(aios_dir, contract_id, permit_id, actor, effect_type)
     recover_pending(aios_dir)
+    try:
+        store_id = load_store_identity(aios_dir, create=True)
+    except StoreIdentityError as exc:
+        raise TransitionError(str(exc)) from exc
     effect_id = _id(contract_id, logical_operation_id, actor)
     rec = {
-        "record_type": "EXTERNAL_EFFECT", "effect_id": effect_id,
+        "record_type": "EXTERNAL_EFFECT", "effect_id": effect_id, "store_id": store_id,
         "contract_id": contract_id, "logical_operation_id": logical_operation_id,
         "actor": actor, "effect_type": effect_type, "permit_id": permit_id,
         "policy_digest": contract["policy_digest"], "max_attempts": contract["max_attempts"],
@@ -260,7 +308,7 @@ def transition(aios_dir, effect_id, target, actor, **fields):
     return _commit_transition(aios_dir, current, actor, target, fields)
 
 
-def _commit_transition(aios_dir, current, actor, target, fields):
+def _commit_transition(aios_dir, current, actor, target, fields, extra_payloads=(), extra_checks=()):
     effect_id = current["effect_id"]
     if current.get("state") not in _ALLOWED or target not in _ALLOWED[current["state"]]:
         raise TransitionError(f"undefined external-effect transition: {current.get('state')} -> {target}")
@@ -272,9 +320,11 @@ def _commit_transition(aios_dir, current, actor, target, fields):
         "from_state": current["state"], "to_state": target, "actor": actor,
         "attempt": updated.get("attempt", 0),
     }
-    commit_batch(aios_dir, [(_effect_rel(effect_id), updated),
-                            (os.path.join("events", "effect-" + effect_id + "-" + target + ".json"), event)],
-                 precondition=_expect_unchanged(_effect_rel(effect_id), current))
+    payloads = [(_effect_rel(effect_id), updated),
+                (os.path.join("events", "effect-" + effect_id + "-" + target + ".json"), event)]
+    payloads.extend(extra_payloads)
+    commit_batch(aios_dir, payloads,
+                 precondition=_all_of(_expect_unchanged(_effect_rel(effect_id), current), *extra_checks))
     return updated
 
 
@@ -860,7 +910,7 @@ MAX_PROVIDER_RECEIPT_TTL_SECONDS = 3600
 _PROVIDER_RECEIPT_ID = re.compile(r"PR-[0-9a-f]{32}")
 _PROVIDER_AUTH_FIELDS = ("type", "receipt_id", "contract_id", "permit_id", "issued_at", "expires_at",
                          "algorithm", "signature")
-_PROVIDER_SIGNED_FIELDS = ("type", "receipt_id", "effect_id", "contract_id", "permit_id", "attempt_id",
+_PROVIDER_SIGNED_FIELDS = ("type", "receipt_id", "store_id", "effect_id", "contract_id", "permit_id", "attempt_id",
                            "provider", "provider_operation_id", "outcome", "observation_digest",
                            "issued_at", "expires_at", "algorithm")
 
@@ -877,10 +927,10 @@ class ProviderKeyring(_HmacKeyring):
 
 
 def provider_receipt_body(*, receipt_id, effect_id, contract_id, permit_id, attempt_id, provider,
-                          provider_operation_id, outcome, observation, issued_at, expires_at):
+                          provider_operation_id, outcome, observation, issued_at, expires_at, store_id):
     """Canonical body a provider signs (shared by signer and verifier)."""
     return {
-        "type": PROVIDER_RECEIPT_TYPE, "receipt_id": receipt_id, "effect_id": effect_id,
+        "type": PROVIDER_RECEIPT_TYPE, "receipt_id": receipt_id, "store_id": store_id, "effect_id": effect_id,
         "contract_id": contract_id, "permit_id": permit_id, "attempt_id": attempt_id,
         "provider": provider, "provider_operation_id": provider_operation_id, "outcome": outcome,
         "observation_digest": observation_digest(observation),
@@ -937,7 +987,8 @@ def _verify_ed25519_receipt(current, outcome, record, public_keyring, now):
         key_id=auth["key_id"], receipt_id=auth["receipt_id"], effect_id=current["effect_id"],
         contract_id=current["contract_id"], permit_id=current["permit_id"], attempt_id=current["attempt_id"],
         provider=current["provider"], provider_operation_id=record["provider_operation_id"], outcome=outcome,
-        observation=record["observation"], issued_at=auth["issued_at"], expires_at=auth["expires_at"])
+        observation=record["observation"], issued_at=auth["issued_at"], expires_at=auth["expires_at"],
+        store_id=current["store_id"])
     try:
         public_keyring.verify(current["provider"], auth["key_id"], auth["signature"], payload)
     except ValueError as exc:
@@ -947,6 +998,8 @@ def _verify_ed25519_receipt(current, outcome, record, public_keyring, now):
 
 
 def _verify_provider_receipt(current, outcome, record, keyring, now, public_keyring=None):
+    if not isinstance(current.get("store_id"), str) or not STORE_ID_RE.fullmatch(current["store_id"]):
+        raise ProviderAuthenticationError("effect is not bound to an authority store; receipt cannot be verified")
     public_keyring = _ed25519_keyring(public_keyring)
     provider = current["provider"]
     if provider in _ed.ED25519_REQUIRED_PROVIDERS or (public_keyring is not None and provider in public_keyring):
@@ -977,7 +1030,8 @@ def _verify_provider_receipt(current, outcome, record, keyring, now, public_keyr
         receipt_id=auth["receipt_id"], effect_id=current["effect_id"], contract_id=current["contract_id"],
         permit_id=current["permit_id"], attempt_id=current["attempt_id"], provider=current["provider"],
         provider_operation_id=record["provider_operation_id"], outcome=outcome,
-        observation=record["observation"], issued_at=auth["issued_at"], expires_at=auth["expires_at"])
+        observation=record["observation"], issued_at=auth["issued_at"], expires_at=auth["expires_at"],
+        store_id=current["store_id"])
     if not hmac.compare_digest(auth["signature"], provider_receipt_signature(secret, body)):
         raise ProviderAuthenticationError("provider receipt signature is invalid or not bound to this "
                                           "effect/attempt/outcome/observation")
@@ -1068,7 +1122,15 @@ def observe(aios_dir, effect_id, actor, outcome, provider_observation, *, provid
         "attempt_id": attempt_id, "observation": raw, "provider_authentication": dict(auth),
         "evidence": minted, "evidence_authority": EVIDENCE_AUTHORITY,
     }
-    return _commit_transition(aios_dir, current, actor, outcome, {"provider_observation": record})
+    # One-time consumption: the ledger entry and the state transition are one
+    # journaled L5 batch (atomic under crash) guarded by create-once + effect CAS.
+    ledger_rel = _receipt_consumption_rel(auth["receipt_id"])
+    if os.path.lexists(os.path.join(aios_dir, ledger_rel)):
+        raise ProviderAuthenticationError("provider receipt has already been consumed")
+    ledger = _receipt_consumption_record(current, outcome, provider_observation, auth)
+    return _commit_transition(aios_dir, current, actor, outcome, {"provider_observation": record},
+                              extra_payloads=[(ledger_rel, ledger)],
+                              extra_checks=[_expect_unchanged(ledger_rel, None)])
 
 
 __all__ = ["STATES", "create_effect", "transition", "dispatch", "retry_dispatch", "unknown", "observe",
