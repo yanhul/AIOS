@@ -140,3 +140,124 @@ command files and `_temp` by UID 65534, sudoers `closefrom` behaviour, workspace
 directories. Workers get `env -i` with an allowlist and `close_fds`; locally they see only their own
 PID namespace, no network, read-only trees and no signer key. Signing, secrets and
 `ci-autonomous-repair.yml` stay disabled.
+
+## F7 black-box oracle remediation (A1/A5) — `core/blackbox_contract.py`
+
+### Root cause
+
+On 3c1d976 (and still for pytest-mode on 32d3bc2) the per-test verdict is computed by pytest
+*inside the interpreter that imports candidate code*. Every channel the oracle reads (hook
+reports, reporter records, session exit status, JUnit XML, process exit code) is produced by
+that interpreter. Candidate-controlled Python state therefore reaches PASS through:
+
+| Path | Example |
+|---|---|
+| pytest hook/plugin state | A1: `gc` finds the live `Config`, registers a `makereport` hookwrapper rewriting `rep.outcome` |
+| reporter module state | A5: rebinding `_emit` of the oracle plugin / worker reporter, rewriting `outcome`/`exitstatus`/`testsfailed` |
+| session/exit status | `atexit` + `os._exit(0)`; `exitstatus` field of the finish record |
+| JUnit XML | written by the same interpreter; candidate rewrites it via `--junitxml` path in `sys.argv` |
+| test counts / completion | `collected`/`finish` records, `testscollected`/`testsfailed` |
+
+Reproduced: `python3 -I scripts/repro_f7_a1_a5.py vulnerable --tree <3c1d976 checkout>` prints
+`verifiable_pass: true` for A1 and A5 (exit 1). Separating the oracle *process* (32d3bc2) does not
+help: the verdict is still computed in the candidate interpreter (`CANDIDATE_INTERPRETER`).
+
+### Protocol (black-box contracts)
+
+* Contract = data in the trusted base commit: `tests/contracts/*.json` (protected path), schema
+  `aios.blackbox-contract/v1`, each case `{id, module, callable, args, kwargs, expect}` with
+  `expect = {"returns": <json>}` or `{"raises": "<ExceptionName>"}`.
+* The oracle loads contracts from **git objects** of the tested base (never a tree), removes
+  `tests/contracts/` from every worker-visible tree, and hides the trusted repository from each
+  worker with an empty read-only mode-000 tmpfs mounted in the worker's mount namespace before
+  the UID drop.
+* One worker per case. Worker receives `{nonce, case_id, module, callable, args, kwargs}` only.
+  It may return exactly one line `{nonce, case_id, kind, value | exc_type}`, `kind ∈ {returned,
+  raised, unserializable}`. No verdict/assertion/count/completion field exists; any extra key,
+  second record, partial record, other nonce/case, NaN/Infinity, duplicate key, nesting > 32,
+  response > 64 KiB or stderr > 1 MiB ⇒ that case is UNKNOWN.
+* Termination is observed by the oracle only: deadline/oversize ⇒ SIGKILL to the process group
+  (PID namespace dies, `--kill-child`); pipes drained to EOF; a valid observation is accepted only
+  with exit status 0. Exit status never substitutes for an observation.
+* Trusted assertion: `evaluate_case` in the oracle interpreter (separate `python -I`, never imports
+  candidate code), typed structural equality (`True != 1`, `1 != 1.0`).
+* Signer (own UID) reloads contracts from git and re-evaluates every observation; refuses if the
+  oracle's verdicts differ, if inventory/contract digest differ, or if white-box tests exist.
+* Verifier: PASS with `INDEPENDENT_OF_CANDIDATE` provenance requires `command =
+  aios-blackbox-contract/v1`, `verdict_engine = TRUSTED_ORACLE_INTERPRETER`, **and** contracts
+  loaded by the verifier itself (`expected_contracts=blackbox_contract.load_from_git(...)`); it
+  re-evaluates the recorded observations. A valid signature alone is never accepted
+  (previously a signed `INDEPENDENT_OF_CANDIDATE` label was enough). Test-only key custody stays
+  the last rejection.
+
+### Trust boundaries
+
+```
+ trusted repo (git objects: contracts, base)        hidden from worker (tmpfs over repo path)
+        │ git ls-tree/cat-file                                   ▲
+        ▼                                                         │
+ ┌──────────────── orchestrator (runner UID) ─────────────────┐   │
+ │ read-only trees (contracts removed), nonce, session key     │   │
+ └───────┬─────────────────────────────────────────┬──────────┘   │
+         │ stdin JSON (trusted)                     │ stdin JSON   │
+         ▼                                          ▼              │
+ ┌──── oracle: python -I ────┐  HMAC(result)  ┌── signer: UID 61002 ──┐
+ │ loads contracts from git  │ ─────────────▶ │ reloads contracts     │
+ │ evaluate_case (TRUSTED)   │                │ re-evaluates, ledger, │
+ │ owns pipes, wait, kill    │                │ Ed25519 (TEST_ONLY)   │
+ └──┬─────────────────▲──────┘                └──────────┬────────────┘
+    │ request: inputs │ ONE observation line             │ attestation
+    │ (no expected)   │ (≤64 KiB, strict schema)         ▼
+ ┌──▼─────────────────┴───────────────────┐   ┌── verifier (reconcile) ──┐
+ │ worker: UID 65534, pid/net/mount ns,   │   │ own contract load,       │
+ │ no_new_privs, python -I, candidate code│   │ re-evaluation, bindings  │
+ │ UNTRUSTED: all bytes it emits          │   └──────────────────────────┘
+ └────────────────────────────────────────┘
+```
+
+### Attack matrix (before = 3c1d976 / 32d3bc2 pytest mode, after = black-box mode)
+
+| Attack | 3c1d976 | 32d3bc2 | after |
+|---|---|---|---|
+| A1 gc hookwrapper | **verifiable PASS** | forged PASS, labelled candidate ⇒ UNKNOWN | FAIL (observation `-1`/`1`) |
+| A5 rebind reporter (+JUnit rewrite) | **verifiable PASS** | forged PASS, labelled ⇒ UNKNOWN | FAIL |
+| monkeypatch `_pytest`/`pluggy`/`pytest.main` | PASS-forgeable | ⇒ UNKNOWN | FAIL (no pytest in the verdict path) |
+| forged verdict/status/count fields | n/a | n/a | UNKNOWN (schema) |
+| forged/duplicated records | — | UNKNOWN | UNKNOWN |
+| malformed / partial / non-UTF-8 / NaN / dup-key / deep nesting | — | UNKNOWN (partly) | UNKNOWN |
+| oversized channel / stderr flood | unbounded memory | unbounded memory | killed, UNKNOWN |
+| replayed nonce / other case | — | UNKNOWN | UNKNOWN |
+| `os._exit(0)` instead of result | UNKNOWN | UNKNOWN | UNKNOWN |
+| failure then exit 0 (`sys.exit(0)`, `atexit`) | forgeable | forgeable in-worker | FAIL |
+| valid observation, nonzero exit | — | — | UNKNOWN |
+| late write from detached child | — | killed | killed, FAIL from real observation |
+| shadow `json`/`importlib`, site/usercustomize | partly | blocked | blocked (and signer refuses protected paths) |
+| candidate-written contract | — | — | ignored (git-loaded), signer refuses path |
+| read answer key from repo / trees | — | — | hidden (probe contract PASS; negative control FAIL) |
+| compromised oracle flips verdicts | — | — | signer re-evaluation refuses |
+| validly signed PASS with failing observations | accepted | accepted (label only) | verifier re-evaluation rejects |
+
+Commands: `python3 -m pytest -q tests/test_f7_blackbox_oracle.py`; reproduction script above with
+`vulnerable` (3c1d976 worktree, exit 1) and `remediated --tree .` (exit 0).
+
+### Classification
+
+| Item | Status |
+|---|---|
+| A1/A5 against black-box contracts | **PASS** (cannot forge; tested end to end) |
+| Black-box contract verdicts (oracle + signer + verifier re-evaluation) | **PASS** (independent of candidate interpreter) |
+| Existing white-box pytest tests (import candidate code in-process) | **UNKNOWN** (`WHITE_BOX_NOT_CONVERTIBLE`); presence of any makes the run UNKNOWN, unsignable |
+| Pytest-mode oracle (`mode="pytest"`) | **UNKNOWN** for PASS (candidate provenance), FAIL/UNKNOWN sound |
+| Production promotion | **UNKNOWN / BLOCKED**: only `TEST_ONLY` key custody; reconcile/publish scripts do not pass verifier-loaded contracts; CI on GitHub-hosted runners unvalidated; workflows stay disabled |
+
+### Residual risks (black-box mode)
+
+1. Overfitting: a candidate that special-cases the contract inputs (e.g. author saw the contract
+   in the repo) passes. That is not verdict forgery; mitigations (held-out contracts) are out of scope.
+2. The oracle and signer are trusted code on the runner host; a compromised oracle could forge
+   observations (MAC-authenticated, not independently corroborable). Signer/verifier re-evaluation
+   prevents only verdict/inventory/contract inconsistencies.
+3. Only JSON-representable inputs/outputs and exception class *names* are observable; side effects,
+   stdout, performance are not asserted.
+4. Hiding relies on the trusted repository being the only on-host copy of the contracts readable
+   by UID 65534; other copies (e.g. a second checkout) must not be world-readable.

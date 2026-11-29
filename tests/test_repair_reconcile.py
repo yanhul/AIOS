@@ -2,8 +2,9 @@
 #                verified, consumed runner attestation; anything else raises.
 # AIOS-REGRESSION: F3/F4 receipt replay, F6 unsigned PASS.
 # AIOS-OWNER: security/L5-F3-F4-F6-F7 remediation (PR #184)
-# AIOS-BASELINE: fixture attestation now claims an independent oracle (synthetic future runner).
-# AIOS-COVERAGE-GAP: no real out-of-process oracle; attestation is synthetic.
+# AIOS-BASELINE: fixture attestation is a synthetic future production runner's black-box contract run;
+#                the verifier re-evaluates its observations against CONTRACTS (F7 remediation).
+# AIOS-COVERAGE-GAP: attestation is synthetic (no production key custody exists).
 """Regression tests for authority -> patch -> receipt -> tests -> reconcile repair lineage."""
 from __future__ import annotations
 
@@ -116,9 +117,23 @@ def _ed_keys():
     return provider, runner
 
 
+def _contracts():
+    from core import blackbox_contract as bc
+    cases = bc.validate_contract_document("tests/contracts/repaired.json", {
+        "schema": bc.CONTRACT_SCHEMA, "cases": [{"id": "value", "module": "module", "callable": "value",
+                                                  "args": [], "kwargs": {}, "expect": {"returns": 2}}]})
+    return {"cases": cases, "digest": bc.contract_digest(cases), "white_box": []}
+
+
+CONTRACTS = _contracts()
+
+
 def _attested_test(runner, *, repository, run_id, base, patch, **overrides):
+    from core import blackbox_contract as bc
     from core.trusted_test_evidence import build_statement, inventory_digest
-    inventory = ["tests/test_repaired.py::test_repaired_value"]
+    inventory = [c["case_id"] for c in CONTRACTS["cases"]]
+    evidence = {"contract_digest": CONTRACTS["digest"],
+                "cases": [{"case_id": inventory[0], "observation": {"kind": "returned", "value": 2}}]}
     completion = {"status": "COMPLETE", "verdict": "PASS", "reasons": [],
                   "base_inventory_count": 1, "base_inventory_digest": inventory_digest(inventory),
                   "collected": 1, "passed": 1, "failed": 0, "skipped": 0}
@@ -129,10 +144,10 @@ def _attested_test(runner, *, repository, run_id, base, patch, **overrides):
         # Synthetic statement of a (future) runner whose oracle is out-of-process;
         # no runner in this repository can make this claim (see test_audit_pr184_independent).
         environment={"runner": "test", "os_sandbox": "REQUIRED_AND_USED",
-                     "oracle_isolation": "INDEPENDENT_PROCESS"},
+                     "oracle_isolation": "INDEPENDENT_PROCESS", "verdict_engine": "TRUSTED_ORACLE_INTERPRETER"},
         completion=completion, stdout="1 passed", stderr="", junit_xml=b"<testsuite tests='1'/>",
         verdict_provenance="INDEPENDENT_OF_CANDIDATE",
-        **overrides)
+        **{"command": bc.BLACKBOX_COMMAND, "blackbox_evidence": evidence, **overrides})
     attestation = runner.sign(statement)
     return {"status": statement["status"], "run_id": run_id, "repository": repository,
             "base_sha": base, "patch_digest": patch, "attestation": attestation}
@@ -190,6 +205,7 @@ def _case(tmp_path, monkeypatch):
         contract_id=stored["contract_id"], permit_id=permit["permit_id"], actor=actor,
         repository=repository, run_id=run_id, base_sha=base,
         effects=[{"attempt": 1, "effect_id": effect["effect_id"]}], proposals=[proposal], test=test,
+        expected_contracts=CONTRACTS,
     )
     kwargs["_runner"] = runner
     return aios, kwargs, effect

@@ -328,8 +328,9 @@ def test_genuine_run_is_signed_by_separate_uid_and_every_binding_verifies(repo_f
     tree, config, _ = signer_mod.recompute_base(str(repo.repo), repo.base)
     assert st["base_tree"] == repo.git("rev-parse", repo.base + "^{tree}") == tree
     assert st["test_config_digest"] == config and st["patch_digest"] == patch
-    # Test-only custody is rejected; every earlier binding (signature included) verified first.
-    with pytest.raises(tte.TestEvidenceUnknown, match="test-only key"):
+    # Every binding (signature included) verified first; a pytest-mode verdict is candidate
+    # provenance and is rejected (test-only custody is rejected after that, as the last gate).
+    with pytest.raises(tte.TestEvidenceUnknown, match="candidate-controlled interpreter"):
         tte.verify_test_attestation({"attestation": att}, repository="o/r", run_id=5, base_sha=repo.base,
                                     patch_digest=patch, keyring=keyring, expected_base_tree=tree,
                                     expected_test_config_digest=config,
@@ -522,4 +523,7 @@ def test_verifier_independent_recomputation_and_provenance_gate():
             tte.verify_test_attestation(att(tte.VERDICT_PROVENANCE_REQUIRED), **kw, **extra)
     with pytest.raises(tte.TestEvidenceUnknown, match="candidate-controlled interpreter"):
         tte.verify_test_attestation(att(tte.VERDICT_PROVENANCE_CANDIDATE), **kw)
-    assert tte.verify_test_attestation(att(tte.VERDICT_PROVENANCE_REQUIRED), **kw)["status"] == "PASS"
+    # A signed claim of independent provenance alone is NOT accepted any more (F7 remediation):
+    # without a black-box contract run re-evaluated by the verifier it stays UNKNOWN.
+    with pytest.raises(tte.TestEvidenceUnknown, match="without a black-box contract run"):
+        tte.verify_test_attestation(att(tte.VERDICT_PROVENANCE_REQUIRED), **kw)

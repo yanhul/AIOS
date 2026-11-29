@@ -31,6 +31,7 @@ import sys
 import time
 
 from .mutation import canonical_json
+from . import blackbox_contract as bc
 from . import independent_oracle as io
 from . import trusted_test_evidence as tte
 
@@ -163,6 +164,65 @@ def validate_oracle_result(envelope, session_key: bytes, run_nonce: str, blobs, 
     return r
 
 
+def validate_blackbox_result(envelope, session_key: bytes, run_nonce: str, contracts, *, base_sha, patch) -> dict:
+    """Black-box oracle result: the signer re-evaluates every observation against contracts it
+    loaded itself from git; the oracle's per-case verdicts must agree with that re-evaluation."""
+    if not isinstance(envelope, dict) or set(envelope) != {"type", "result", "mac"} \
+            or envelope["type"] != io.ENVELOPE_TYPE or not isinstance(envelope["result"], dict) \
+            or not isinstance(envelope["mac"], str):
+        raise SignerRefusal("oracle envelope is malformed")
+    r = envelope["result"]
+    if not hmac.compare_digest(envelope["mac"], io.mac(session_key, r)):
+        raise SignerRefusal("oracle result is not authenticated by this run's session key")
+    if r.get("run_nonce") != run_nonce:
+        raise SignerRefusal("oracle result is bound to another run (replay or nonce substitution)")
+    expected_keys = {"schema", "run_nonce", "oracle", "worker", "verdict_provenance", "tested", "contract_digest",
+                     "inventory", "cases", "white_box", "status", "verdict", "reasons"}
+    if set(r) != expected_keys or r["schema"] != io.BLACKBOX_RESULT_SCHEMA:
+        raise SignerRefusal("oracle result schema mismatch")
+    if r["tested"] != {"base_sha": base_sha, "patch_digest": patch}:
+        raise SignerRefusal("tested base/patch differs from the independently recomputed base/patch")
+    oracle = r["oracle"]
+    if (not isinstance(oracle, dict) or oracle.get("identity") != io.ORACLE_IDENTITY
+            or oracle.get("isolation") != tte.ORACLE_ISOLATION_REQUIRED
+            or oracle.get("verdict_engine") != "TRUSTED_ORACLE_INTERPRETER"
+            or oracle.get("uid") in (io.WORKER_UID, os.geteuid())):
+        raise SignerRefusal("oracle identity or isolation is not the trusted oracle")
+    if r["worker"] != io.BLACKBOX_WORKER_POLICY:
+        raise SignerRefusal("worker sandbox metadata is not the trusted policy")
+    if r["verdict_provenance"] != tte.VERDICT_PROVENANCE_REQUIRED:
+        raise SignerRefusal("black-box oracle result has the wrong verdict provenance")
+    if r["white_box"] != [] or contracts["white_box"] != []:
+        raise SignerRefusal("white-box tests are present and UNKNOWN; the run cannot be attested")
+    if r["status"] != "COMPLETE" or r["reasons"] != [] or r["verdict"] not in ("PASS", "FAIL"):
+        raise SignerRefusal("oracle did not establish a complete run")
+    if r["contract_digest"] != contracts["digest"]:
+        raise SignerRefusal("oracle evaluated contracts other than the base commit's contracts")
+    ids = [c["case_id"] for c in contracts["cases"]]
+    if not ids or r["inventory"] != ids:
+        raise SignerRefusal("oracle inventory is not the base commit's contract inventory")
+    cases = r["cases"]
+    if not isinstance(cases, list) or [c.get("case_id") if isinstance(c, dict) else None for c in cases] != ids:
+        raise SignerRefusal("oracle per-case records do not match the inventory")
+    for case in cases:
+        if (set(case) != {"case_id", "verdict", "reasons", "observation", "channel_sha256", "stderr_sha256"}
+                or case["verdict"] not in ("PASS", "FAIL") or case["reasons"] != []
+                or not all(isinstance(case[k], str) and _HEX64.fullmatch(case[k])
+                           for k in ("channel_sha256", "stderr_sha256"))):
+            raise SignerRefusal("oracle per-case record is incomplete")
+    evidence = {"contract_digest": contracts["digest"],
+                "cases": [{"case_id": c["case_id"], "observation": c["observation"]} for c in cases]}
+    try:
+        verdicts = bc.reevaluate(contracts, evidence)
+    except bc.ContractError as exc:
+        raise SignerRefusal(f"black-box evidence does not re-evaluate: {exc}") from exc
+    if verdicts != [c["verdict"] for c in cases]:
+        raise SignerRefusal("oracle per-case verdicts differ from the signer's independent re-evaluation")
+    if r["verdict"] != ("FAIL" if "FAIL" in verdicts else "PASS"):
+        raise SignerRefusal("oracle overall verdict is inconsistent with per-case outcomes")
+    return {**r, "blackbox_evidence": evidence}
+
+
 def sign_run(req: dict) -> dict:
     session_key = bytes.fromhex(req["session_key"])
     run_nonce = req["run_nonce"]
@@ -178,7 +238,17 @@ def sign_run(req: dict) -> dict:
         raise SignerRefusal("repository/run identity is malformed")
     base_tree, config_digest, blobs = recompute_base(req["repo"], base_sha)
     patch = recompute_patch(req["proposal_paths"], repository=repository, run_id=run_id, base_sha=base_sha)
-    r = validate_oracle_result(req["envelope"], session_key, run_nonce, blobs, base_sha=base_sha, patch=patch)
+    envelope = req["envelope"]
+    blackbox = isinstance(envelope, dict) and isinstance(envelope.get("result"), dict) \
+        and envelope["result"].get("schema") == io.BLACKBOX_RESULT_SCHEMA
+    if blackbox:
+        try:
+            contracts = bc.load_from_git(req["repo"], base_sha)
+        except bc.ContractError as exc:
+            raise SignerRefusal(f"signer could not load base contracts: {exc}") from exc
+        r = validate_blackbox_result(envelope, session_key, run_nonce, contracts, base_sha=base_sha, patch=patch)
+    else:
+        r = validate_oracle_result(envelope, session_key, run_nonce, blobs, base_sha=base_sha, patch=patch)
     binding = hashlib.sha256(canonical_json([repository, run_id, base_sha, patch]).encode()).hexdigest()
     record = {"run_nonce": run_nonce, "binding": binding, "time": time.time()}
     try:
@@ -191,7 +261,7 @@ def sign_run(req: dict) -> dict:
         os.fsync(dfd)
     finally:
         os.close(dfd)
-    tests = r["tests"]
+    tests = r["cases"] if blackbox else r["tests"]
     failed = sum(1 for t in tests if t["verdict"] == "FAIL")
     completion = {"status": "COMPLETE", "verdict": r["verdict"], "reasons": [],
                   "base_inventory_count": len(r["inventory"]),
@@ -200,15 +270,19 @@ def sign_run(req: dict) -> dict:
     environment = {"runner": "aios-independent-oracle/1", "os_sandbox": "REQUIRED_AND_USED",
                    "oracle_isolation": tte.ORACLE_ISOLATION_REQUIRED, "worker_uid": io.WORKER_UID,
                    "oracle_uid": r["oracle"]["uid"], "signer_uid": os.geteuid(),
-                   "key_custody": req["key_custody"], "python": sys.version.split()[0], "platform": sys.platform}
+                   "key_custody": req["key_custody"], "python": sys.version.split()[0], "platform": sys.platform,
+                   "verdict_engine": "TRUSTED_ORACLE_INTERPRETER" if blackbox else "CANDIDATE_INTERPRETER"}
     statement = tte.build_statement(
         repository=repository, run_id=run_id, base_sha=base_sha, base_tree=base_tree, patch_digest=patch,
         test_config_digest=config_digest, base_inventory=r["inventory"], environment=environment,
         completion=completion,
-        stdout=canonical_json([[t["nodeid"], t["channel_sha256"]] for t in tests]),
-        stderr=canonical_json([[t["nodeid"], t["stderr_sha256"]] for t in tests]), junit_xml=b"",
-        verdict_provenance=tte.VERDICT_PROVENANCE_CANDIDATE, oracle_identity=io.ORACLE_IDENTITY,
-        now=req.get("now"))
+        stdout=canonical_json([[t["case_id" if blackbox else "nodeid"], t["channel_sha256"]] for t in tests]),
+        stderr=canonical_json([[t["case_id" if blackbox else "nodeid"], t["stderr_sha256"]] for t in tests]),
+        junit_xml=b"",
+        verdict_provenance=tte.VERDICT_PROVENANCE_REQUIRED if blackbox else tte.VERDICT_PROVENANCE_CANDIDATE,
+        oracle_identity=io.ORACLE_IDENTITY, now=req.get("now"),
+        command=bc.BLACKBOX_COMMAND if blackbox else tte.TRUSTED_TEST_COMMAND,
+        blackbox_evidence=r["blackbox_evidence"] if blackbox else None)
     return tte.TestRunnerSigner.from_pem_file(key_path).sign(statement)
 
 
@@ -226,5 +300,5 @@ def signer_main() -> int:
     return 0
 
 
-__all__ = ["SignerRefusal", "recompute_base", "recompute_patch", "sign_run", "signer_main",
+__all__ = ["SignerRefusal", "validate_blackbox_result", "recompute_base", "recompute_patch", "sign_run", "signer_main",
            "validate_oracle_result"]

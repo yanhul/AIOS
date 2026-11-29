@@ -30,6 +30,13 @@ executes candidate code and can rewrite that verdict (A1/A5). Results are
 therefore labelled ``verdict_provenance = CANDIDATE_INTERPRETER`` and the
 verifier refuses PASS for them. FAIL / UNKNOWN from this oracle are sound
 (a candidate gains nothing by forging a failure).
+
+Black-box mode (``run_blackbox_oracle``, F7 remediation) removes that limit for
+contract tests: the worker only relays one observation per oracle-chosen input
+and the expected outcome is evaluated here, in this interpreter, from contracts
+read out of git objects (see ``core/blackbox_contract.py``). Its results carry
+``verdict_provenance = INDEPENDENT_OF_CANDIDATE``. White-box pytest tests stay
+UNKNOWN in that mode.
 """
 from __future__ import annotations
 
@@ -49,6 +56,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from .mutation import canonical_json
+from . import blackbox_contract as bc
 from . import trusted_test_evidence as tte
 
 WORKER_UID = 65534
@@ -116,6 +124,8 @@ raise SystemExit(pytest.main(_PYTEST_ARGS))
 
 ORACLE_IDENTITY = hashlib.sha256(
     canonical_json({"reporter": REPORTER_SOURCE, "bootstrap": WORKER_BOOTSTRAP_SOURCE,
+                    "blackbox_stub": bc.WORKER_STUB_SOURCE,
+                    "blackbox_contract": Path(bc.__file__).read_bytes().decode("utf-8"),
                     "oracle": Path(__file__).read_bytes().decode("utf-8")}).encode("utf-8")).hexdigest()
 
 
@@ -133,7 +143,8 @@ def _priv_prefix() -> list[str]:
 
 def install_worker_files(directory) -> None:
     os.makedirs(directory, mode=0o755, exist_ok=True)
-    for name, source in ((REPORTER_MODULE + ".py", REPORTER_SOURCE), (WORKER_BOOTSTRAP, WORKER_BOOTSTRAP_SOURCE)):
+    for name, source in ((REPORTER_MODULE + ".py", REPORTER_SOURCE), (WORKER_BOOTSTRAP, WORKER_BOOTSTRAP_SOURCE),
+                         (bc.WORKER_STUB, bc.WORKER_STUB_SOURCE)):
         path = os.path.join(directory, name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(source)
@@ -310,10 +321,199 @@ def oracle_main() -> int:
     """Entry point of the separate oracle process. stdin: one JSON request line."""
     request = json.loads(sys.stdin.readline())
     session_key = bytes.fromhex(request.pop("session_key"))
-    result = run_oracle(request)
+    result = run_blackbox_oracle(request) if request.get("mode") == "blackbox" else run_oracle(request)
     sys.stdout.write(json.dumps({"type": ENVELOPE_TYPE, "result": result, "mac": mac(session_key, result)}) + "\n")
     sys.stdout.flush()
     return 0
+
+
+# --- black-box contract oracle (F7 remediation) -------------------------------
+#
+# The worker never computes a verdict: it relays one observation (return value
+# or exception type) for one oracle-chosen input. The oracle -- this process,
+# which never imports candidate code -- evaluates the hidden expected outcome.
+
+BLACKBOX_RESULT_SCHEMA = "aios.blackbox-oracle-result/v1"
+BLACKBOX_WORKER_POLICY = {"uid": WORKER_UID, "namespaces": ["pid", "net", "mount"], "kill_child": True,
+                          "no_new_privs": True, "tree": "READ_ONLY_RUNNER_OWNED", "python_flags": "-I",
+                          "expected_outcomes": "HIDDEN_FROM_WORKER", "one_worker_per_case": True}
+MAX_WORKER_STDERR = 1024 * 1024
+_DRAIN_SECONDS = 10.0
+# Runs as root inside the fresh mount namespace, BEFORE dropping to the worker
+# UID: hide each trusted path (repository with the contracts and git objects)
+# behind an empty, read-only, mode-000 tmpfs. Failure => worker never starts.
+_HIDE_SCRIPT = ('while [ "$1" != "--" ]; do '
+                'mount -t tmpfs -o ro,nosuid,nodev,noexec,mode=000,size=4k aios-hidden "$1" || exit 97; '
+                'shift; done; shift; exec "$@"')
+
+
+def blackbox_worker_command(python: str, worker_dir: str, tree: str, home: str,
+                            hide_paths: Sequence[str]) -> list[str]:
+    env = {"PATH": "/usr/bin:/bin", "HOME": home, "TMPDIR": home, "TMP": home, "TEMP": home,
+           "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    for path in hide_paths:
+        if not os.path.isabs(path) or path == "--":
+            raise OracleError("hidden path must be absolute")
+    return _priv_prefix() + [
+        "unshare", "--pid", "--fork", "--kill-child", "--net", "--mount-proc",
+        "/bin/sh", "-c", _HIDE_SCRIPT, "aios-hide", *hide_paths, "--",
+        "setpriv", f"--reuid={WORKER_UID}", f"--regid={WORKER_UID}", "--clear-groups", "--no-new-privs",
+        "env", "-i", *[f"{k}={v}" for k, v in sorted(env.items())],
+        python, "-I", os.path.join(worker_dir, bc.WORKER_STUB), tree,
+    ]
+
+
+def bounded_run(command: Sequence[str], *, cwd, stdin_bytes: bytes, timeout: float,
+                max_stdout: int, max_stderr: int) -> dict:
+    """Run a worker with hard output bounds. The oracle alone observes termination.
+
+    Exceeding a bound or the deadline kills the whole process group (the worker's
+    PID namespace dies with it via --kill-child); pipes are then drained to EOF,
+    proving no writer survives. Returned bytes are truncated to the bound + 1."""
+    import selectors
+    import time
+    proc = subprocess.Popen(list(command), cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, close_fds=True, start_new_session=True)
+    try:
+        proc.stdin.write(stdin_bytes)
+    except BrokenPipeError:
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+    bufs = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+    limits = {proc.stdout: max_stdout, proc.stderr: max_stderr}
+    sel = selectors.DefaultSelector()
+    for pipe in bufs:
+        os.set_blocking(pipe.fileno(), False)
+        sel.register(pipe, selectors.EVENT_READ)
+    deadline = time.monotonic() + timeout
+    killed_at = None
+    timed_out = oversized = writers_survived = False
+
+    def _kill():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+    while sel.get_map():
+        now = time.monotonic()
+        if killed_at is None and now >= deadline:
+            timed_out = True
+            _kill()
+            killed_at = now
+        if killed_at is not None and now >= killed_at + _DRAIN_SECONDS:
+            writers_survived = True
+            break
+        wait = (deadline if killed_at is None else killed_at + _DRAIN_SECONDS) - now
+        for key, _ in sel.select(timeout=max(0.0, min(wait, 0.5))):
+            try:
+                chunk = os.read(key.fileobj.fileno(), 65536)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                sel.unregister(key.fileobj)
+                continue
+            buf = bufs[key.fileobj]
+            room = limits[key.fileobj] + 1 - len(buf)
+            if room > 0:
+                buf.extend(chunk[:room])
+            if len(buf) > limits[key.fileobj] and killed_at is None:
+                oversized = True
+                _kill()
+                killed_at = time.monotonic()
+    sel.close()
+    if writers_survived:
+        _kill()
+    try:
+        returncode = proc.wait(timeout=_DRAIN_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill()
+        returncode = None
+        writers_survived = True
+    for pipe in bufs:
+        pipe.close()
+    return {"returncode": None if (timed_out or oversized) else returncode, "timed_out": timed_out,
+            "oversized": oversized, "writers_survived": writers_survived,
+            "channel": bytes(bufs[proc.stdout]), "stderr": bytes(bufs[proc.stderr])}
+
+
+def evaluate_blackbox_case(case: Mapping, run: Mapping, nonce: str) -> dict:
+    """Trusted per-case evaluation. The worker contributes one observation, never a verdict."""
+    reasons = []
+    out = {"case_id": case["case_id"], "verdict": "UNKNOWN", "reasons": reasons, "observation": None,
+           "channel_sha256": hashlib.sha256(run["channel"]).hexdigest(),
+           "stderr_sha256": hashlib.sha256(run["stderr"]).hexdigest()}
+    if run["oversized"]:
+        reasons.append("worker output exceeds size limit")
+    if run["timed_out"]:
+        reasons.append("worker timed out")
+    if run["writers_survived"]:
+        reasons.append("worker pipes stayed open after kill")
+    if not reasons and run["returncode"] != 0:
+        reasons.append(f"worker did not exit cleanly ({run['returncode']}); its observation is not accepted")
+    if reasons:
+        return out
+    try:
+        observation = bc.parse_response(run["channel"], nonce=nonce, case_id=case["case_id"])
+    except bc.ContractError as exc:
+        reasons.append(str(exc))
+        return out
+    out["observation"] = observation
+    out["verdict"] = bc.evaluate_case(case, observation)  # trusted interpreter, hidden expectation
+    return out
+
+
+def run_blackbox_case(request: Mapping, case: Mapping) -> dict:
+    nonce = secrets.token_hex(32)
+    home = _private_worker_dir(request["scratch"])
+    command = blackbox_worker_command(request["python"], request["worker_dir"], request["candidate_tree_dir"],
+                                      home, request["hide_paths"])
+    run = bounded_run(command, cwd=request["candidate_tree_dir"], stdin_bytes=bc.worker_request(case, nonce),
+                      timeout=float(request.get("timeout", 300)), max_stdout=bc.MAX_RESPONSE_BYTES,
+                      max_stderr=MAX_WORKER_STDERR)
+    return evaluate_blackbox_case(case, run, nonce)
+
+
+def run_blackbox_oracle(request: Mapping) -> dict:
+    """Black-box oracle core. Contracts come from git objects of the tested base, never from a tree."""
+    result = {"schema": BLACKBOX_RESULT_SCHEMA, "run_nonce": request["run_nonce"],
+              "oracle": {"identity": ORACLE_IDENTITY, "uid": os.geteuid(), "pid": os.getpid(),
+                         "isolation": ORACLE_ISOLATION, "verdict_engine": "TRUSTED_ORACLE_INTERPRETER"},
+              "worker": dict(BLACKBOX_WORKER_POLICY),
+              "verdict_provenance": tte.VERDICT_PROVENANCE_REQUIRED,
+              "tested": dict(request["tested"]), "contract_digest": None, "inventory": [], "cases": [],
+              "white_box": [], "status": "INCOMPLETE", "verdict": "UNKNOWN", "reasons": []}
+    try:
+        contracts = bc.load_from_git(request["repo"], request["tested"]["base_sha"])
+    except bc.ContractError as exc:
+        result["reasons"].append(f"contracts could not be loaded: {exc}")
+        return result
+    result["contract_digest"] = contracts["digest"]
+    result["inventory"] = [c["case_id"] for c in contracts["cases"]]
+    # Existing pytest tests import candidate code in-process: their verdict cannot
+    # be established independently. They are UNKNOWN, never PASS.
+    result["white_box"] = [{"nodeid": p, "verdict": "UNKNOWN", "reason": bc.WHITE_BOX_REASON}
+                           for p in contracts["white_box"]]
+    for case in contracts["cases"]:
+        result["cases"].append(run_blackbox_case(request, case))
+    verdicts = [c["verdict"] for c in result["cases"]]
+    if not verdicts:
+        result["reasons"].append("base commit defines no black-box contracts")
+    if "UNKNOWN" in verdicts:
+        result["reasons"].append("at least one contract case has no independently established outcome")
+    if result["white_box"]:
+        result["reasons"].append(f"{len(result['white_box'])} white-box test file(s) are not convertible "
+                                 "to black-box contracts: UNKNOWN")
+    if "FAIL" in verdicts:
+        result["verdict"] = "FAIL"  # sound: an independently evaluated expectation did not hold
+    elif not result["reasons"]:
+        result["verdict"] = "PASS"
+    if not result["reasons"]:
+        result["status"] = "COMPLETE"
+    return result
 
 
 # --- orchestrator ------------------------------------------------------------
@@ -340,6 +540,9 @@ def prepare_trees(repo: str, base_sha: str, files: Mapping[str, str], work: Path
         with tarfile.open(archive, "r:") as tar:
             tar.extractall(root, filter="data")
     archive.unlink()
+    for root in (base, cand):
+        # Expected outcomes are trusted-side data only; no worker tree contains them.
+        shutil.rmtree(root / bc.CONTRACT_DIR.rstrip("/"), ignore_errors=True)
     for rel, content in files.items():
         parts = Path(rel).parts
         if Path(rel).is_absolute() or ".." in parts or not parts:
@@ -370,9 +573,12 @@ def _spawn_python(module: str, func: str, *, uid: int | None = None) -> list[str
 def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, base_sha: str,
                                    proposal_paths: Sequence[str], signer_key_path: str, signer_state_dir: str,
                                    signer_uid: int = DEFAULT_SIGNER_UID, key_custody: str,
-                                   timeout: float = 300, now: float | None = None) -> dict:
+                                   timeout: float = 300, now: float | None = None,
+                                   mode: str = "pytest") -> dict:
     """Orchestrate oracle and signer. Returns {"oracle": ..., "attestation" | "unknown_reason": ...}."""
     from .repair_reconcile import patch_digest
+    if mode not in ("pytest", "blackbox"):
+        raise OracleError("unknown oracle mode")
     files: dict[str, str] = {}
     for path in proposal_paths:
         for item in json.loads(Path(path).read_text(encoding="utf-8")).get("files", []):
@@ -394,7 +600,8 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
             input=json.dumps({"session_key": session_key.hex(), "run_nonce": run_nonce, "python": sys.executable,
                               "worker_dir": str(worker_dir), "base_tree_dir": str(base),
                               "candidate_tree_dir": str(cand), "scratch": str(scratch),
-                              "timeout": timeout, "tested": tested}) + "\n",
+                              "timeout": timeout, "tested": tested, "mode": mode, "repo": str(repo),
+                              "hide_paths": [os.path.realpath(repo)]}) + "\n",
             capture_output=True, text=True, close_fds=True)
         if oracle.returncode != 0:
             return {"oracle": None, "unknown_reason": f"oracle process failed: {oracle.stderr[-2000:]}"}
@@ -424,6 +631,8 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
         shutil.rmtree(work, ignore_errors=True)
 
 
-__all__ = ["ORACLE_IDENTITY", "ORACLE_RESULT_SCHEMA", "ENVELOPE_TYPE", "OracleError", "evaluate_worker",
+__all__ = ["BLACKBOX_RESULT_SCHEMA", "BLACKBOX_WORKER_POLICY", "blackbox_worker_command", "bounded_run",
+           "evaluate_blackbox_case", "run_blackbox_case", "run_blackbox_oracle",
+           "ORACLE_IDENTITY", "ORACLE_RESULT_SCHEMA", "ENVELOPE_TYPE", "OracleError", "evaluate_worker",
            "parse_channel", "run_oracle", "run_worker", "run_independent_attested_tests", "mac",
            "install_worker_files", "prepare_trees", "WORKER_UID", "DEFAULT_SIGNER_UID"]

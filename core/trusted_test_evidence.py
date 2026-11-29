@@ -468,18 +468,19 @@ _STATEMENT_FIELDS = {
     "schema", "attestation_id", "repository", "run_id", "base_sha", "base_tree", "patch_digest",
     "command", "test_config_digest", "inventory_digest", "inventory_count", "oracle_plugin_sha256",
     "environment", "completion", "status", "stdout_sha256", "stderr_sha256", "junit_sha256",
-    "issued_at", "expires_at", "key_id", "verdict_provenance",
+    "issued_at", "expires_at", "key_id", "verdict_provenance", "blackbox_evidence",
 }
 
 
 def build_statement(*, repository, run_id, base_sha, base_tree, patch_digest, test_config_digest,
                     base_inventory, environment, completion, stdout, stderr, junit_xml,
-                    verdict_provenance, oracle_identity=None, now=None, ttl_seconds=3600) -> dict:
+                    verdict_provenance, oracle_identity=None, now=None, ttl_seconds=3600,
+                    command=TRUSTED_TEST_COMMAND, blackbox_evidence=None) -> dict:
     issued = float(time.time() if now is None else now)
     return {
         "schema": ATTESTATION_SCHEMA, "attestation_id": "TA-" + secrets.token_hex(16),
         "repository": repository, "run_id": run_id, "base_sha": base_sha, "base_tree": base_tree,
-        "patch_digest": patch_digest, "command": list(TRUSTED_TEST_COMMAND),
+        "patch_digest": patch_digest, "command": list(command),
         "test_config_digest": test_config_digest,
         "inventory_digest": inventory_digest(base_inventory), "inventory_count": len(set(base_inventory)),
         "oracle_plugin_sha256": PLUGIN_SHA256 if oracle_identity is None else oracle_identity,
@@ -490,6 +491,7 @@ def build_statement(*, repository, run_id, base_sha, base_tree, patch_digest, te
         "junit_sha256": hashlib.sha256(junit_xml or b"").hexdigest(),
         "issued_at": issued, "expires_at": issued + float(ttl_seconds),
         "verdict_provenance": verdict_provenance,
+        "blackbox_evidence": None if blackbox_evidence is None else dict(blackbox_evidence),
     }
 
 
@@ -506,8 +508,14 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
                             patch_digest: str, keyring: "TestRunnerKeyring | None" = None,
                             now: float | None = None, expected_base_tree: str | None = None,
                             expected_test_config_digest: str | None = None,
-                            expected_inventory_digest: str | None = None) -> dict:
-    """Return the verified statement or raise TestEvidenceUnknown. Never trusts unsigned fields."""
+                            expected_inventory_digest: str | None = None,
+                            expected_contracts: Mapping | None = None) -> dict:
+    """Return the verified statement or raise TestEvidenceUnknown. Never trusts unsigned fields.
+
+    ``expected_contracts`` is the verifier's OWN load of the base commit's black-box contracts
+    (``blackbox_contract.load_from_git``). A black-box PASS is accepted only after the verifier
+    re-evaluates every recorded observation against it: a signature alone is never enough."""
+    from . import blackbox_contract as bc
     if keyring is None:
         keyring = TestRunnerKeyring.from_env()
     if not isinstance(keyring, TestRunnerKeyring):
@@ -530,7 +538,7 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
         (st["base_sha"] == base_sha and isinstance(base_sha, str) and bool(_SHA40.fullmatch(base_sha)), "base_sha"),
         (isinstance(st["base_tree"], str) and bool(_SHA40.fullmatch(st["base_tree"])), "base_tree"),
         (st["patch_digest"] == patch_digest, "patch_digest"),
-        (st["command"] == list(TRUSTED_TEST_COMMAND), "command"),
+        (st["command"] in (list(TRUSTED_TEST_COMMAND), list(bc.BLACKBOX_COMMAND)), "command"),
         (st["oracle_plugin_sha256"] in _trusted_oracle_identities(), "oracle plugin"),
         (all(isinstance(st[k], str) and bool(_HEX64.fullmatch(st[k])) for k in
              ("test_config_digest", "inventory_digest", "stdout_sha256", "stderr_sha256", "junit_sha256")),
@@ -569,12 +577,28 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
         raise TestEvidenceUnknown("test attestation has expired")
     if st["issued_at"] > t + CLOCK_SKEW_SECONDS:
         raise TestEvidenceUnknown("test attestation is issued in the future")
-    if env.get("key_custody") == KEY_CUSTODY_TEST_ONLY:
-        raise TestEvidenceUnknown("attestation was signed by a test-only key; it is not production trust")
-    # Last check, so a rejection here means every other binding verified.
     if st["verdict_provenance"] != VERDICT_PROVENANCE_REQUIRED:
         raise TestEvidenceUnknown("test verdicts were computed inside a candidate-controlled interpreter "
                                   "(F7); PASS is not independently corroborated")
+    # F7: independent provenance is a claim; corroborate it from data, not from the signature.
+    if st["command"] != list(bc.BLACKBOX_COMMAND) or env.get("verdict_engine") != "TRUSTED_ORACLE_INTERPRETER":
+        raise TestEvidenceUnknown("independent verdict provenance without a black-box contract run (F7)")
+    if expected_contracts is None:
+        raise TestEvidenceUnknown("black-box verdicts were not independently re-evaluated by the verifier "
+                                  "(no verifier-loaded contracts); test status is UNKNOWN")
+    try:
+        if expected_contracts.get("white_box"):
+            raise bc.ContractError("white-box tests in the base commit are UNKNOWN")
+        verdicts = bc.reevaluate(expected_contracts, st["blackbox_evidence"])
+    except (bc.ContractError, AttributeError, KeyError, TypeError) as exc:
+        raise TestEvidenceUnknown(f"black-box evidence does not independently re-evaluate: {exc}") from exc
+    if st["inventory_digest"] != inventory_digest(c["case_id"] for c in expected_contracts["cases"]):
+        raise TestEvidenceUnknown("black-box inventory differs from the verifier's contract inventory")
+    if verdicts != ["PASS"] * len(verdicts):
+        raise TestEvidenceUnknown("verifier re-evaluation of black-box observations is not PASS")
+    # Last check, so a rejection here means every other binding (F7 included) verified.
+    if env.get("key_custody") == KEY_CUSTODY_TEST_ONLY:
+        raise TestEvidenceUnknown("attestation was signed by a test-only key; it is not production trust")
     return dict(st)
 
 
