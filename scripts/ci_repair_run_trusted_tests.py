@@ -196,7 +196,8 @@ def main() -> int:
             patch_digest=expected_patch, test_config_digest=test_config, base_inventory=base_inventory,
             environment={"runner": "aios-ci-trusted-test-runner/2", "python": sys.version.split()[0],
                          "platform": sys.platform, **isolation},
-            completion=completion, stdout=stdout, stderr=stderr, junit_xml=run["junit_xml"])
+            completion=completion, stdout=stdout, stderr=stderr, junit_xml=run["junit_xml"],
+            verdict_provenance=tte.VERDICT_PROVENANCE_CANDIDATE)
         attestation = signer.sign(statement)
         status = statement["status"]
     completion = dict(completion)

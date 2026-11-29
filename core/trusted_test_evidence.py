@@ -115,6 +115,12 @@ PLUGIN_SHA256 = hashlib.sha256(PLUGIN_SOURCE.encode("utf-8")).hexdigest()
 ORACLE_BOOTSTRAP = "aios_trusted_oracle_bootstrap.py"
 ORACLE_ISOLATION_REQUIRED = "INDEPENDENT_PROCESS"
 ORACLE_ISOLATION_THIS_RUNNER = "IN_PROCESS_WITH_CANDIDATE"
+# Who computed each test's pass/fail verdict. A verdict computed inside an
+# interpreter that executed candidate code is candidate-influenced, however
+# well the oracle that collects it is isolated.
+VERDICT_PROVENANCE_REQUIRED = "INDEPENDENT_OF_CANDIDATE"
+VERDICT_PROVENANCE_CANDIDATE = "CANDIDATE_INTERPRETER"
+KEY_CUSTODY_TEST_ONLY = "TEST_ONLY"
 
 # Every file pytest or the interpreter reads as configuration / startup code.
 _PROTECTED_NAMES = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
@@ -462,13 +468,13 @@ _STATEMENT_FIELDS = {
     "schema", "attestation_id", "repository", "run_id", "base_sha", "base_tree", "patch_digest",
     "command", "test_config_digest", "inventory_digest", "inventory_count", "oracle_plugin_sha256",
     "environment", "completion", "status", "stdout_sha256", "stderr_sha256", "junit_sha256",
-    "issued_at", "expires_at", "key_id",
+    "issued_at", "expires_at", "key_id", "verdict_provenance",
 }
 
 
 def build_statement(*, repository, run_id, base_sha, base_tree, patch_digest, test_config_digest,
                     base_inventory, environment, completion, stdout, stderr, junit_xml,
-                    now=None, ttl_seconds=3600) -> dict:
+                    verdict_provenance, oracle_identity=None, now=None, ttl_seconds=3600) -> dict:
     issued = float(time.time() if now is None else now)
     return {
         "schema": ATTESTATION_SCHEMA, "attestation_id": "TA-" + secrets.token_hex(16),
@@ -476,13 +482,20 @@ def build_statement(*, repository, run_id, base_sha, base_tree, patch_digest, te
         "patch_digest": patch_digest, "command": list(TRUSTED_TEST_COMMAND),
         "test_config_digest": test_config_digest,
         "inventory_digest": inventory_digest(base_inventory), "inventory_count": len(set(base_inventory)),
-        "oracle_plugin_sha256": PLUGIN_SHA256, "environment": dict(environment),
+        "oracle_plugin_sha256": PLUGIN_SHA256 if oracle_identity is None else oracle_identity,
+        "environment": dict(environment),
         "completion": dict(completion), "status": completion.get("verdict", "UNKNOWN"),
         "stdout_sha256": hashlib.sha256(stdout.encode("utf-8")).hexdigest(),
         "stderr_sha256": hashlib.sha256(stderr.encode("utf-8")).hexdigest(),
         "junit_sha256": hashlib.sha256(junit_xml or b"").hexdigest(),
         "issued_at": issued, "expires_at": issued + float(ttl_seconds),
+        "verdict_provenance": verdict_provenance,
     }
+
+
+def _trusted_oracle_identities():
+    from .independent_oracle import ORACLE_IDENTITY  # lazy: that module imports this one
+    return {PLUGIN_SHA256, ORACLE_IDENTITY}
 
 
 def _finite(value):
@@ -491,7 +504,9 @@ def _finite(value):
 
 def verify_test_attestation(test: object, *, repository: str, run_id: int, base_sha: str,
                             patch_digest: str, keyring: "TestRunnerKeyring | None" = None,
-                            now: float | None = None) -> dict:
+                            now: float | None = None, expected_base_tree: str | None = None,
+                            expected_test_config_digest: str | None = None,
+                            expected_inventory_digest: str | None = None) -> dict:
     """Return the verified statement or raise TestEvidenceUnknown. Never trusts unsigned fields."""
     if keyring is None:
         keyring = TestRunnerKeyring.from_env()
@@ -516,11 +531,16 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
         (isinstance(st["base_tree"], str) and bool(_SHA40.fullmatch(st["base_tree"])), "base_tree"),
         (st["patch_digest"] == patch_digest, "patch_digest"),
         (st["command"] == list(TRUSTED_TEST_COMMAND), "command"),
-        (st["oracle_plugin_sha256"] == PLUGIN_SHA256, "oracle plugin"),
+        (st["oracle_plugin_sha256"] in _trusted_oracle_identities(), "oracle plugin"),
         (all(isinstance(st[k], str) and bool(_HEX64.fullmatch(st[k])) for k in
              ("test_config_digest", "inventory_digest", "stdout_sha256", "stderr_sha256", "junit_sha256")),
          "digests"),
     ]
+    # Optional independent recomputation by the verifier (P1 provenance).
+    for expected, key in ((expected_base_tree, "base_tree"), (expected_test_config_digest, "test_config_digest"),
+                          (expected_inventory_digest, "inventory_digest")):
+        if expected is not None:
+            checks.append((st[key] == expected, f"{key} (independently recomputed)"))
     for ok, label in checks:
         if not ok:
             raise TestEvidenceUnknown(f"test attestation {label} binding mismatch")
@@ -549,6 +569,12 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
         raise TestEvidenceUnknown("test attestation has expired")
     if st["issued_at"] > t + CLOCK_SKEW_SECONDS:
         raise TestEvidenceUnknown("test attestation is issued in the future")
+    if env.get("key_custody") == KEY_CUSTODY_TEST_ONLY:
+        raise TestEvidenceUnknown("attestation was signed by a test-only key; it is not production trust")
+    # Last check, so a rejection here means every other binding verified.
+    if st["verdict_provenance"] != VERDICT_PROVENANCE_REQUIRED:
+        raise TestEvidenceUnknown("test verdicts were computed inside a candidate-controlled interpreter "
+                                  "(F7); PASS is not independently corroborated")
     return dict(st)
 
 
@@ -576,4 +602,5 @@ __all__ = [
     "inventory_digest", "is_protected_test_path", "parse_oracle_records", "verify_test_attestation",
     "install_oracle_plugin", "run_pytest_with_oracle", "collect_inventory",
     "ORACLE_BOOTSTRAP", "BOOTSTRAP_SHA256", "ORACLE_ISOLATION_REQUIRED", "ORACLE_ISOLATION_THIS_RUNNER",
+    "VERDICT_PROVENANCE_REQUIRED", "VERDICT_PROVENANCE_CANDIDATE", "KEY_CUSTODY_TEST_ONLY",
 ]

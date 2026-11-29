@@ -98,3 +98,45 @@ same journaled batch and checked `issued_at - skew <= observed_at <= expires_at`
 be store-owner asserted, i.e. no stronger than the store itself; it is not implemented because it
 cannot be proven safer than the current fail-closed behaviour without an independent time anchor.
 5. No CI attestation exists yet; `ci-autonomous-repair.yml` jobs remain disabled (`if: false`).
+
+## F7 independent oracle / F6 signer boundary (P0, `core/independent_oracle.py`, `core/attestation_signer.py`)
+
+| Role | Process | Identity | Runs candidate code | Observes completion | Writes evidence | Signs | Verifies |
+|---|---|---|---|---|---|---|---|
+| Orchestrator | trusted runner code | runner UID (root locally) | no | no | read-only trees, nonce, session key | no | no |
+| Oracle | separate `python -I` | runner UID | **no** | **yes** (owns pipes, `wait`, timeouts) | HMAC-authenticated result | no | no |
+| Worker (one per base test) | `unshare --pid --net --mount-proc --kill-child` + `setpriv --no-new-privs` | UID 65534 | **yes** | no | its report channel only (structural input) | no | no |
+| Signer | separate `python -I` | UID 61002, key 0600 | no | no | create-once ledger | **yes** (TEST_ONLY key) | oracle MAC |
+| Verifier | reconcile / publish | — | no | no | consumption record | no | **yes** (public keyring) |
+
+Enforced: oracle-chosen inventory (base tree, one worker per node id), read-only runner-owned
+trees, per-test nonce + strict sequence, detached children die with the PID namespace, exit
+status vs session status, HMAC envelope bound to a run nonce, signer recomputation of base
+commit/tree (git), test-config digest (git blob ids), patch digest and protected-path policy
+(proposal files), inventory vs base-commit test files, `tested` base/patch binding (closes
+proposal TOCTOU between oracle and signer), create-once ledger before signing, key/state privacy.
+
+**Not resolvable here (F7 stays BLOCKED):** a pytest verdict is computed inside the worker,
+which executes candidate code; candidate code can rewrite it (A1 hookwrapper, A5 reporter
+rebinding). No oracle outside the interpreter can corroborate "assertion did not fail" for
+white-box tests that import candidate modules. Results carry
+`verdict_provenance = CANDIDATE_INTERPRETER`; the verifier requires
+`INDEPENDENT_OF_CANDIDATE` (last check) and also rejects `key_custody = TEST_ONLY`.
+FAIL and UNKNOWN from this oracle are sound. Lifting the block needs black-box tests whose
+assertions run in a trusted interpreter and reach candidate code only through a data-only
+process boundary.
+
+## L5 availability (operator abort)
+
+Automatic recovery is unchanged (journal-less batch => quarantine). `classify_pending_batches`
+reports COMMITTED / UNCOMMITTED / AMBIGUOUS without writing; `abort_uncommitted_batch` (operator +
+reason required) moves only a provably uncommitted batch, with a digest manifest, to
+`<store>.l5-quarantine/`. "Provably" assumes honest fsync ordering, which is why it is not automatic.
+
+## CI boundary (P1): UNKNOWN
+
+Not validated on a GitHub-hosted runner: writability of `$GITHUB_ENV`/`$GITHUB_OUTPUT`/runner
+command files and `_temp` by UID 65534, sudoers `closefrom` behaviour, workspace ownership, artifact
+directories. Workers get `env -i` with an allowlist and `close_fds`; locally they see only their own
+PID namespace, no network, read-only trees and no signer key. Signing, secrets and
+`ci-autonomous-repair.yml` stay disabled.

@@ -151,7 +151,8 @@ def test_in_process_forgery_is_undetectable_by_oracle_hence_never_trusted(tmp_pa
         repository="o/r", run_id=1, base_sha="1" * 40, base_tree="2" * 40, patch_digest="3" * 64,
         test_config_digest="4" * 64, base_inventory=["tests/test_suite.py::test_a", "tests/test_suite.py::test_b"],
         environment={"os_sandbox": "REQUIRED_AND_USED", "oracle_isolation": tte.ORACLE_ISOLATION_THIS_RUNNER},
-        completion=verdict, stdout="", stderr="", junit_xml=b"")
+        completion=verdict, stdout="", stderr="", junit_xml=b"",
+        verdict_provenance=tte.VERDICT_PROVENANCE_REQUIRED)
     with pytest.raises(tte.TestEvidenceUnknown, match="not isolated from candidate code"):
         tte.verify_test_attestation({"attestation": signer.sign(statement)}, repository="o/r", run_id=1,
                                     base_sha="1" * 40, patch_digest="3" * 64, keyring=keyring)

@@ -131,6 +131,7 @@ def _attested_test(runner, *, repository, run_id, base, patch, **overrides):
         environment={"runner": "test", "os_sandbox": "REQUIRED_AND_USED",
                      "oracle_isolation": "INDEPENDENT_PROCESS"},
         completion=completion, stdout="1 passed", stderr="", junit_xml=b"<testsuite tests='1'/>",
+        verdict_provenance="INDEPENDENT_OF_CANDIDATE",
         **overrides)
     attestation = runner.sign(statement)
     return {"status": statement["status"], "run_id": run_id, "repository": repository,

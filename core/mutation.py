@@ -667,6 +667,95 @@ def recover_pending(aios_dir):
 
 
 # ---------------------------------------------------------------------------
+# Operator-invoked forensic abort of a provably uncommitted batch (L5 availability)
+# ---------------------------------------------------------------------------
+#
+# Automatic recovery never discards a journal-less batch (it quarantines the
+# store). Under the protocol's fsync assumption such a batch never reached the
+# commit point: destinations are renamed only after ``journal.json`` is
+# durable, and ``journal.json`` is removed only after ``batch-`` -> ``done-``.
+# That assumption is exactly what power-loss testing has NOT verified, so the
+# decision stays with an operator. ``abort_uncommitted_batch`` moves the batch,
+# with a digest manifest, OUT of the store into ``<store>.l5-quarantine/``;
+# nothing is deleted. Anything other than private, single-link payload temps
+# and an optional partial journal is AMBIGUOUS and refused.
+
+BATCH_COMMITTED = "COMMITTED_JOURNAL_PRESENT"
+BATCH_UNCOMMITTED = "UNCOMMITTED_NO_JOURNAL"
+BATCH_AMBIGUOUS = "AMBIGUOUS"
+
+
+def _quarantine_root(aios_dir):
+    root = os.path.abspath(aios_dir)
+    return os.path.join(os.path.dirname(root), os.path.basename(root) + ".l5-quarantine")
+
+
+def classify_pending_batches(aios_dir):
+    """Return ``{batch_name: classification}`` without modifying anything."""
+    staging = os.path.join(os.path.abspath(aios_dir), ".staging")
+    out = {}
+    if not os.path.lexists(staging):
+        return out
+    _assert_safe_directory(staging, "authority staging directory")
+    for entry in sorted(os.listdir(staging)):
+        if _DONE_ID_RE.fullmatch(entry):
+            continue
+        batch_dir = os.path.join(staging, entry)
+        if _BATCH_ID_RE.fullmatch(entry) is None:
+            out[entry] = BATCH_AMBIGUOUS
+            continue
+        try:
+            _assert_safe_directory(batch_dir, "authority journal batch")
+            names = os.listdir(batch_dir)
+            if _JOURNAL_NAME in names:
+                out[entry] = BATCH_COMMITTED
+                continue
+            for name in names:
+                if not (_TEMP_RE.fullmatch(name) or name == _JOURNAL_TMP_NAME):
+                    raise StateConflictError("unexpected entry")
+                _assert_regular_file(os.path.join(batch_dir, name), "uncommitted batch entry")
+                if os.lstat(os.path.join(batch_dir, name)).st_mode & 0o077:
+                    raise StateConflictError("non-private entry")
+        except (OSError, StateConflictError):
+            out[entry] = BATCH_AMBIGUOUS
+            continue
+        out[entry] = BATCH_UNCOMMITTED
+    return out
+
+
+def abort_uncommitted_batch(aios_dir, batch_name, *, operator, reason):
+    """Move one provably uncommitted batch out of the store, preserving it. Returns the evidence path."""
+    _require_actor(operator)
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("an abort reason is required")
+    with _MutationLock(aios_dir):
+        root = os.path.abspath(aios_dir)
+        if classify_pending_batches(root).get(batch_name) != BATCH_UNCOMMITTED:
+            raise RecoveryQuarantineError(f"batch {batch_name!r} is not provably uncommitted; refusing abort")
+        batch_dir = os.path.join(root, ".staging", batch_name)
+        manifest = {"record_type": "L5_UNCOMMITTED_BATCH_ABORT", "batch": batch_name, "operator": operator,
+                    "reason": reason, "aborted_at_utc": _utc_iso(),
+                    "assumption": "journal-less batch never reached the commit point (honest fsync)",
+                    "entries": {}}
+        for name in sorted(os.listdir(batch_dir)):
+            data, _ = _read_bound_file(os.path.join(batch_dir, name), "uncommitted batch entry")
+            manifest["entries"][name] = _digest_bytes(data)
+        qroot = _quarantine_root(root)
+        if not os.path.lexists(qroot):
+            _mkdir_durable(qroot)
+        _assert_safe_directory(qroot, "L5 quarantine directory")
+        target = os.path.join(qroot, f"aborted-{batch_name}-{uuid.uuid4().hex[:8]}")
+        if os.lstat(qroot).st_dev != os.lstat(batch_dir).st_dev:
+            raise DurabilityError("quarantine directory must be on the store device (atomic rename)")
+        _write_staged(target + ".manifest.json", canonical_json(manifest).encode("utf-8"))
+        _fsync_dir(qroot)
+        _replace(batch_dir, target)
+        _fsync_dir(qroot)
+        _fsync_dir(os.path.join(root, ".staging"))
+        return target
+
+
+# ---------------------------------------------------------------------------
 # The choke-point
 # ---------------------------------------------------------------------------
 
