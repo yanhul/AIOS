@@ -12,6 +12,27 @@ Commits on top of `0cb0e35`:
 | `4b0652d` | F7-RT-01 verifier never accepts runner-self-asserted execution attestation | **1275 passed, 22 failed**, 24 skipped, exit 1 (all 22 = F7-RT-01 gate, see §6) |
 | (this commit) | report + evidence | — |
 
+## 0. Evidence status and 2026-12-01 hardening
+
+The test-results artifact below is historical. Its recorded `head` is `4b0652dc1e02b3adba5327e927b9b467929fefc9`,
+its branch field is `f7-runtime-audit`, and the downstream-seam runs are labelled only as "seam commit".
+Those runs are **not bound to commit `a1c677e7246067374eac16daf9c52ccdf47e7c75` or any descendant**.
+The JSON now marks this artifact `HISTORICAL_UNBOUND_TO_CURRENT_BRANCH_HEAD`; its pass counts must not be used
+to validate a later branch head. A fresh run must record the exact commit SHA, tree SHA, commands, JUnit SHA256
+and result-artifact SHA256.
+
+A separate hardening branch, `fix/f7-seam-audit-hardening-20261201`, was created from `a1c677e`.
+It adds a typed `IndependentAttestationUnavailable` reason for the final F7-RT-01 gate, makes the seam catch
+that exact exception rather than matching an error-message substring, documents that pytest/environment/request
+checks are test-hygiene heuristics rather than a security boundary, adds a subprocess test demonstrating that
+those heuristics can be forged, and makes mutation-plan application roll back its own partial writes. A regression
+test covers a missing later mutation anchor.
+
+**Verification status of this hardening branch: NOT RUN in this session.** The source changes and regression tests
+were committed through the GitHub contents API; no local checkout/runtime was available to execute pytest or the
+mutation runner. The new test results must therefore remain UNKNOWN until CI or a controlled local run verifies
+the exact branch head. No F7 blocker is closed by these changes.
+
 ## 1. Executive verdict
 
 **BLOCK.**
