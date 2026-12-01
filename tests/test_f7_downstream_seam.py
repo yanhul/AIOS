@@ -1,6 +1,6 @@
 # AIOS-CONTRACT: the downstream test seam (tests/downstream_seam.py) cannot produce F7-01 PASS: the real
 #                verifier still rejects self-attestation; every binding is rejected BEFORE the seam; the
-#                seam cannot be activated outside a pytest test item or in a repair/publish environment;
+#                seam context checks are test-hygiene heuristics, not a security boundary;
 #                production code never imports it; nothing produced under it is accepted as trusted
 #                execution evidence afterwards.
 # AIOS-REGRESSION: owner decision (option 1) for the 22 downstream tests made red by F7-RT-01.
