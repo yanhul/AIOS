@@ -239,3 +239,40 @@ def test_records_produced_under_the_seam_are_not_trusted_evidence_afterwards(tmp
                                      "signature": "0" * 128}},
                     repository=kwargs["repository"], run_id=kwargs["run_id"], base_sha=kwargs["base_sha"],
                     patch_digest="3" * 64, trusted_repo=kwargs.get("trusted_repo"))
+
+
+def test_context_heuristics_are_not_a_security_boundary(tmp_path):
+    """A same-process caller can forge pytest markers; seam guards are test hygiene only."""
+    code = (
+        "import os, sys; sys.path.insert(0, %r)\\n"
+        "os.environ['PYTEST_CURRENT_TEST'] = 'forged::test_context (call)'\\n"
+        "import pytest\\n"
+        "from pathlib import Path\\n"
+        "from types import SimpleNamespace\\n"
+        "from tests import downstream_seam as s\\n"
+        "from core import trusted_test_evidence as tte\\n"
+        "mp = pytest.MonkeyPatch()\\n"
+        "req = SimpleNamespace(node=SimpleNamespace(path=Path(s._TESTS_DIR / 'forged_test.py'), user_properties=[]))\\n"
+        "s.install(mp, req)\\n"
+        "assert getattr(tte.verify_test_attestation, '__aios_downstream_seam__', False)\\n"
+        "mp.undo()\\n"
+        "print('EXPECTED_LIMITATION_CONFIRMED')\\n"
+    ) % str(ROOT)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIOS_REPAIR_")}
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=ROOT)
+    assert p.returncode == 0 and p.stdout.strip() == "EXPECTED_LIMITATION_CONFIRMED", p.stdout + p.stderr
+
+
+def test_mutation_apply_rolls_back_when_a_later_anchor_is_missing(tmp_path, monkeypatch):
+    import runpy
+    tool = runpy.run_path(str(ROOT / "scripts" / "f7_runtime_mutation.py"), run_name="f7_mutation_test")
+    first = tmp_path / "first.py"
+    second = tmp_path / "second.py"
+    first.write_text("alpha = 1\\n")
+    second.write_text("beta = 2\\n")
+    tool["apply"].__globals__["ROOT"] = tmp_path
+    with pytest.raises(RuntimeError, match="anchor not unique/absent"):
+        tool["apply"]([("first.py", "alpha = 1", "alpha = 9"),
+                       ("second.py", "missing = 0", "missing = 1")])
+    assert first.read_text() == "alpha = 1\\n"
+    assert second.read_text() == "beta = 2\\n"
