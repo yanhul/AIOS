@@ -10,8 +10,8 @@ What it does, and nothing more:
 * calls the REAL ``verify_test_attestation`` with the caller's exact arguments, so every binding
   (signature, registered key, repository, run, base SHA, base tree, protected config, patch digest,
   contract digest, test/case inventory, re-evaluation, validity window) is checked by production code;
-* intercepts ONLY the final F7-RT-01 rejection (``SEAM_GATE``) and only for a statement that itself
-  claims ``INDEPENDENTLY_ATTESTED``; it then returns ``dict(statement)`` -- the signed statement exactly
+* intercepts ONLY the typed ``IndependentAttestationUnavailable`` final F7-RT-01 rejection and only for
+  a statement that itself claims ``INDEPENDENTLY_ATTESTED``; it then returns ``dict(statement)`` -- the signed statement exactly
   as the pre-F7-RT-01 verifier returned it. It creates no signature, key, custody value, attestation,
   receipt or ledger record;
 * every other rejection propagates unchanged.
@@ -34,7 +34,6 @@ import sys
 from pathlib import Path
 
 DOWNSTREAM_TEST_ONLY = "DOWNSTREAM_TEST_ONLY"
-SEAM_REASON_CODE = "F7_RT_01_NO_INDEPENDENT_TRUST_ANCHOR"
 _TESTS_DIR = Path(__file__).resolve().parent
 _PRODUCTION_ENV_PREFIXES = ("AIOS_REPAIR_",)
 
