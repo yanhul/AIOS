@@ -101,6 +101,9 @@ cannot be proven safer than the current fail-closed behaviour without an indepen
 
 ## F7 independent oracle / F6 signer boundary (P0, `core/independent_oracle.py`, `core/attestation_signer.py`)
 
+> **Superseded** by "F7-AUDIT remediation: trust boundaries" below (identities, sandbox, no MAC).
+> The table and diagram in this section and in "Trust boundaries" further down describe e1c4f4b.
+
 | Role | Process | Identity | Runs candidate code | Observes completion | Writes evidence | Signs | Verifies |
 |---|---|---|---|---|---|---|---|
 | Orchestrator | trusted runner code | runner UID (root locally) | no | no | read-only trees, nonce, session key | no | no |
@@ -261,3 +264,120 @@ Commands: `python3 -m pytest -q tests/test_f7_blackbox_oracle.py`; reproduction 
    stdout, performance are not asserted.
 4. Hiding relies on the trusted repository being the only on-host copy of the contracts readable
    by UID 65534; other copies (e.g. a second checkout) must not be world-readable.
+
+
+## F7-AUDIT remediation: trust boundaries (F7-AUDIT-01..06, independent audit of e1c4f4b)
+
+Full per-finding matrix, commands and results: `docs/F7_AUDIT_REMEDIATION.md`.
+Before/after reproducer: `scripts/repro_f7_audit.py {vulnerable|remediated} --tree <checkout>`.
+
+### Identities (enforced, `core/sandbox_identity.py`)
+
+| Role | Identity | Filesystem view | Network | Holds | Its output is |
+|---|---|---|---|---|---|
+| Orchestrator | runner UID (root or `sudo -n`) | host | host | nothing secret | trusted relay (TCB) |
+| Sandbox supervisor | root (`core/sandbox_supervisor.py`) | host | host | — | trusted status (TCB) |
+| Worker | 65534 (default) | pivot_root tmpfs: runtime + `/candidate` + stub, read-only; `/scratch` tmpfs | none | nothing | untrusted bytes |
+| Oracle | 61001 (default) | pivot_root tmpfs: runtime + trusted `core/` only | none | nothing (no key, no MAC key) | untrusted **claim** |
+| Signer | 61002 (default) | host under DAC (key, ledger, git objects, proposals) | none | Ed25519 key (TEST_ONLY) | signed statement |
+| Verifier | caller of `reconcile_repair` | trusted repo git objects | — | public keyring | decision |
+
+Validated before anything runs: all three UIDs pairwise distinct, non-root, in range, not the
+orchestrator's UID, not used by any process outside an `aios-sandbox-*` cgroup; trusted code,
+trusted `.git` and the signer material's parent directory not owned/writable by them. The signer
+preflight (as the signer UID, before any candidate code) checks key and ledger: regular file /
+directory, not a symlink (`lstat` + `O_NOFOLLOW` + `fstat` identity), owner = signer UID, mode
+`& 077 == 0`, key `nlink == 1`. Every launched process (worker, oracle, signer) is verified from
+outside by the supervisor via `/proc/<pid>/status` (all four uids/gids, no groups, no caps,
+`NoNewPrivs`) and its namespaces before it is released to `exec`. The signer additionally checks
+`getresuid()` against the validated identity; the oracle's self-reported UID must equal the
+validated oracle UID (a swapped launch is refused).
+
+### Diagram
+
+```
+                 trusted repository (git objects, content-addressed)
+                        │ base commit: contracts + INVENTORY.json + tree
+     ┌──────────────────┼─────────────────────────────────────┬────────────────────────┐
+     ▼                  │                                     ▼                        ▼
+ ┌─ orchestrator (runner UID, TCB) ─────────────────┐  ┌─ signer (UID 61002) ──┐  ┌─ verifier ────────────┐
+ │ validate identities ─▶ signer preflight ─▶ trees │  │ supervisor host mode  │  │ loads contracts +     │
+ │ pinned run root (0700), in-flight lock marker    │  │ reload contracts+inv  │  │ inventory ITSELF from │
+ │ relays raw bytes; never interprets a verdict     │  │ RE-PARSE raw bytes    │  │ trusted_repo@base;    │
+ └──┬───────────────┬──────────────────────┬────────┘  │ re-evaluate, ledger,  │  │ recomputes tree, cfg, │
+    │ sudo -n       │ sudo -n              │ sudo -n    │ Ed25519 (TEST_ONLY)   │  │ digests; re-evaluates │
+    ▼               ▼                      ▼            └──────────┬────────────┘  │ execution_attestation │
+ ┌ supervisor ┐ ┌ supervisor ┐        ┌ supervisor ┐                │ statement      │ must be INDEPENDENTLY │
+ │ cgroup,ns, │ │ cgroup,ns, │        │ cgroup,ns  │                │ (RUNNER_CLAIM) │ ATTESTED -> UNKNOWN   │
+ │ pivot_root │ │ pivot_root │        │ host mode  │                ▼                └───────────────────────┘
+ │ verify uid │ │ verify uid │        └─────┬──────┘
+ └────┬───────┘ └────┬───────┘              └───────────────▶ signer (above)
+      ▼              ▼
+ worker 65534    oracle 61001
+ candidate code  parses + evaluates raw bytes (claim only)
+ no host fs/net  no host fs/net, no key, no MAC key
+```
+
+### What each component can and cannot establish
+
+* The **signer's re-evaluation proves consistency, not execution.** It proves that the signed
+  verdict follows from (a) contracts at the base commit and (b) the raw bytes the orchestrator
+  relayed. It does not prove the candidate produced those bytes.
+* A **compromised oracle** can only refuse or lie; a lie is detected because the signer re-parses
+  the raw worker bytes itself (`tests/test_f7_audit_remediation.py::test_compromised_oracle_forging_the_expected_observation_is_refused`).
+* A **compromised orchestrator or supervisor** (root / TCB) can fabricate consistent raw bytes;
+  the signer then signs a consistent run. This residual risk is explicit: every statement carries
+  `execution_attestation = RUNNER_CLAIM_NOT_INDEPENDENTLY_ATTESTED`, and the verifier requires
+  `INDEPENDENTLY_ATTESTED`, which nothing in this repository produces
+  (`test_correctly_signed_runner_claim_is_never_independently_attested_execution`). So no PASS
+  verifies, independently of the TEST_ONLY key custody gate.
+* No claim of oracle-compromise *resistance* beyond that is made.
+
+### Worker sandbox (`core/sandbox_supervisor.py`, `core/worker_sandbox.py`)
+
+Fresh PID/net/IPC/UTS/mount namespaces; tmpfs root with read-only bind mounts of the Python
+interpreter, its stdlib/site directory and its shared libraries, `/candidate` (read-only) and the
+worker stub; `/dev` with only null/zero/urandom (read-only tmpfs); no `/proc`, `/sys`, `/etc`
+(except `ld.so.cache`), host `/tmp`, other checkouts, runner command files; `/scratch` tmpfs
+`noexec,nosuid,nodev` with size/inode limits (16 MiB/1024); root remounted read-only after
+`pivot_root` + detach of the host root. cgroup (memory 256 MiB without swap, pids 64, CPU 100 %),
+rlimits (NOFILE 64, FSIZE 4 MiB, CORE 0, NPROC 64, AS 1 GiB, CPU = timeout). Worker is PID 1: when
+it exits the kernel kills the namespace; the supervisor then proves the run cgroup is empty and
+removes it. Any failure to establish or verify a step: the worker program is never executed and the
+run is UNKNOWN. This is a namespace sandbox, **not** a VM: kernel exploits are out of scope.
+
+### Contract loading (F7-AUDIT-04) and inventory (F7-AUDIT-03)
+
+`verify_test_attestation(test, *, repository, run_id, base_sha, patch_digest, trusted_repo, keyring, now)`
+has no parameter for contracts or expected digests. It loads contracts and the inventory from git
+objects of `base_sha` in `trusted_repo`, recomputes base tree, protected-configuration digest,
+contract digest, case inventory and test-inventory digest, re-evaluates every observation, and
+binds repository, run, base, patch. `reconcile_repair(..., trusted_repo=...)` is the only caller;
+CI scripts pass `AIOS_REPAIR_TRUSTED_REPO` (unset ⇒ UNKNOWN). `tests/contracts/INVENTORY.json`
+lists every statically derived test id (927 at this commit) with an explicit class; 4 tests are
+converted to black-box contracts, 623 are SECURITY_CRITICAL and 300 WHITE_BOX_NOT_CONVERTIBLE:
+both stay UNKNOWN, so the real AIOS suite cannot PASS in black-box mode.
+
+### Cleanup (F7-AUDIT-06, `core/run_cleanup.py`)
+
+Workers and the oracle never write to the host disk (tmpfs in their mount namespace), so every
+host-side path of a run is owned by the orchestrator inside one pinned run root. Removal is
+fd-based, never follows symlinks, never crosses a mount, never leaves the pinned (dev, ino).
+Foreign-owned entries are not chmod'ed; they go to the delegated privileged helper
+(`core/cleanup_helper.py` via `sudo -n`). Residue, a refused/failed helper, a swapped run root, or a
+crash at any point (detected through an in-flight marker whose `flock` is no longer held) writes a
+blocker record; no further run starts until an operator clears it.
+
+### Residual risks / UNKNOWN (F7-AUDIT)
+
+* Execution is not independently attested (no hardware-rooted attestation): every PASS is UNKNOWN.
+* Production key custody: BLOCKED (only TEST_ONLY exists).
+* Orchestrator/supervisor/kernel are the TCB; a kernel exploit from the worker defeats the sandbox.
+* Non-root runner WITH passwordless sudo: designed for, not executed end-to-end in this environment.
+* cgroup v2 code path: implemented, not executed here (host is cgroup v1 hybrid).
+* Worker UID 65534 is `nobody`; deployments should use a dedicated UID (configurable).
+* Signer reads host files under DAC only (no mount sandbox; it needs git, key, ledger, proposals).
+* Static inventory does not expand parametrization ids; dynamically generated tests would be missed
+  (cross-checked against pytest collection in CI for this tree).
+* Pre-existing defect surfaced: two tests in `tests/test_capabilities.py` are shadowed by later
+  redefinitions and never run (classified SECURITY_CRITICAL / UNKNOWN; not fixed here).

@@ -42,7 +42,7 @@ def reconcile_repair(
     proposals: Sequence[Mapping[str, object]], test: Mapping[str, object],
     provider_keyring: ProviderKeyring | None = None,
     provider_public_keyring=None, test_runner_keyring=None, now: float | None = None,
-    attestation_mode: str = 'consume', expected_contracts=None,
+    attestation_mode: str = 'consume', trusted_repo: str | None = None,
 ) -> dict:
     """Verify permit, every persisted effect/receipt, exact patch and trusted tests.
 
@@ -152,9 +152,9 @@ def reconcile_repair(
     statement = tte.verify_test_attestation(
         test, repository=repository, run_id=run_id, base_sha=base_sha,
         patch_digest=cumulative_digest, keyring=test_runner_keyring, now=now,
-        # Verifier-loaded black-box contracts (blackbox_contract.load_from_git). Without them
-        # no PASS verifies (F7): the signature alone is not independent corroboration.
-        expected_contracts=expected_contracts)
+        # F7-AUDIT-04: the verifier loads contracts/inventory itself from git objects of
+        # base_sha in this trusted repository. No caller-supplied mapping is accepted.
+        trusted_repo=trusted_repo)
     signature = test['attestation']['signature']
     rel, record, absent = tte.attestation_consumption(root, statement, signature)
     if attestation_mode == 'consume':

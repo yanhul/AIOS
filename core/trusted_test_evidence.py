@@ -121,6 +121,11 @@ ORACLE_ISOLATION_THIS_RUNNER = "IN_PROCESS_WITH_CANDIDATE"
 VERDICT_PROVENANCE_REQUIRED = "INDEPENDENT_OF_CANDIDATE"
 VERDICT_PROVENANCE_CANDIDATE = "CANDIDATE_INTERPRETER"
 KEY_CUSTODY_TEST_ONLY = "TEST_ONLY"
+# F7-AUDIT-01: what a signed statement says about execution itself. Nothing in this
+# repository can produce INDEPENDENTLY_ATTESTED (it would need e.g. hardware-rooted
+# attestation of the worker); the verifier therefore never accepts a PASS.
+EXECUTION_ATTESTATION_RUNNER_CLAIM = "RUNNER_CLAIM_NOT_INDEPENDENTLY_ATTESTED"
+EXECUTION_ATTESTATION_REQUIRED = "INDEPENDENTLY_ATTESTED"
 
 # Every file pytest or the interpreter reads as configuration / startup code.
 _PROTECTED_NAMES = {"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
@@ -469,13 +474,16 @@ _STATEMENT_FIELDS = {
     "command", "test_config_digest", "inventory_digest", "inventory_count", "oracle_plugin_sha256",
     "environment", "completion", "status", "stdout_sha256", "stderr_sha256", "junit_sha256",
     "issued_at", "expires_at", "key_id", "verdict_provenance", "blackbox_evidence",
+    "contract_digest", "test_inventory_digest", "execution_attestation",
 }
 
 
 def build_statement(*, repository, run_id, base_sha, base_tree, patch_digest, test_config_digest,
                     base_inventory, environment, completion, stdout, stderr, junit_xml,
                     verdict_provenance, oracle_identity=None, now=None, ttl_seconds=3600,
-                    command=TRUSTED_TEST_COMMAND, blackbox_evidence=None) -> dict:
+                    command=TRUSTED_TEST_COMMAND, blackbox_evidence=None, contract_digest=None,
+                    test_inventory_digest=None,
+                    execution_attestation=EXECUTION_ATTESTATION_RUNNER_CLAIM) -> dict:
     issued = float(time.time() if now is None else now)
     return {
         "schema": ATTESTATION_SCHEMA, "attestation_id": "TA-" + secrets.token_hex(16),
@@ -492,6 +500,8 @@ def build_statement(*, repository, run_id, base_sha, base_tree, patch_digest, te
         "issued_at": issued, "expires_at": issued + float(ttl_seconds),
         "verdict_provenance": verdict_provenance,
         "blackbox_evidence": None if blackbox_evidence is None else dict(blackbox_evidence),
+        "contract_digest": contract_digest, "test_inventory_digest": test_inventory_digest,
+        "execution_attestation": execution_attestation,
     }
 
 
@@ -505,16 +515,17 @@ def _finite(value):
 
 
 def verify_test_attestation(test: object, *, repository: str, run_id: int, base_sha: str,
-                            patch_digest: str, keyring: "TestRunnerKeyring | None" = None,
-                            now: float | None = None, expected_base_tree: str | None = None,
-                            expected_test_config_digest: str | None = None,
-                            expected_inventory_digest: str | None = None,
-                            expected_contracts: Mapping | None = None) -> dict:
+                            patch_digest: str, trusted_repo: str | None = None,
+                            keyring: "TestRunnerKeyring | None" = None, now: float | None = None) -> dict:
     """Return the verified statement or raise TestEvidenceUnknown. Never trusts unsigned fields.
 
-    ``expected_contracts`` is the verifier's OWN load of the base commit's black-box contracts
-    (``blackbox_contract.load_from_git``). A black-box PASS is accepted only after the verifier
-    re-evaluates every recorded observation against it: a signature alone is never enough."""
+    F7-AUDIT-04: the verifier owns contract loading. It takes only trusted identity
+    (repository, run, base SHA, patch digest) and a trusted repository path, and
+    itself loads the contracts and the test inventory from git objects of
+    ``base_sha``, recomputes the base tree, protected-configuration digest,
+    contract digest and inventory digests, and re-evaluates every recorded
+    observation. There is no parameter through which a caller can supply
+    contracts or expected digests: a mapping is never a trust anchor."""
     from . import blackbox_contract as bc
     if keyring is None:
         keyring = TestRunnerKeyring.from_env()
@@ -533,7 +544,7 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
     checks = [
         (st["schema"] == ATTESTATION_SCHEMA, "schema"),
         (isinstance(st["attestation_id"], str) and bool(_ATTESTATION_ID.fullmatch(st["attestation_id"])), "id"),
-        (st["repository"] == repository, "repository"),
+        (isinstance(repository, str) and st["repository"] == repository, "repository"),
         (st["run_id"] == run_id and not isinstance(st["run_id"], bool), "run_id"),
         (st["base_sha"] == base_sha and isinstance(base_sha, str) and bool(_SHA40.fullmatch(base_sha)), "base_sha"),
         (isinstance(st["base_tree"], str) and bool(_SHA40.fullmatch(st["base_tree"])), "base_tree"),
@@ -544,11 +555,6 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
              ("test_config_digest", "inventory_digest", "stdout_sha256", "stderr_sha256", "junit_sha256")),
          "digests"),
     ]
-    # Optional independent recomputation by the verifier (P1 provenance).
-    for expected, key in ((expected_base_tree, "base_tree"), (expected_test_config_digest, "test_config_digest"),
-                          (expected_inventory_digest, "inventory_digest")):
-        if expected is not None:
-            checks.append((st[key] == expected, f"{key} (independently recomputed)"))
     for ok, label in checks:
         if not ok:
             raise TestEvidenceUnknown(f"test attestation {label} binding mismatch")
@@ -583,20 +589,45 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
     # F7: independent provenance is a claim; corroborate it from data, not from the signature.
     if st["command"] != list(bc.BLACKBOX_COMMAND) or env.get("verdict_engine") != "TRUSTED_ORACLE_INTERPRETER":
         raise TestEvidenceUnknown("independent verdict provenance without a black-box contract run (F7)")
-    if expected_contracts is None:
-        raise TestEvidenceUnknown("black-box verdicts were not independently re-evaluated by the verifier "
-                                  "(no verifier-loaded contracts); test status is UNKNOWN")
+    if not isinstance(trusted_repo, (str, os.PathLike)) or not str(trusted_repo):
+        raise TestEvidenceUnknown("verifier has no trusted repository to load base contracts from; "
+                                  "black-box verdicts cannot be re-evaluated: UNKNOWN")
     try:
-        if expected_contracts.get("white_box"):
-            raise bc.ContractError("white-box tests in the base commit are UNKNOWN")
-        verdicts = bc.reevaluate(expected_contracts, st["blackbox_evidence"])
+        contracts = bc.load_from_git(trusted_repo, base_sha)  # verifier-owned, exact base commit
+        from .attestation_signer import SignerRefusal, recompute_base
+        try:
+            base_tree, config_digest, _ = recompute_base(str(trusted_repo), base_sha)
+        except SignerRefusal as exc:
+            raise bc.ContractError(str(exc)) from exc
+    except bc.ContractError as exc:
+        raise TestEvidenceUnknown(f"verifier could not load the base commit's contracts/inventory: {exc}") from exc
+    rebind = [
+        (st["base_tree"] == base_tree == contracts["base_tree"], "base tree"),
+        (st["test_config_digest"] == config_digest, "protected test configuration"),
+        (st["contract_digest"] == contracts["digest"], "contract digest"),
+        (st["test_inventory_digest"] == contracts["inventory"]["digest"], "test inventory digest"),
+        (st["inventory_digest"] == inventory_digest(c["case_id"] for c in contracts["cases"]), "case inventory"),
+        (st["inventory_count"] == len(contracts["cases"]), "case count"),
+    ]
+    for ok, label in rebind:
+        if not ok:
+            raise TestEvidenceUnknown(f"test attestation {label} differs from the verifier's own recomputation")
+    if contracts["inventory"]["unknown_tests"]:
+        raise TestEvidenceUnknown(f"{len(contracts['inventory']['unknown_tests'])} base test(s) are white-box or "
+                                  "security-critical without a black-box contract: UNKNOWN")
+    try:
+        verdicts = bc.reevaluate(contracts, st["blackbox_evidence"])
     except (bc.ContractError, AttributeError, KeyError, TypeError) as exc:
         raise TestEvidenceUnknown(f"black-box evidence does not independently re-evaluate: {exc}") from exc
-    if st["inventory_digest"] != inventory_digest(c["case_id"] for c in expected_contracts["cases"]):
-        raise TestEvidenceUnknown("black-box inventory differs from the verifier's contract inventory")
     if verdicts != ["PASS"] * len(verdicts):
         raise TestEvidenceUnknown("verifier re-evaluation of black-box observations is not PASS")
-    # Last check, so a rejection here means every other binding (F7 included) verified.
+    # F7-AUDIT-01: a valid signature over consistent observations proves neither that the
+    # oracle was honest nor that the candidate executed. Without independent execution
+    # attestation the observations are runner claims: UNKNOWN.
+    if st["execution_attestation"] != EXECUTION_ATTESTATION_REQUIRED:
+        raise TestEvidenceUnknown("observations are runner/oracle claims, not independently attested execution "
+                                  "(F7-AUDIT-01): test status is UNKNOWN")
+    # Last check, so a rejection here means every other binding verified.
     if env.get("key_custody") == KEY_CUSTODY_TEST_ONLY:
         raise TestEvidenceUnknown("attestation was signed by a test-only key; it is not production trust")
     return dict(st)
@@ -627,4 +658,5 @@ __all__ = [
     "install_oracle_plugin", "run_pytest_with_oracle", "collect_inventory",
     "ORACLE_BOOTSTRAP", "BOOTSTRAP_SHA256", "ORACLE_ISOLATION_REQUIRED", "ORACLE_ISOLATION_THIS_RUNNER",
     "VERDICT_PROVENANCE_REQUIRED", "VERDICT_PROVENANCE_CANDIDATE", "KEY_CUSTODY_TEST_ONLY",
+    "EXECUTION_ATTESTATION_RUNNER_CLAIM", "EXECUTION_ATTESTATION_REQUIRED",
 ]

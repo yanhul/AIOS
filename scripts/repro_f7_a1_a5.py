@@ -136,9 +136,14 @@ def remediated(attack: str, source: str) -> dict:
         _git(repo, "config", "user.name", "t")
         (repo / "module.py").write_text("VALUE = 1\ndef value():\n    return VALUE\n")
         # The failing white-box suite converted to a black-box contract (same expectation: VALUE == 2).
-        (repo / "tests" / "contracts" / "module.json").write_text(json.dumps({
-            "schema": bc.CONTRACT_SCHEMA, "cases": [{"id": "value", "module": "module", "callable": "value",
-                                                      "args": [], "kwargs": {}, "expect": {"returns": 2}}]}))
+        contract = {"schema": bc.CONTRACT_SCHEMA, "cases": [{"id": "value", "module": "module", "callable": "value",
+                                                             "args": [], "kwargs": {}, "expect": {"returns": 2}}]}
+        (repo / "tests" / "contracts" / "module.json").write_text(json.dumps(contract))
+        cases = bc.validate_contract_document("tests/contracts/module.json", contract)
+        (repo / bc.INVENTORY_PATH).write_text(json.dumps({  # explicit (empty) white-box inventory
+            "schema": bc.INVENTORY_SCHEMA, "inventory_digest": bc.test_inventory_digest([]),
+            "contract_digest": bc.contract_digest(cases), "standalone_contracts": [c["case_id"] for c in cases],
+            "tests": []}))
         _git(repo, "add", ".")
         _git(repo, "commit", "-qm", "base")
         base = _git(repo, "rev-parse", "HEAD")
@@ -162,7 +167,8 @@ def remediated(attack: str, source: str) -> dict:
         keyring = tte.TestRunnerKeyring({signer.key_id: {"public_key": signer.public_key_hex}})
         out = io.run_independent_attested_tests(
             repo=str(repo), repository="o/r", run_id=1, base_sha=base, proposal_paths=[str(prop)],
-            signer_key_path=str(kp), signer_state_dir=str(sd / "state"), key_custody="TEST_ONLY", mode="blackbox")
+            signer_key_path=str(kp), signer_state_dir=str(sd / "state"), key_custody="TEST_ONLY", mode="blackbox",
+            blocker_dir=str(top / "blockers"))
         rejection = None
         verifiable = False
         if "attestation" in out:
@@ -170,7 +176,7 @@ def remediated(attack: str, source: str) -> dict:
                 verifiable = tte.verify_test_attestation(
                     {"attestation": out["attestation"]}, repository="o/r", run_id=1, base_sha=base,
                     patch_digest=patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())]),
-                    keyring=keyring, expected_contracts=bc.load_from_git(str(repo), base))["status"] == "PASS"
+                    keyring=keyring, trusted_repo=str(repo))["status"] == "PASS"
             except tte.TestEvidenceUnknown as exc:
                 rejection = str(exc)
         else:

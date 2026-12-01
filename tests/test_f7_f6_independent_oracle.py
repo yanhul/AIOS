@@ -9,10 +9,11 @@
 # AIOS-BASELINE: core.independent_oracle / core.attestation_signer do not exist on 3c1d976 or 33ed7ed
 #                (import failure, not behavioural); signed forged PASS reproduced on 3c1d976.
 # AIOS-COVERAGE-GAP: Linux namespaces + root or passwordless sudo required; not a GitHub-hosted runner.
+import base64
 import copy
 import json
-import multiprocessing
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,11 +29,10 @@ from core import attestation_signer as signer_mod  # noqa: E402
 from core import independent_oracle as io  # noqa: E402
 from core import trusted_test_evidence as tte  # noqa: E402
 from core.repair_reconcile import patch_digest  # noqa: E402
+from tests import f7_audit_support as sup  # noqa: E402
 
-pytestmark = pytest.mark.skipif(
-    not sys.platform.startswith("linux") or not all(shutil.which(x) for x in ("unshare", "setpriv"))
-    or (os.geteuid() != 0 and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0),
-    reason="independent oracle requires Linux namespaces and root or passwordless sudo")
+pytestmark = pytest.mark.skipif(not sup.sandbox_available(),
+                                reason="independent oracle requires Linux namespaces and root or passwordless sudo")
 
 SIGNER_UID = io.DEFAULT_SIGNER_UID
 TESTS = "from module import VALUE\ndef test_v():\n    assert VALUE == 2\n\ndef test_f():\n    assert VALUE == 2\n"
@@ -102,7 +102,7 @@ class Repo:
         return path
 
     def cleanup(self):
-        shutil.rmtree(self.top, ignore_errors=True)
+        sup.rm_work(self.top)
 
 
 @pytest.fixture
@@ -146,6 +146,7 @@ def _keys(top, uid):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     sd = top / "signer"
     sd.mkdir(mode=0o700)
+    assert os.geteuid() == 0, "fixture chowns the key to the signer UID"
     key = Ed25519PrivateKey.generate()
     kp = sd / "key.pem"
     kp.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
@@ -165,7 +166,8 @@ def _e2e(repo, files, **kw):
     kp, state, keyring, _ = _keys(repo.top, SIGNER_UID)
     out = io.run_independent_attested_tests(
         repo=str(repo.repo), repository="o/r", run_id=5, base_sha=repo.base, proposal_paths=[str(prop)],
-        signer_key_path=str(kp), signer_state_dir=str(state), key_custody="TEST_ONLY", **kw)
+        signer_key_path=str(kp), signer_state_dir=str(state), key_custody="TEST_ONLY", mode="pytest",
+        blocker_dir=str(repo.top / "blockers"), **kw)
     return out, keyring, patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])
 
 
@@ -238,18 +240,20 @@ def test_detached_children_die_with_the_worker_namespace(repo_factory):
 
 
 PROBE = r'''
-import os, glob, errno
+import os, glob, errno, stat
 VALUE = 2
 def _probe():
     res = {}
-    res["fds"] = {}
-    for x in os.listdir("/proc/self/fd"):
+    kinds = {}
+    for fd in range(256):
         try:
-            res["fds"][x] = os.readlink("/proc/self/fd/" + x)
+            mode = os.fstat(fd).st_mode
         except OSError:
-            pass
-    res["pids"] = sorted(int(x) for x in os.listdir("/proc") if x.isdigit())
-    res["foreign_uids"] = sorted({os.stat("/proc/" + p).st_uid for p in os.listdir("/proc") if p.isdigit()} - {65534})
+            continue
+        kinds[fd] = ("sock" if stat.S_ISSOCK(mode) else "fifo" if stat.S_ISFIFO(mode) else
+                     "chr" if stat.S_ISCHR(mode) else "reg" if stat.S_ISREG(mode) else "other")
+    res["fd_kinds"] = sorted(set(kinds.values()))
+    res["host_proc"] = os.path.exists("/proc/1")
     res["env"] = sorted(os.environ)
     res["uid"] = os.getuid()
     for name, path in (("tree", os.path.join(os.getcwd(), "tests", "test_mod.py")),
@@ -273,14 +277,10 @@ RESULT = _probe()
 '''
 PROBE_TEST = ("import json\n"
               "def test_probe():\n    from module import RESULT\n    print('PROBE ' + json.dumps(RESULT))\n"
-              "    assert RESULT['uid'] == 65534 and RESULT['foreign_uids'] == []\n"
+              "    assert RESULT['uid'] == 65534 and RESULT['host_proc'] is False\n"
               "    assert RESULT['tree'] in ('EACCES', 'EROFS', 'EPERM') and RESULT['worker'] in ('EACCES', 'EROFS', 'EPERM', 'ENOENT')\n"
-              "    assert RESULT['key'] == 'EACCES' and RESULT['net'] == 'DENIED'\n"
-              "    assert RESULT['pids'] == [1]\n"
-              "    bad = {k: v for k, v in RESULT['fds'].items() if v.startswith('socket:') or not (\n"
-              "        v.startswith(('pipe:', '/dev/null', '/tmp/aios-oracle-', '/tmp/aios-io-run-', 'anon_inode:'))\n"
-              "        or v.endswith('(deleted)'))}\n"
-              "    assert not bad, bad\n"
+              "    assert RESULT['key'] == 'ENOENT' and RESULT['net'] == 'DENIED'\n"
+              "    assert 'sock' not in RESULT['fd_kinds'], RESULT['fd_kinds']\n"
               "    assert not [k for k in RESULT['env'] if 'KEY' in k or 'SECRET' in k or 'TOKEN' in k or k.startswith('AIOS')]\n")
 
 
@@ -332,9 +332,8 @@ def test_genuine_run_is_signed_by_separate_uid_and_every_binding_verifies(repo_f
     # provenance and is rejected (test-only custody is rejected after that, as the last gate).
     with pytest.raises(tte.TestEvidenceUnknown, match="candidate-controlled interpreter"):
         tte.verify_test_attestation({"attestation": att}, repository="o/r", run_id=5, base_sha=repo.base,
-                                    patch_digest=patch, keyring=keyring, expected_base_tree=tree,
-                                    expected_test_config_digest=config,
-                                    expected_inventory_digest=tte.inventory_digest(out["oracle"]["inventory"]))
+                                    patch_digest=patch, keyring=keyring, trusted_repo=str(repo.repo))
+    assert st["execution_attestation"] == tte.EXECUTION_ATTESTATION_RUNNER_CLAIM
 
 
 @pytest.mark.parametrize("source", [FORGE_HOOK, FORGE_REPORTER], ids=["A1", "A5"])
@@ -368,119 +367,132 @@ def test_signer_refuses_protected_path_patches(repo_factory, files):
     assert "attestation" not in out and "protected test path" in out["unknown_reason"], out
 
 
-# In-process signer logic (same checks the separate-UID signer process runs).
+# Signer logic is exercised through the production path: a signer-UID process launched via the
+# sandbox supervisor (host mode). The test process plays the orchestrator and the oracle.
 
-def _signing_request(repo, files, tmp_path, *, run_nonce=None, session_key=None):
+def _signing_request(repo, files, tmp_path, *, run_nonce=None):
     prop = repo.proposal(files)
-    kp, state, keyring, _ = _keys(Path(tempfile.mkdtemp(dir=repo.top)), os.geteuid())
+    kp, state, keyring, _ = _keys(Path(tempfile.mkdtemp(dir=repo.top)), SIGNER_UID)
+    os.chmod(Path(kp).parent.parent, 0o755)
     run_nonce = run_nonce or os.urandom(32).hex()
-    session_key = session_key or os.urandom(32)
-    result = _oracle(repo, files)
-    result["run_nonce"] = run_nonce
-    # This test process plays the oracle AND the signer; give the oracle a distinct UID as in production.
-    result["oracle"]["uid"] = 4242
-    result["tested"] = {"base_sha": repo.base,
-                        "patch_digest": patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])}
-    envelope = {"type": io.ENVELOPE_TYPE, "result": result, "mac": io.mac(session_key, result)}
-    return {"session_key": session_key.hex(), "run_nonce": run_nonce, "repository": "o/r", "run_id": 5,
-            "base_sha": repo.base, "repo": str(repo.repo), "proposal_paths": [str(prop)], "key_path": str(kp),
-            "state_dir": str(state), "key_custody": "TEST_ONLY", "envelope": envelope}, session_key, keyring
+    work = sup.work_dir("aios-io-run-")
+    base, cand = io.prepare_trees(str(repo.repo), repo.base, files, work)
+    worker_dir = work / "worker"
+    io.install_worker_files(worker_dir)
+    inv = io.run_worker(sys.executable, str(worker_dir), str(base), str(work), ["--collect-only"], 60)
+    runs = [{"nodeid": n, "run": io.run_worker(sys.executable, str(worker_dir), str(cand), str(work), [n], 60)}
+            for n in io.evaluate_worker(inv, None)["nodeids"]]
+    raw = {"inventory_run": io.encode_run(inv),
+           "test_runs": [{"nodeid": r["nodeid"], "run": io.encode_run(r["run"])} for r in runs]}
+    tested = {"base_sha": repo.base,
+              "patch_digest": patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])}
+    result = io.evaluate_pytest_runs({"run_nonce": run_nonce, "tested": tested, "worker_uid": io.WORKER_UID,
+                                      "inventory_run": inv, "test_runs": runs})
+    result["oracle"]["uid"] = sup.ORACLE_UID  # evaluated under the oracle UID in production
+    sup.rm_work(work)
+    return {"run_nonce": run_nonce, "repository": "o/r", "run_id": 5, "base_sha": repo.base,
+            "repo": str(repo.repo), "proposal_paths": [str(prop)], "key_path": str(kp), "state_dir": str(state),
+            "key_custody": "TEST_ONLY", "now": None, "identities": sup.IDS.as_dict(), "mode": "pytest",
+            "envelope": {"type": io.ENVELOPE_TYPE, "result": result}, "raw_runs": raw}, keyring
 
 
-def _remac(req, session_key, mutate):
+def _mutated(req, mutate):
     req = copy.deepcopy(req)
-    mutate(req["envelope"]["result"])
-    req["envelope"]["mac"] = io.mac(session_key, req["envelope"]["result"])  # a compromised oracle
+    mutate(req["envelope"]["result"])  # a compromised oracle: no MAC exists that could vouch for it
+    return req
+
+
+def _refused(req, match):
+    reply = sup.sign(req)
+    assert "attestation" not in reply, reply
+    assert re.search(match, reply["refused"]), reply
+    return reply
+
+
+def _tamper_raw(req):
+    req = copy.deepcopy(req)
+    run = req["raw_runs"]["test_runs"][0]["run"]
+    chan = base64.b64decode(run["channel_b64"]).replace(b'"failed"', b'"passed"')
+    run["channel_b64"] = base64.b64encode(chan + b"x").decode()
     return req
 
 
 def test_signer_rejects_forged_replayed_substituted_and_malformed_oracle_evidence(repo_factory, tmp_path):
     repo = repo_factory()
     files = {"module.py": "VALUE = 2\n"}
-    req, key, _ = _signing_request(repo, files, tmp_path)
+    req, _ = _signing_request(repo, files, tmp_path)
     bad = []
-    r = copy.deepcopy(req); r["envelope"]["mac"] = "0" * 64; bad.append((r, "not authenticated"))          # forged
-    r = copy.deepcopy(req); r["session_key"] = os.urandom(32).hex(); bad.append((r, "not authenticated"))  # wrong key
+    r = copy.deepcopy(req); r["envelope"]["mac"] = "0" * 64; bad.append((r, "malformed"))  # legacy MAC envelope
+    r = copy.deepcopy(req); r["envelope"]["type"] = "AIOS_ORACLE_RESULT_HMAC_SHA256"; bad.append((r, "malformed"))
+    bad.append((_tamper_raw(req), "signer's own evaluation"))                                 # raw bytes swapped
     r = copy.deepcopy(req); r["run_nonce"] = os.urandom(32).hex(); bad.append((r, "another run"))           # replay
-    bad.append((_remac(req, key, lambda x: x.__setitem__("run_nonce", "c" * 64)), "another run"))           # substitution
-    bad.append((_remac(req, key, lambda x: x.__setitem__("status", "INCOMPLETE")), "complete run"))
-    bad.append((_remac(req, key, lambda x: x["tests"].pop()), "do not match the inventory"))
-    bad.append((_remac(req, key, lambda x: x["inventory"].append("tests/test_gone.py::test_x")), "inventory"))
-    bad.append((_remac(req, key, lambda x: x.__setitem__("inventory", ["module.py::x"])), "inventory"))
-    bad.append((_remac(req, key, lambda x: x["tests"][0].__setitem__("verdict", "UNKNOWN")), "incomplete"))
-    bad.append((_remac(req, key, lambda x: x.__setitem__("verdict", "PASS") or x["tests"][0].__setitem__(
-        "verdict", "FAIL")), "inconsistent"))
-    bad.append((_remac(req, key, lambda x: x["worker"].__setitem__("uid", 0)), "sandbox"))
-    bad.append((_remac(req, key, lambda x: x["oracle"].__setitem__("identity", "f" * 64)), "identity"))
-    bad.append((_remac(req, key, lambda x: x.__setitem__("verdict_provenance", tte.VERDICT_PROVENANCE_REQUIRED)),
+    bad.append((_mutated(req, lambda x: x.__setitem__("run_nonce", "c" * 64)), "another run"))           # substitution
+    bad.append((_mutated(req, lambda x: x.__setitem__("status", "INCOMPLETE")), "complete run"))
+    bad.append((_mutated(req, lambda x: x["tests"].pop()), "do not match the inventory"))
+    bad.append((_mutated(req, lambda x: x["inventory"].append("tests/test_gone.py::test_x")), "inventory"))
+    bad.append((_mutated(req, lambda x: x.__setitem__("inventory", ["module.py::x"])), "inventory"))
+    bad.append((_mutated(req, lambda x: x["tests"][0].__setitem__("verdict", "UNKNOWN")), "incomplete"))
+    bad.append((_mutated(req, lambda x: x.__setitem__("verdict", "PASS") or x["tests"][0].__setitem__(
+        "verdict", "FAIL")), "signer's own evaluation"))
+    bad.append((_mutated(req, lambda x: x["worker"].__setitem__("uid", 0)), "sandbox"))
+    bad.append((_mutated(req, lambda x: x["oracle"].__setitem__("identity", "f" * 64)), "identity"))
+    bad.append((_mutated(req, lambda x: x["oracle"].__setitem__("uid", SIGNER_UID)), "identity"))
+    bad.append((_mutated(req, lambda x: x.__setitem__("verdict_provenance", tte.VERDICT_PROVENANCE_REQUIRED)),
                 "provenance"))
-    bad.append((_remac(req, key, lambda x: x["tested"].__setitem__("patch_digest", "e" * 64)), "tested base/patch"))
-    bad.append((_remac(req, key, lambda x: x.pop("tests")), "schema"))
+    bad.append((_mutated(req, lambda x: x["tested"].__setitem__("patch_digest", "e" * 64)), "tested base/patch"))
+    bad.append((_mutated(req, lambda x: x.pop("tests")), "schema"))
     r = copy.deepcopy(req); r["key_custody"] = "PRODUCTION"; bad.append((r, "TEST_ONLY"))
     r = copy.deepcopy(req); r["base_sha"] = "9" * 40; bad.append((r, "git rev-parse failed|not a commit"))
     r = copy.deepcopy(req); r["run_id"] = 6; bad.append((r, "lineage"))
     for request, match in bad:
-        with pytest.raises(signer_mod.SignerRefusal, match=match):
-            signer_mod.sign_run(request)
+        _refused(request, match)
     assert os.listdir(req["state_dir"]) == [], "no refused request may consume the run"
-    att = signer_mod.sign_run(req)
+    att = sup.sign(req)["attestation"]
     assert att["statement"]["status"] == "PASS"
-    with pytest.raises(signer_mod.SignerRefusal, match="already signed"):  # duplicate of a valid run
-        signer_mod.sign_run(req)
+    _refused(req, "already signed")  # duplicate of a valid run
 
 
 def test_proposal_changed_between_oracle_run_and_signing_is_refused(repo_factory, tmp_path):
     repo = repo_factory()
-    req, _, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
+    req, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
     Path(req["proposal_paths"][0]).write_text(json.dumps({
         "schema": 2, "run_id": 5, "repository": "o/r", "base_sha": repo.base, "attempt": 1,
         "files": [{"path": "module.py", "content": "VALUE = 3\n"}]}))
-    with pytest.raises(signer_mod.SignerRefusal, match="tested base/patch"):
-        signer_mod.sign_run(req)
+    _refused(req, "tested base/patch")
 
 
 def test_signer_key_and_state_must_be_private(repo_factory, tmp_path):
     repo = repo_factory()
-    req, _, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
+    req, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
     os.chmod(req["key_path"], 0o644)
-    with pytest.raises(signer_mod.SignerRefusal, match="key"):
-        signer_mod.sign_run(req)
+    _refused(req, "key")
     os.chmod(req["key_path"], 0o600)
     os.chmod(req["state_dir"], 0o755)
-    with pytest.raises(signer_mod.SignerRefusal, match="state directory"):
-        signer_mod.sign_run(req)
+    _refused(req, "ledger")
 
 
 def test_signer_crash_after_ledger_write_leaves_run_unsignable(repo_factory, tmp_path):
     repo = repo_factory()
-    req, _, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
+    req, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
     Path(req["state_dir"], f"nonce-{req['run_nonce']}.json").write_text("{}")  # crashed before signing
-    with pytest.raises(signer_mod.SignerRefusal, match="already signed"):
-        signer_mod.sign_run(req)
-
-
-def _sign_worker(req):
-    try:
-        signer_mod.sign_run(req)
-        return "SIGNED"
-    except signer_mod.SignerRefusal:
-        return "REFUSED"
+    _refused(req, "already signed")
 
 
 @pytest.mark.parametrize("round_", range(3))
 def test_concurrent_duplicate_signing_requests_sign_at_most_once(repo_factory, tmp_path, round_):
+    from concurrent.futures import ThreadPoolExecutor
     repo = repo_factory()
-    req, _, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
-    with multiprocessing.get_context("fork").Pool(6) as pool:
-        out = pool.map(_sign_worker, [req] * 6)
+    req, _ = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
+    with ThreadPoolExecutor(6) as pool:
+        out = list(pool.map(lambda r: "SIGNED" if "attestation" in sup.sign(r) else "REFUSED", [req] * 6))
     assert out.count("SIGNED") == 1, out
 
 
 def test_replaced_public_keyring_or_rebound_fields_fail_verification(repo_factory, tmp_path):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     repo = repo_factory()
-    req, _, keyring = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
-    att = signer_mod.sign_run(req)
+    req, keyring = _signing_request(repo, {"module.py": "VALUE = 2\n"}, tmp_path)
+    att = sup.sign(req)["attestation"]
     patch = att["statement"]["patch_digest"]
     other = tte.TestRunnerSigner(Ed25519PrivateKey.generate())
     with pytest.raises(tte.TestEvidenceUnknown, match="not registered"):
@@ -516,11 +528,11 @@ def test_verifier_independent_recomputation_and_provenance_gate():
             completion=comp, stdout="", stderr="", junit_xml=b"", verdict_provenance=prov,
             oracle_identity=io.ORACLE_IDENTITY))}
     kw = dict(repository="o/r", run_id=1, base_sha="1" * 40, patch_digest="3" * 64, keyring=kr)
-    for extra, match in (({"expected_base_tree": "9" * 40}, "base_tree"),
-                         ({"expected_test_config_digest": "9" * 64}, "test_config_digest"),
-                         ({"expected_inventory_digest": "9" * 64}, "inventory_digest")):
-        with pytest.raises(tte.TestEvidenceUnknown, match=match):
-            tte.verify_test_attestation(att(tte.VERDICT_PROVENANCE_REQUIRED), **kw, **extra)
+    # Caller-supplied "expected" digests no longer exist (F7-AUDIT-04): the verifier recomputes
+    # base tree, configuration, contract and inventory digests itself from git objects
+    # (tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation).
+    with pytest.raises(TypeError):
+        tte.verify_test_attestation(att(tte.VERDICT_PROVENANCE_REQUIRED), **kw, expected_base_tree="9" * 40)
     with pytest.raises(tte.TestEvidenceUnknown, match="candidate-controlled interpreter"):
         tte.verify_test_attestation(att(tte.VERDICT_PROVENANCE_CANDIDATE), **kw)
     # A signed claim of independent provenance alone is NOT accepted any more (F7 remediation):

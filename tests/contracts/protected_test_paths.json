@@ -1,0 +1,305 @@
+{
+  "cases": [
+    {
+      "args": [
+        "tests/test_x.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-00",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "conftest.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-01",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pkg/conftest.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-02",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pytest.ini"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-03",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pyproject.toml"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-04",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "setup.cfg"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-05",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "tox.ini"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-06",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        ".github/workflows/ci.yml"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-07",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "src/test_helpers.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-08",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "aios_trusted_completion_oracle.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "f6-protected-09",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "core/module.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": false
+      },
+      "id": "f6-unprotected-core-module",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        ".pytest.ini"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-00",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pytest.toml"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-01",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        ".pytest.toml"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-02",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "sitecustomize.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-03",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "usercustomize.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-04",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "evil.pth"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-05",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pytest.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-06",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pytest/__init__.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-07",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "_pytest/python.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-08",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pluggy/__init__.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-09",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "pluggy.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-10",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "aios_trusted_oracle_bootstrap.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-11",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        "aios_trusted_completion_oracle/__init__.py"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-startup-12",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    },
+    {
+      "args": [
+        ".pytest.ini"
+      ],
+      "callable": "is_protected_test_path",
+      "expect": {
+        "returns": true
+      },
+      "id": "pr184-dot-pytest-ini",
+      "kwargs": {},
+      "module": "core.trusted_test_evidence"
+    }
+  ],
+  "schema": "aios.blackbox-contract/v1"
+}

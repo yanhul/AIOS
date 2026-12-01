@@ -3,7 +3,7 @@
 # AIOS-REGRESSION: F3/F4 receipt replay, F6 unsigned PASS.
 # AIOS-OWNER: security/L5-F3-F4-F6-F7 remediation (PR #184)
 # AIOS-BASELINE: fixture attestation is a synthetic future production runner's black-box contract run;
-#                the verifier re-evaluates its observations against CONTRACTS (F7 remediation).
+#                the verifier loads contracts from the trusted base commit itself (F7-AUDIT-04).
 # AIOS-COVERAGE-GAP: attestation is synthetic (no production key custody exists).
 """Regression tests for authority -> patch -> receipt -> tests -> reconcile repair lineage."""
 from __future__ import annotations
@@ -117,37 +117,44 @@ def _ed_keys():
     return provider, runner
 
 
-def _contracts():
-    from core import blackbox_contract as bc
-    cases = bc.validate_contract_document("tests/contracts/repaired.json", {
-        "schema": bc.CONTRACT_SCHEMA, "cases": [{"id": "value", "module": "module", "callable": "value",
-                                                  "args": [], "kwargs": {}, "expect": {"returns": 2}}]})
-    return {"cases": cases, "digest": bc.contract_digest(cases), "white_box": []}
-
-
-CONTRACTS = _contracts()
+REPAIRED_CONTRACT = {"schema": "aios.blackbox-contract/v1", "cases": [
+    {"id": "value", "module": "module", "callable": "value", "args": [], "kwargs": {}, "expect": {"returns": 2}}]}
+# base SHA -> trusted repository holding it (the verifier loads contracts from there itself).
+BASE_REPOS: dict[str, str] = {}
 
 
 def _attested_test(runner, *, repository, run_id, base, patch, **overrides):
+    """Synthetic statement of a (future) PRODUCTION runner with independently attested execution.
+
+    Every field the verifier recomputes (base tree, protected configuration, contract and
+    inventory digests) is taken from the real base commit; no runner in this repository can
+    make the execution-attestation claim (see tests/test_f7_audit_remediation.py)."""
     from core import blackbox_contract as bc
-    from core.trusted_test_evidence import build_statement, inventory_digest
-    inventory = [c["case_id"] for c in CONTRACTS["cases"]]
-    evidence = {"contract_digest": CONTRACTS["digest"],
+    from core.attestation_signer import recompute_base
+    from core.trusted_test_evidence import EXECUTION_ATTESTATION_REQUIRED, build_statement, inventory_digest
+    # A base that is not a commit of any fixture repository (binding-mismatch tests): digests come
+    # from the most recent real base, the statement carries the foreign SHA.
+    real = base if base in BASE_REPOS else list(BASE_REPOS)[-1]
+    repo = BASE_REPOS[real]
+    contracts = bc.load_from_git(repo, real)
+    base_tree, config_digest, _ = recompute_base(repo, real)
+    inventory = [c["case_id"] for c in contracts["cases"]]
+    evidence = {"contract_digest": contracts["digest"],
                 "cases": [{"case_id": inventory[0], "observation": {"kind": "returned", "value": 2}}]}
     completion = {"status": "COMPLETE", "verdict": "PASS", "reasons": [],
                   "base_inventory_count": 1, "base_inventory_digest": inventory_digest(inventory),
                   "collected": 1, "passed": 1, "failed": 0, "skipped": 0}
     completion.update(overrides.pop("completion", {}))
     statement = build_statement(
-        repository=repository, run_id=run_id, base_sha=base, base_tree="b" * 40, patch_digest=patch,
-        test_config_digest="c" * 64, base_inventory=inventory,
-        # Synthetic statement of a (future) runner whose oracle is out-of-process;
-        # no runner in this repository can make this claim (see test_audit_pr184_independent).
+        repository=repository, run_id=run_id, base_sha=base, base_tree=base_tree, patch_digest=patch,
+        test_config_digest=config_digest, base_inventory=inventory,
         environment={"runner": "test", "os_sandbox": "REQUIRED_AND_USED",
                      "oracle_isolation": "INDEPENDENT_PROCESS", "verdict_engine": "TRUSTED_ORACLE_INTERPRETER"},
         completion=completion, stdout="1 passed", stderr="", junit_xml=b"<testsuite tests='1'/>",
         verdict_provenance="INDEPENDENT_OF_CANDIDATE",
-        **{"command": bc.BLACKBOX_COMMAND, "blackbox_evidence": evidence, **overrides})
+        **{"command": bc.BLACKBOX_COMMAND, "blackbox_evidence": evidence, "contract_digest": contracts["digest"],
+           "test_inventory_digest": contracts["inventory"]["digest"],
+           "execution_attestation": EXECUTION_ATTESTATION_REQUIRED, **overrides})
     attestation = runner.sign(statement)
     return {"status": statement["status"], "run_id": run_id, "repository": repository,
             "base_sha": base, "patch_digest": patch, "attestation": attestation}
@@ -165,7 +172,10 @@ def _case(tmp_path, monkeypatch):
         "key_id": provider.key_id, "public_key": provider.public_key_hex, "revoked": False}}))
     monkeypatch.setenv(TEST_RUNNER_KEYRING_ENV, json.dumps({runner.key_id: {
         "public_key": runner.public_key_hex, "revoked": False}}))
-    base, run_id, repository, actor = "1" * 40, 731042, "owner/repo", "ci-repair-worker"
+    from tests.f7_audit_support import Repo
+    trusted = Repo(contract=REPAIRED_CONTRACT, parent=tmp_path)
+    BASE_REPOS[trusted.base] = str(trusted.repo)
+    base, run_id, repository, actor = trusted.base, 731042, "owner/repo", "ci-repair-worker"
     aios = tmp_path / "authority-store"
     aios.mkdir()
     registry = CapabilityRegistry()
@@ -205,7 +215,7 @@ def _case(tmp_path, monkeypatch):
         contract_id=stored["contract_id"], permit_id=permit["permit_id"], actor=actor,
         repository=repository, run_id=run_id, base_sha=base,
         effects=[{"attempt": 1, "effect_id": effect["effect_id"]}], proposals=[proposal], test=test,
-        expected_contracts=CONTRACTS,
+        trusted_repo=str(trusted.repo),
     )
     kwargs["_runner"] = runner
     return aios, kwargs, effect

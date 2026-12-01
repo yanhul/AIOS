@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "args": [
+        {
+          "a": [
+            1.5,
+            "x",
+            null,
+            true
+          ],
+          "b": 1,
+          "c": {
+            "z": 0.0
+          }
+        }
+      ],
+      "callable": "canonical_json",
+      "expect": {
+        "returns": "{\"a\":[1.5,\"x\",null,true],\"b\":1,\"c\":{\"z\":0.0}}"
+      },
+      "id": "finite-values-unchanged",
+      "kwargs": {},
+      "module": "core.mutation"
+    }
+  ],
+  "schema": "aios.blackbox-contract/v1"
+}

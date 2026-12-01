@@ -194,6 +194,125 @@ def is_white_box_test_path(path: str) -> bool:
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
+# --- test inventory (F7-AUDIT-03) ---------------------------------------------
+#
+# The verifier derives the base commit's test inventory itself, statically, from
+# git blobs (``ast``; no code is imported or executed), and requires the
+# committed manifest ``tests/contracts/INVENTORY.json`` to account for exactly
+# that set: every test id once, each with a classification. Missing, extra or
+# duplicated ids, unknown classes, dangling or unaccounted contract cases, and a
+# manifest bound to other contracts are all ContractError (UNKNOWN).
+
+INVENTORY_PATH = CONTRACT_DIR + "INVENTORY.json"
+INVENTORY_SCHEMA = "aios.test-inventory/v1"
+TEST_CLASSES = ("BLACK_BOX_CONVERTIBLE", "WHITE_BOX_NOT_CONVERTIBLE", "SECURITY_CRITICAL",
+                "NOT_REQUIRED_WITH_JUSTIFICATION")
+MAX_TEST_SOURCE_BYTES = 4 * 1024 * 1024
+
+
+def _is_test_class(node) -> bool:
+    import ast
+    if not isinstance(node, ast.ClassDef):
+        return False
+    bases = {b.attr if isinstance(b, ast.Attribute) else getattr(b, "id", None) for b in node.bases}
+    if "TestCase" in bases:
+        return True
+    if not node.name.startswith("Test"):
+        return False
+    # pytest does not collect Test* classes that define __init__.
+    return not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "__init__" for n in node.body)
+
+
+def static_test_ids(path: str, source: bytes) -> list[str]:
+    """pytest-default test ids of one file, derived statically (no import, no execution).
+
+    ``path::func`` / ``path::Class::method`` (parametrization ids are not expanded:
+    a parametrized function is one inventory entry)."""
+    import ast
+    if len(source) > MAX_TEST_SOURCE_BYTES:
+        raise ContractError(f"test file {path} exceeds size limit")
+    try:
+        tree = ast.parse(source, filename=path)
+    except (SyntaxError, ValueError) as exc:
+        raise ContractError(f"test file {path} cannot be parsed statically") from exc
+    found = []
+
+    def walk_class(node, prefix):
+        for item in node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test"):
+                found.append((f"{prefix}::{item.name}", item.lineno))
+            elif _is_test_class(item):
+                walk_class(item, f"{prefix}::{item.name}")
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            found.append((f"{path}::{node.name}", node.lineno))
+        elif _is_test_class(node):
+            walk_class(node, f"{path}::{node.name}")
+    # A redefinition shadows the earlier test at import time: pytest never runs it. It is not
+    # dropped silently; it gets its own explicit id so the manifest must account for it.
+    last = {tid: line for tid, line in found}
+    return [tid if last[tid] == line else f"{tid}[SHADOWED@L{line}]" for tid, line in found]
+
+
+def test_inventory_digest(ids) -> str:
+    return hashlib.sha256(canonical_json({"schema": INVENTORY_SCHEMA, "tests": sorted(ids)}).encode("utf-8")).hexdigest()
+
+
+def verify_inventory(manifest, static_ids: list[str], cases: list[dict]) -> dict:
+    """Check the committed manifest against the independently derived inventory and contracts."""
+    if not isinstance(manifest, dict) or set(manifest) != {"schema", "inventory_digest", "contract_digest",
+                                                          "standalone_contracts", "tests"} \
+            or manifest["schema"] != INVENTORY_SCHEMA or not isinstance(manifest["tests"], list) \
+            or not isinstance(manifest["standalone_contracts"], list):
+        raise ContractError("test inventory manifest schema mismatch")
+    case_ids = {c["case_id"] for c in cases}
+    if manifest["contract_digest"] != contract_digest(cases):
+        raise ContractError("test inventory manifest is bound to other contracts")
+    entries, seen = {}, set()
+    for entry in manifest["tests"]:
+        if not isinstance(entry, dict) or set(entry) != {"id", "class", "security_critical", "contracts",
+                                                         "justification"}:
+            raise ContractError("test inventory entry schema mismatch")
+        tid, cls = entry["id"], entry["class"]
+        if not isinstance(tid, str) or tid in entries:
+            raise ContractError(f"test inventory entry duplicated or malformed: {tid!r}")
+        if cls not in TEST_CLASSES or not isinstance(entry["security_critical"], bool) \
+                or not isinstance(entry["contracts"], list) or not isinstance(entry["justification"], str) \
+                or not entry["justification"].strip():
+            raise ContractError(f"test inventory entry {tid} is not explicitly classified and justified")
+        if cls == "SECURITY_CRITICAL" and not entry["security_critical"]:
+            raise ContractError(f"test inventory entry {tid}: SECURITY_CRITICAL must be security_critical")
+        if cls == "BLACK_BOX_CONVERTIBLE":
+            if not entry["contracts"] or not set(entry["contracts"]) <= case_ids \
+                    or len(set(entry["contracts"])) != len(entry["contracts"]):
+                raise ContractError(f"test inventory entry {tid} references missing or duplicated contracts")
+            seen.update(entry["contracts"])
+        elif entry["contracts"]:
+            raise ContractError(f"test inventory entry {tid} is not converted but references contracts")
+        entries[tid] = entry
+    if set(entries) != set(static_ids):
+        missing, extra = sorted(set(static_ids) - set(entries)), sorted(set(entries) - set(static_ids))
+        raise ContractError(f"test inventory does not account for exactly the base tests "
+                            f"(unaccounted: {missing[:5]}{'...' if len(missing) > 5 else ''}, "
+                            f"not in base: {extra[:5]}{'...' if len(extra) > 5 else ''})")
+    standalone = manifest["standalone_contracts"]
+    if len(set(standalone)) != len(standalone) or not set(standalone) <= case_ids or set(standalone) & seen:
+        raise ContractError("standalone contract list is malformed or overlaps converted tests")
+    if seen | set(standalone) != case_ids:
+        raise ContractError("contract cases exist that no inventory entry accounts for")
+    digest = test_inventory_digest(static_ids)
+    if manifest["inventory_digest"] != digest:
+        raise ContractError("test inventory digest does not match the independently derived inventory")
+    unknown = sorted(t for t, e in entries.items() if e["class"] in ("WHITE_BOX_NOT_CONVERTIBLE", "SECURITY_CRITICAL"))
+    counts = {c: sum(1 for e in entries.values() if e["class"] == c) for c in TEST_CLASSES}
+    counts["security_critical"] = sum(1 for e in entries.values() if e["security_critical"])
+    counts["security_critical_unconverted"] = sum(
+        1 for e in entries.values() if e["security_critical"] and e["class"] != "BLACK_BOX_CONVERTIBLE")
+    return {"digest": digest, "count": len(static_ids), "counts": counts, "unknown_tests": unknown,
+            "manifest_sha256": hashlib.sha256(canonical_json(manifest).encode("utf-8")).hexdigest()}
+
+
 def _git(repo, *args) -> bytes:
     env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "HOME": os.devnull, "LANG": "C"}
@@ -204,12 +323,35 @@ def _git(repo, *args) -> bytes:
     return proc.stdout
 
 
-def load_from_git(repo, base_sha: str) -> dict:
-    """Independently load contracts and the white-box test inventory from git objects of ``base_sha``.
+def load_tree(files: Mapping[str, bytes]) -> dict:
+    """Contracts + independently derived inventory from a mapping path -> blob bytes (no working tree)."""
+    cases = []
+    for path in sorted(p for p in files if is_contract_path(p) and p != INVENTORY_PATH):
+        doc = strict_loads(files[path], max_bytes=MAX_CONTRACT_BYTES)
+        cases.extend(validate_contract_document(path, doc))
+    ids = [c["case_id"] for c in cases]
+    if len(set(ids)) != len(ids) or len(ids) > MAX_CASES:
+        raise ContractError("contract case ids are duplicated or too many")
+    cases.sort(key=lambda c: c["case_id"])
+    white_box = sorted(p for p in files if is_white_box_test_path(p))
+    static_ids = sorted(t for p in white_box for t in static_test_ids(p, files[p]))
+    if INVENTORY_PATH not in files:
+        raise ContractError("base commit has no test inventory manifest; tests are unaccounted")
+    manifest = strict_loads(files[INVENTORY_PATH], max_bytes=16 * MAX_CONTRACT_BYTES)
+    inventory = verify_inventory(manifest, static_ids, cases)
+    return {"cases": cases, "digest": contract_digest(cases), "white_box": white_box, "inventory": inventory}
 
-    Returns ``{"cases", "digest", "white_box"}``. Reads only git objects, never a working tree."""
+
+def load_from_git(repo, base_sha: str) -> dict:
+    """Independently load contracts and the test inventory from git objects of ``base_sha``.
+
+    Returns ``{"cases", "digest", "white_box", "inventory", "base_tree"}``. Reads only git
+    objects (content-addressed), never a working tree."""
     if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
         raise ContractError("base SHA is malformed")
+    if _git(repo, "rev-parse", "--verify", "--end-of-options", base_sha + "^{commit}").strip().decode() != base_sha:
+        raise ContractError("base SHA is not a commit of the trusted repository")
+    base_tree = _git(repo, "rev-parse", "--verify", "--end-of-options", base_sha + "^{tree}").strip().decode()
     blobs = {}
     for entry in _git(repo, "ls-tree", "-r", "-z", "--full-tree", base_sha).split(b"\0"):
         if not entry:
@@ -218,19 +360,16 @@ def load_from_git(repo, base_sha: str) -> dict:
         mode, kind, oid = meta.split()
         if kind == b"blob":
             blobs[path.decode("utf-8")] = (mode.decode(), oid.decode())
-    cases = []
-    for path in sorted(p for p in blobs if is_contract_path(p)):
+    wanted = sorted(p for p in blobs if is_contract_path(p) or is_white_box_test_path(p))
+    files = {}
+    for path in wanted:
         mode, oid = blobs[path]
-        if mode not in ("100644", "100755"):
+        if is_contract_path(path) and mode not in ("100644", "100755"):
             raise ContractError(f"contract {path} is not a regular file")
-        doc = strict_loads(_git(repo, "cat-file", "blob", oid), max_bytes=MAX_CONTRACT_BYTES)
-        cases.extend(validate_contract_document(path, doc))
-    ids = [c["case_id"] for c in cases]
-    if len(set(ids)) != len(ids) or len(ids) > MAX_CASES:
-        raise ContractError("contract case ids are duplicated or too many")
-    cases.sort(key=lambda c: c["case_id"])
-    return {"cases": cases, "digest": contract_digest(cases),
-            "white_box": sorted(p for p in blobs if is_white_box_test_path(p))}
+        files[path] = _git(repo, "cat-file", "blob", oid)
+    out = load_tree(files)
+    out["base_tree"] = base_tree
+    return out
 
 
 # --- IPC (worker side is candidate-controlled) --------------------------------
@@ -347,4 +486,5 @@ __all__ = ["BLACKBOX_COMMAND", "CONTRACT_DIR", "CONTRACT_SCHEMA", "ContractError
            "WHITE_BOX_REASON", "WORKER_STUB", "WORKER_STUB_SOURCE", "contract_digest", "evaluate_case",
            "is_contract_path", "is_white_box_test_path", "load_from_git", "parse_response", "reevaluate",
            "strict_equal", "strict_loads", "validate_contract_document", "validate_observation",
-           "worker_request"]
+           "worker_request", "INVENTORY_PATH", "INVENTORY_SCHEMA", "TEST_CLASSES", "load_tree",
+           "static_test_ids", "test_inventory_digest", "verify_inventory"]

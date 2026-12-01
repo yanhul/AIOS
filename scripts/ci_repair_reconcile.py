@@ -54,6 +54,9 @@ def main() -> int:
                 permit_id=result["permit_id"], actor="ci-repair-worker", repository=repository,
                 run_id=run_id, base_sha=base, effects=result["effects"], proposals=proposals, test=test,
                 provider_keyring=provider_keyring,
+                # F7-AUDIT-04: verifier-owned contract loading from this trusted repository's
+                # git objects. Unset => no black-box re-evaluation => UNKNOWN (fail closed).
+                trusted_repo=os.environ.get("AIOS_REPAIR_TRUSTED_REPO"),
             )
         except TestEvidenceUnknown as exc:
             # A self-declared PASS without verifiable runner attestation is UNKNOWN.
