@@ -1,0 +1,565 @@
+{
+ "branch": "f7-runtime-audit",
+ "discarded_runs": [
+  {
+   "name": "baseline_0cb0e35_root_CONTAMINATED_discarded",
+   "reason": "ran concurrently with sandbox probes using the same worker UID 65534; the 4 failures were identity-in-use refusals and passed when rerun alone (15 passed). Discarded; clean baseline rerun recorded above.",
+   "summary": "4 failed, 1261 passed, 24 skipped, 1 warning in 210.44s (0:03:30)"
+  }
+ ],
+ "environment": {
+  "capabilities": "CapEff=000001fffeffffff (full), NoNewPrivs=0, Seccomp=0",
+  "cgroup": "v1 hybrid (memory, pids, cpu, cpuacct, cpuset, blkio, devices, freezer separate hierarchies; unified mounted, no cgroup.controllers at root) -> v2 path UNTESTED",
+  "cpus": 4,
+  "git": "git version 2.43.0",
+  "host": "Firecracker microVM, PID 1 = process_api (zombies reaped lazily)",
+  "kernel": "6.18.44-fc-v1045",
+  "memory_mb": 16087,
+  "namespaces": "unshare -Urn OK, unshare -p -f --mount-proc OK (user, net, pid, mount)",
+  "os": "Linux-6.18.44-fc-v1045-x86_64-with-glibc2.39",
+  "pytest": "pytest 9.1.1",
+  "python": "3.13.18",
+  "sudo_non_root": "not available (no non-root sudoer)",
+  "uid_gid": "0/0 (root)"
+ },
+ "head": "4b0652dc1e02b3adba5327e927b9b467929fefc9",
+ "mutation": {
+  "_states": {
+   "stateA": "6a5f2ca",
+   "stateA2": "f08af83",
+   "stateB": "4b0652d"
+  },
+  "stateA": [
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 dynamic definitions not scanned",
+    "result": "KILLED",
+    "summary": "7 failed, 2 passed in 0.09s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 collection configuration not checked",
+    "result": "KILLED",
+    "summary": "6 failed in 0.38s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 local unittest inheritance not resolved",
+    "result": "KILLED",
+    "summary": "1 failed in 0.06s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-05 only real uid checked",
+    "result": "KILLED",
+    "summary": "2 failed, 1 passed in 0.09s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 leaked cgroups not detected",
+    "result": "KILLED",
+    "summary": "1 failed in 1.92s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 external residue ignored by cleanup",
+    "result": "KILLED",
+    "summary": "2 failed in 1.91s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "mutant": "F7-RT-01 self-asserted attestation accepted",
+    "reason": "regression test file absent at this state",
+    "result": "NOT_RUN"
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+    "result": "KILLED",
+    "summary": "1 failed in 0.14s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 tree preparation honours replace objects",
+    "result": "KILLED",
+    "summary": "1 failed in 0.14s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   }
+  ],
+  "stateA2": [
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 dynamic definitions not scanned",
+    "result": "KILLED",
+    "summary": "7 failed, 2 passed in 0.10s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 collection configuration not checked",
+    "result": "KILLED",
+    "summary": "6 failed in 0.30s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 local unittest inheritance not resolved",
+    "result": "KILLED",
+    "summary": "1 failed in 2.52s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-05 only real uid checked",
+    "result": "KILLED",
+    "summary": "2 failed, 1 passed in 0.09s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 leaked cgroups not detected",
+    "result": "KILLED",
+    "summary": "1 failed in 1.90s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 external residue ignored by cleanup",
+    "result": "KILLED",
+    "summary": "2 failed in 1.92s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 supervisor stays in the run cgroup (OOM target)",
+    "result": "KILLED",
+    "summary": "1 failed in 0.14s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-05 dead/exiting tasks counted as identity users",
+    "result": "KILLED",
+    "summary": "1 failed in 0.08s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"
+    ]
+   },
+   {
+    "mutant": "F7-RT-01 self-asserted attestation accepted",
+    "reason": "regression test file absent at this state",
+    "result": "NOT_RUN"
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+    "result": "KILLED",
+    "summary": "1 failed in 0.14s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 tree preparation honours replace objects",
+    "result": "KILLED",
+    "summary": "1 failed in 0.13s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   }
+  ],
+  "stateB": [
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 dynamic definitions not scanned",
+    "result": "KILLED",
+    "summary": "7 failed, 2 passed in 0.08s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 collection configuration not checked",
+    "result": "KILLED",
+    "summary": "6 failed in 2.96s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 local unittest inheritance not resolved",
+    "result": "KILLED",
+    "summary": "1 failed in 0.06s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-05 only real uid checked",
+    "result": "KILLED",
+    "summary": "2 failed, 1 passed in 0.11s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 leaked cgroups not detected",
+    "result": "KILLED",
+    "summary": "1 failed in 1.89s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 external residue ignored by cleanup",
+    "result": "KILLED",
+    "summary": "2 failed in 1.90s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 supervisor stays in the run cgroup (OOM target)",
+    "result": "KILLED",
+    "summary": "1 failed in 0.14s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-05 dead/exiting tasks counted as identity users",
+    "result": "KILLED",
+    "summary": "1 failed in 0.07s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-01 self-asserted attestation accepted",
+    "result": "KILLED",
+    "summary": "3 failed in 0.17s",
+    "tests": [
+     "tests/test_f7_rt01_self_attestation.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+    "result": "KILLED",
+    "summary": "1 failed in 0.12s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 tree preparation honours replace objects",
+    "result": "KILLED",
+    "summary": "1 failed in 0.12s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   }
+  ]
+ },
+ "other_commands": [
+  {
+   "command": "python3 scripts/build_test_inventory.py --check",
+   "exit_code": 0,
+   "result": "OK, 942 entries (927 at 0cb0e35 + 15 new test functions)"
+  },
+  {
+   "command": "python3 scripts/f7_runtime_inventory_audit.py",
+   "exit_code": 1,
+   "result": "FAIL: 0 missing, 0 unexpected base ids; 93 parametrized tests (476 runtime nodes) have no per-case inventory mapping"
+  },
+  {
+   "command": "python3 scripts/f7_runtime_probes.py (root)",
+   "exit_code": 0,
+   "result": "9/9 PASS after fixes; before: 6 PASS, 3 FAIL"
+  },
+  {
+   "command": "python3 scripts/f7_runtime_mutation.py",
+   "exit_code": 0,
+   "result": "every non-equivalent mutant KILLED at each state"
+  }
+ ],
+ "schema": "aios.f7-runtime-test-results/v1",
+ "stateB_failure_attribution": {
+  "all_failures_caused_by_F7_RT_01_gate": true,
+  "failures": [
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_never_consumes_a_fresh_attestation"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_is_read_only_and_binds_the_exact_attestation"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError0]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError1]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError2]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError3]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_after_attestation_expiry_fails_closed"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_audit_pr184_independent::test_verify_consumed_rejects_forged_consumption_record_for_other_attestation"
+   },
+   {
+    "cause": "OTHER",
+    "id": "tests/test_audit_pr184_independent::test_concurrent_attestation_consumers_at_most_one_succeeds[0]"
+   },
+   {
+    "cause": "OTHER",
+    "id": "tests/test_audit_pr184_independent::test_concurrent_attestation_consumers_at_most_one_succeeds[1]"
+   },
+   {
+    "cause": "OTHER",
+    "id": "tests/test_audit_pr184_independent::test_concurrent_attestation_consumers_at_most_one_succeeds[2]"
+   },
+   {
+    "cause": "OTHER",
+    "id": "tests/test_audit_pr184_independent::test_concurrent_attestation_consumers_at_most_one_succeeds[3]"
+   },
+   {
+    "cause": "OTHER",
+    "id": "tests/test_audit_pr184_independent::test_concurrent_attestation_consumers_at_most_one_succeeds[4]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f6_f7_trusted_test_evidence::test_replayed_attestation_is_rejected"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f6_f7_trusted_test_evidence::test_publish_recheck_requires_the_exact_consumed_attestation"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f7_audit_remediation::test_verifier_rejects_every_rebinding_against_its_own_recomputation[base_tree-2222222222222222222222222222222222222222-base tree]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f7_audit_remediation::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_config_digest-4444444444444444444444444444444444444444444444444444444444444444-protected test configuration]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f7_audit_remediation::test_verifier_rejects_every_rebinding_against_its_own_recomputation[contract_digest-5555555555555555555555555555555555555555555555555555555555555555-contract digest]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f7_audit_remediation::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_inventory_digest-6666666666666666666666666666666666666666666666666666666666666666-test inventory digest]"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f7_audit_remediation::test_modified_contract_or_inventory_after_the_run_changes_nothing_for_the_old_base"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_f7_blackbox_oracle::test_validly_signed_pass_whose_observations_fail_is_rejected_by_the_verifier"
+   },
+   {
+    "cause": "F7-RT-01 gate",
+    "id": "tests/test_repair_reconcile::test_repair_reconcile_accepts_verified_full_chain"
+   }
+  ],
+  "note": "17 carry the F7-RT-01 message directly; 5 (test_concurrent_attestation_consumers_at_most_one_succeeds[0-4]) record only the exception type; their cause was read in-process and is the F7-RT-01 message"
+ },
+ "suite_runs": [
+  {
+   "command": "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=<out>",
+   "commit": "0cb0e35",
+   "counts": {
+    "error": 0,
+    "executed": 1265,
+    "failed": 0,
+    "passed": 1265,
+    "skipped": 24
+   },
+   "exit_code": 0,
+   "failed": [],
+   "identity": "root",
+   "junit_sha256": "9181cdea142deda9d3ee09ffa781aeaa8653d683b69f9122a6150d394b8656c4",
+   "name": "baseline_0cb0e35_root",
+   "note": "before any change",
+   "summary": "1265 passed, 24 skipped, 1 warning in 217.50s (0:03:37)"
+  },
+  {
+   "command": "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=<out>",
+   "commit": "6a5f2ca",
+   "counts": {
+    "error": 0,
+    "executed": 1292,
+    "failed": 0,
+    "passed": 1292,
+    "skipped": 24
+   },
+   "exit_code": 0,
+   "failed": [],
+   "identity": "root",
+   "junit_sha256": "da2af16b8b0cb6b6648c4c7f816795f161c5232d005a4531e068a27fb3fea899",
+   "name": "stateA_6a5f2ca_root",
+   "note": "F7-RT-03/04/05/06 fixes",
+   "summary": "1292 passed, 24 skipped, 1 warning in 222.38s (0:03:42)"
+  },
+  {
+   "command": "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=<out>",
+   "commit": "f08af83",
+   "counts": {
+    "error": 0,
+    "executed": 1294,
+    "failed": 0,
+    "passed": 1294,
+    "skipped": 24
+   },
+   "exit_code": 0,
+   "failed": [],
+   "identity": "root",
+   "junit_sha256": "8e6f17743f4756ce22c27e0607f1ee332cf5e8e634ceff4f5c0d269bb91d9799",
+   "name": "stateA2_f08af83_root",
+   "note": "+ supervisor leaves cgroup, dead tasks ignored",
+   "summary": "1294 passed, 24 skipped, 1 warning in 212.90s (0:03:32)"
+  },
+  {
+   "command": "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=<out>",
+   "commit": "4b0652d",
+   "counts": {
+    "error": 0,
+    "executed": 1297,
+    "failed": 22,
+    "passed": 1275,
+    "skipped": 24
+   },
+   "exit_code": 1,
+   "failed": [
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_never_consumes_a_fresh_attestation",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_is_read_only_and_binds_the_exact_attestation",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError0]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError1]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError2]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError3]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_after_attestation_expiry_fails_closed",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_forged_consumption_record_for_other_attestation",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[0]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[1]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[2]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[3]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[4]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_replayed_attestation_is_rejected",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_publish_recheck_requires_the_exact_consumed_attestation",
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[base_tree-2222222222222222222222222222222222222222-base tree]",
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_config_digest-4444444444444444444444444444444444444444444444444444444444444444-protected test configuration]",
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[contract_digest-5555555555555555555555555555555555555555555555555555555555555555-contract digest]",
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_inventory_digest-6666666666666666666666666666666666666666666666666666666666666666-test inventory digest]",
+    "tests/test_f7_audit_remediation.py::test_modified_contract_or_inventory_after_the_run_changes_nothing_for_the_old_base",
+    "tests/test_f7_blackbox_oracle.py::test_validly_signed_pass_whose_observations_fail_is_rejected_by_the_verifier",
+    "tests/test_repair_reconcile.py::test_repair_reconcile_accepts_verified_full_chain"
+   ],
+   "identity": "root",
+   "junit_sha256": "9ee3ee135aedc6ecca5cfe544caf7f69cabcddb06d05c01538e6f44e461cecc2",
+   "name": "stateB_4b0652d_root",
+   "note": "+ F7-RT-01 verifier gate (22 known red, all F7-RT-01)",
+   "summary": "22 failed, 1275 passed, 24 skipped, 1 warning in 215.89s (0:03:35)"
+  },
+  {
+   "command": "setpriv --reuid 61500 --regid 61500 --clear-groups --inh-caps=-all env HOME=... GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=<out>",
+   "commit": "4b0652d",
+   "counts": {
+    "error": 0,
+    "executed": 1147,
+    "failed": 18,
+    "passed": 1129,
+    "skipped": 174
+   },
+   "exit_code": 1,
+   "failed": [
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_never_consumes_a_fresh_attestation",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_is_read_only_and_binds_the_exact_attestation",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError0]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError1]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError2]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError3]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_after_attestation_expiry_fails_closed",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_forged_consumption_record_for_other_attestation",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[0]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[1]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[2]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[3]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[4]",
+    "tests/test_ci_repair_run_trusted_tests.py::test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_replayed_attestation_is_rejected",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_publish_recheck_requires_the_exact_consumed_attestation",
+    "tests/test_minimind_key_isolation.py::test_same_uid_workload_is_not_isolation",
+    "tests/test_repair_reconcile.py::test_repair_reconcile_accepts_verified_full_chain"
+   ],
+   "identity": "uid 61500 via setpriv, no sudo, no passwd entry, safe.directory=*",
+   "junit_sha256": "c38a1a8f5fe6b0f8548d903707f698240c377da408ac02a0c054a39a57b12a4d",
+   "name": "stateB_4b0652d_nonroot_uid61500",
+   "note": "non-root",
+   "summary": "18 failed, 1129 passed, 174 skipped, 1 warning in 91.57s (0:01:31)"
+  }
+ ],
+ "target_commit": "0cb0e35c27a2831f33599bcdea1aea54fcf54575"
+}

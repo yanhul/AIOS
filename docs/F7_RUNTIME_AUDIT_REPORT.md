@@ -1,0 +1,178 @@
+# F7 runtime security audit — PR #184 @ `0cb0e35`
+
+Audit branch `f7-runtime-audit` (local only), started from `0cb0e35` on `ccr-73db9de8-0g3on1`.
+Nothing pushed, merged, deployed or published; PR #184 untouched; no production key, provider or resource used.
+
+Commits on top of `0cb0e35`:
+
+| Commit | Content | Suite (root) |
+|---|---|---|
+| `6a5f2ca` | F7-RT-03 inventory fail-closed, F7-RT-04 replace-ref-proof base binding, F7-RT-05 full-credential dedication, F7-RT-06 leaked-cgroup blocker | 1292 passed, 24 skipped, exit 0 |
+| `f08af83` | F7-RT-06b supervisor leaves run cgroup; F7-RT-05b dead tasks ignored | 1294 passed, 24 skipped, exit 0 |
+| `4b0652d` | F7-RT-01 verifier never accepts runner-self-asserted execution attestation | **1275 passed, 22 failed**, 24 skipped, exit 1 (all 22 = F7-RT-01 gate, see §6) |
+| (this commit) | report + evidence | — |
+
+## 1. Executive verdict
+
+**BLOCK.**
+
+* F7-01 (independent execution attestation) is **FAIL at `0cb0e35`**, not UNKNOWN: any registered runner key could
+  produce a verifier-accepted PASS without running anything, because the "independent attestation" gate read a field
+  the runner key itself signs. Fixed in `4b0652d` by making PASS unreachable; the underlying capability is
+  **BLOCKED** (no independent trust anchor exists).
+* Five more defects were reproduced at runtime and fixed (F7-03, F7-04, F7-05 ×2, F7-06 ×2).
+* No finding can be closed as PASS for the security property PR #184 is meant to deliver: a trusted test PASS.
+  The pipeline is fail-closed; it cannot produce a trusted PASS.
+
+## 2. Finding-by-finding status
+
+| Finding | At `0cb0e35` | After this branch | Remaining |
+|---|---|---|---|
+| F7-01 execution attestation | **FAIL** (self-attestation accepted → PASS) | gate fixed (PASS unreachable) | **BLOCKED**: no independent attestation anchor; 22 downstream tests need an owner decision |
+| F7-02 worker sandbox | PASS (runtime, root, cgroup v1) | PASS | **UNKNOWN**: cgroup v2, non-root+sudo runner, kernel exploits |
+| F7-03 inventory completeness | **FAIL** (dynamic tests, conftest hooks, inherited unittest escaped) | static-level PASS (fail-closed) | **FAIL** at case level: 93 parametrized tests (476 runtime nodes) have no per-case mapping; 636 security-critical tests UNKNOWN |
+| F7-04 provenance / base binding | **FAIL** (`refs/replace` substitutes base tree, contracts and executed code) | PASS | caller-supplied contracts were already removed in `f7c05c4` (re-verified) |
+| F7-05 identity separation | **FAIL** (euid/suid/gid holders pass dedication) | PASS | **UNKNOWN**: non-root runner with passwordless sudo; key custody (TEST_ONLY only) **BLOCKED** |
+| F7-06 cleanup / crash recovery | **FAIL** (supervisor SIGKILL/OOM leaks cgroup, unreported, next run starts; supervisor OOM-killable 12/12 at 8 MiB) | PASS | **UNKNOWN**: delegated `sudo -n` helper path, cgroup v2 |
+
+## 3. Root causes and reproducers
+
+All reproducers ran on this host against `0cb0e35` code (FAIL) and the fixed code (PASS). Raw results:
+`docs/evidence/f7-runtime/adversarial_results.json`.
+
+### F7-RT-01 — runner key self-asserts independent execution (FAIL → gate fixed, capability BLOCKED)
+* **Root cause**: `verify_test_attestation` required `statement.execution_attestation == "INDEPENDENTLY_ATTESTED"`
+  and `environment.key_custody != "TEST_ONLY"`. Both are fields of the statement signed by the runner key — the
+  execution trust domain. The keyring has no notion of attestation or custody. Existing tests even used this as
+  their "positive control".
+* **Reproducer** (`docs/evidence/f7-runtime/repro/repro01.py`, regression `tests/test_f7_rt01_self_attestation.py`):
+  sign a statement with a registered key, `execution_attestation=INDEPENDENTLY_ATTESTED`, custody `PRODUCTION` /
+  `ANYTHING`, no worker executed → `0cb0e35`: **verified PASS**; fixed: UNKNOWN. Controls (tampered field,
+  unregistered key, other run id, failing observation, honest runner claim) are rejected in both versions.
+* **Fix**: after every other binding verifies, the verifier raises UNKNOWN unconditionally (F7-RT-01). The dead
+  self-declared custody check is removed. This is not a status rename: no code path returns a PASS.
+* **Not done**: no attestor was simulated. Required architecture (to close):
+  1. a separate execution-attestation verifier trust anchor (its own keyring/root of trust, disjoint from runner
+     keys, configured by deployment, never by the runner);
+  2. evidence produced outside the runner host's control — e.g. a remote CI-provider OIDC/provenance statement
+     (SLSA-style) binding repository, run, base SHA, patch digest, command and output digests, or hardware-rooted
+     attestation (TPM quote / confidential-VM report) of the worker image and measured command;
+  3. the verifier checks that evidence against (1) and binds it to the runner statement's digests;
+  4. key custody expressed in the trust-anchor configuration (e.g. HSM/KMS-backed key ids), never in the statement.
+
+### F7-RT-03 — static inventory misses runtime-collected tests (FAIL → fail-closed)
+* **Root cause**: `static_test_ids` only saw top-level `def test*`/`class Test*` and literal `TestCase` bases;
+  `load_from_git` never looked at conftest/pytest configuration.
+* **Reproducers** (each committed with an inventory that the old verifier accepted, while pytest collected more or
+  fewer tests): conditional `def` in `if`/`try`; `test_x = factory()`; `globals()[...]`; `setattr(module, ...)`;
+  `class Checks(Base)` where `Base(unittest.TestCase)`; conftest `pytest_collection_modifyitems` deselecting a
+  security test; `pytest_plugins`, `collect_ignore`, `python_functions`, `addopts`, `testpaths`.
+* **Fix**: such constructs raise `ContractError` (UNKNOWN); local unittest inheritance and `from unittest import
+  TestCase as X` are resolved; conftest files and root pytest config are loaded from the base commit and checked.
+  The AIOS inventory is unaffected by the new rules (digest unchanged before new tests were added).
+* **Open (FAIL at case level)**: parametrization is not expanded. `scripts/f7_runtime_inventory_audit.py` (real
+  `pytest --collect-only`): 942 inventory entries, 940 runtime base ids, 0 missing, 0 unexpected, 2 SHADOWED,
+  **93 parametrized tests / 476 runtime nodes without per-case mapping**. The two converted parametrized tests map
+  by list order only.
+
+### F7-RT-04 — `refs/replace` substitutes the base commit (FAIL → fixed)
+* **Root cause**: trusted git reads honoured replace refs: `rev-parse <base>^{commit}` still returns `<base>` while
+  `^{tree}`, `ls-tree`, `cat-file` and `git archive` return the replacement's objects.
+* **Reproducer**: `git replace A B` where B changes `calc.py` and a contract → verifier, signer and the worker trees
+  all used B under base SHA A.
+* **Fix**: `--no-replace-objects` + `GIT_NO_REPLACE_OBJECTS=1` in `blackbox_contract._git`,
+  `attestation_signer._git`, `independent_oracle.prepare_trees`.
+
+### F7-RT-05 — identity dedication checked only the real uid (FAIL → fixed)
+* **Root cause**: `_process_uids` read the first `Uid:` field only.
+* **Reproducers**: process with ruid 4242, euid/suid 61002 (signer UID; can open the 0600 signer key) → accepted;
+  process with gid 65534 (= worker gid) → accepted.
+* **Fix**: all four uid and gid slots are checked. **F7-RT-05b** (found while verifying): the sandbox PID 1 is a
+  zombie (PF_EXITING, already detached from its cgroup) until the supervisor reaps it; it was counted as an
+  identity user, BLOCKING concurrent runs intermittently (2/6–4/6). Dead/exiting tasks are now ignored; live
+  holders are still refused (regression test covers both).
+
+### F7-RT-06 — supervisor crash leaks the run cgroup silently (FAIL → fixed)
+* **Root cause**: the cgroup is removed only in the supervisor's `finally`; on SIGKILL/OOM nothing detected the
+  leftover and `RunWorkspace` only tracked the on-disk run root. Worse, the supervisor joined the worker's cgroup
+  and stayed there, so the worker's memory limit could OOM-kill the supervisor (**12/12** runs at 8 MiB).
+* **Reproducers**: SIGKILL the supervisor mid-run → 3 leaked cgroups, orchestrator not told, next run STARTED;
+  memory hog under 8 MiB → supervisor killed, cgroup leaked.
+* **Process containment held**: the worker PID 1 dies by PDEATHSIG and the PID namespace is torn down (only a
+  zombie remains until host init reaps it).
+* **Fix**: `run_sandboxed` checks for `aios-sandbox-<token>` cgroups itself after the supervisor exits; leaks are
+  isolation failures and are recorded on the owning `RunWorkspace` (`record_residue`) → cleanup unclean →
+  persistent blocker → next run BLOCKED. The supervisor leaves the run cgroup immediately after fork.
+
+### F7-02 — sandbox (no defect found; runtime PASS)
+Runtime probes as UID 65534 (`scripts/f7_runtime_probes.py`): `/etc/passwd`, host secret, `/proc`, `/sys`,
+`/proc/1/root`, symlink to host path, writes outside scratch, exec in scratch, mknod, `setuid(0)`, `chroot`,
+external and loopback network all denied; `/dev` = null, urandom, zero; no inherited fds ≥ 3; no host env leak;
+ids (65534,65534,65534), no groups; fork bomb bounded (pids limit hit, 0 survivors, cgroup removed); detached
+`setsid` grandchild killed at timeout; stderr overflow → killed, output rejected; memory → cgroup kill.
+
+## 4. Commands and actual results
+
+Full detail, failed node ids and JUnit hashes: `docs/evidence/f7-runtime/test_results.json`.
+
+| Command | State | Exit | Result |
+|---|---|---|---|
+| `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs` (root) | `0cb0e35` baseline | 0 | 1265 passed, 24 skipped |
+| same | `6a5f2ca` | 0 | 1292 passed, 24 skipped |
+| same | `f08af83` | 0 | 1294 passed, 24 skipped |
+| same | `4b0652d` | 1 | 1275 passed, **22 failed**, 24 skipped |
+| same as uid 61500 (`setpriv`, no sudo, no passwd entry, `safe.directory=*`) | `4b0652d` | 1 | 1129 passed, 18 failed (16 F7-RT-01, 2 pre-existing env: `sudo -n chown`, `getpwuid(61500)`), 174 skipped |
+| `python3 -m pytest --collect-only -q` | `4b0652d` | 0 | 1321 nodes, 0 collection errors |
+| `python3 scripts/f7_runtime_inventory_audit.py` | `4b0652d` | 1 | FAIL (parametrization only, §3) |
+| `python3 scripts/build_test_inventory.py --check` | `4b0652d` | 0 | OK, 942 |
+| `python3 scripts/f7_runtime_probes.py` (root) | `0cb0e35` code → `4b0652d` | 1 → 0 | 6/9 → 9/9 PASS |
+| `python3 scripts/f7_runtime_mutation.py` | each state | 0 | all non-equivalent mutants KILLED (11 at `4b0652d`) |
+
+A first baseline run (4 failures) was **discarded**: it ran concurrently with sandbox probes using the same worker
+UID, so the identity check correctly refused; the 4 tests passed when rerun alone and the clean rerun is recorded.
+
+Mutation (`scripts/f7_runtime_mutation.py`): each mutant re-introduces one root cause; KILLED only if the
+regression tests ran and failed (no collection error). Removing only `--no-replace-objects` is an equivalent mutant
+(the env var gives the same protection) and is mutated together with it instead. One initially SURVIVING mutant
+(tree preparation honouring replace refs) exposed a weak assertion; the test was strengthened, then KILLED.
+
+## 5. Environment and limitations
+
+Linux 6.18.44 (Firecracker microVM), Python 3.13.18, pytest 9.1.1, git 2.43.0, root with full capabilities,
+NoNewPrivs 0, no seccomp, **cgroup v1 hybrid**, user/net/pid/mount namespaces available, 4 CPUs, 16 GiB, PID 1 =
+`process_api` (reaps zombies lazily).
+
+* **UNKNOWN** — cgroup v2 code path (not available here).
+* **UNKNOWN** — non-root runner **with** passwordless sudo (supervisor and cleanup helper via `sudo -n`); creating a
+  sudoer was out of scope. Non-root without sudo was run: sandbox/identity tests skip (174, never counted PASS).
+* **UNKNOWN** — GitHub-hosted runner behaviour (workflows not triggered, by rule).
+* **UNKNOWN** — kernel-level escapes (namespace sandbox, not a VM).
+
+## 6. Remaining blockers
+
+1. **F7-01 BLOCKED** — no independent execution-attestation trust anchor (§3 F7-RT-01 lists what is required).
+2. **22 tests red at `4b0652d`** — they test logic *below* the verifier (consumption ledger, replay, publish
+   re-check, rebinding, reconcile full chain) and used the self-attested PASS as their vehicle. They were not
+   modified, skipped or weakened. Options for the owner: (a) give them an explicit, test-only double that calls the
+   real verifier and converts only the final F7-RT-01 rejection (all other bindings verified first); (b) drop
+   `4b0652d` and keep F7-01 open as FAIL; (c) implement the attestation anchor. An attempt to apply (a) in this
+   audit was refused by the session's safety policy as test modification; it is left to the owner.
+3. **F7-03 case-level inventory** — parametrized expansions are not inventoried per case.
+4. **Key custody BLOCKED** — only TEST_ONLY keys exist.
+5. 636 of 942 inventory entries are SECURITY_CRITICAL white-box tests with no independent verdict (UNKNOWN).
+6. Pre-existing: `tests/test_capabilities.py` shadows two tests (inventoried as `[SHADOWED@...]`).
+
+## 7. Exact close criteria
+
+* **F7-01**: an execution-attestation evidence type verified against a trust anchor disjoint from runner keys;
+  a test that a runner-key-only statement is UNKNOWN (exists) and one where valid independent evidence for a
+  *different* run/patch/output digest is rejected; end-to-end on a real runner. Owner decision on the 22 tests.
+* **F7-02**: probe matrix PASS on cgroup v2 and on a non-root runner using `sudo -n`.
+* **F7-03**: inventory entries per runtime node (or a verifier-checked expansion rule) and
+  `scripts/f7_runtime_inventory_audit.py` exit 0; inventory audit run in CI against the base commit.
+* **F7-04**: PASS now; keep `test_replace_ref_cannot_substitute_the_base_commit` and the AST caller audit green.
+* **F7-05**: PASS now as root; repeat on the non-root+sudo runner; production key custody (HSM/KMS) designed.
+* **F7-06**: PASS now as root on v1; repeat supervisor-kill/OOM probes on v2 and via `sudo -n`; delegated cleanup
+  helper exercised end-to-end.
+* **Merge gate**: full suite green with no skipped security test counted as PASS, all of the above with evidence
+  produced independently of the runner. Until then: **BLOCK**.

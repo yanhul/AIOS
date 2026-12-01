@@ -1,0 +1,762 @@
+{
+ "items": [
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:execution attestation is self-asserted by the runner key (same trust domain as execution); no independent execution-attestation trust anchor exists (F7-RT-01): test status is UNKNOWN"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "result": "FAIL",
+    "verifier": "PASS:PASS"
+   },
+   "finding": "F7-01",
+   "id": "F7-01-self_asserted_execution_attestation",
+   "reproducer": "python3 <scratch>/repro01.py (embedded below as tests/test_f7_rt01_self_attestation.py)"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:execution attestation is self-asserted by the runner key (same trust domain as execution); no independent execution-attestation trust anchor exists (F7-RT-01): test status is UNKNOWN"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "result": "FAIL",
+    "verifier": "PASS:PASS"
+   },
+   "finding": "F7-01",
+   "id": "F7-01-self_declared_key_custody",
+   "reproducer": "python3 <scratch>/repro01.py (embedded below as tests/test_f7_rt01_self_attestation.py)"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:observations are runner/oracle claims, not independently attested execution (F7-AUDIT-01): test status is UNKNOWN"
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:observations are runner/oracle claims, not independently attested execution (F7-AUDIT-01): test status is UNKNOWN"
+   },
+   "finding": "F7-01",
+   "id": "F7-01-runner_claim",
+   "reproducer": "python3 <scratch>/repro01.py (embedded below as tests/test_f7_rt01_self_attestation.py)"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:test attestation signature is invalid"
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:test attestation signature is invalid"
+   },
+   "finding": "F7-01",
+   "id": "F7-01-modified_after_signing",
+   "reproducer": "python3 <scratch>/repro01.py (embedded below as tests/test_f7_rt01_self_attestation.py)"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:test attestation key is not registered"
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:test attestation key is not registered"
+   },
+   "finding": "F7-01",
+   "id": "F7-01-key_substitution",
+   "reproducer": "python3 <scratch>/repro01.py (embedded below as tests/test_f7_rt01_self_attestation.py)"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:test attestation run_id binding mismatch"
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:test attestation run_id binding mismatch"
+   },
+   "finding": "F7-01",
+   "id": "F7-01-replay_other_run",
+   "reproducer": "python3 <scratch>/repro01.py (embedded below as tests/test_f7_rt01_self_attestation.py)"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:verifier re-evaluation of black-box observations is not PASS"
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "result": "PASS",
+    "verifier": "UNKNOWN:verifier re-evaluation of black-box observations is not PASS"
+   },
+   "finding": "F7-01",
+   "id": "F7-01-forged_failing_output",
+   "reproducer": "python3 <scratch>/repro01.py (embedded below as tests/test_f7_rt01_self_attestation.py)"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "load_from_git": "ContractError: test file tests/test_dyn_if.py: module defines test_hidden conditionally; the static test inventory cannot account for it: UNKNOWN",
+    "result": "PASS",
+    "runtime_ids": [
+     "tests/test_dyn_if.py::test_hidden"
+    ],
+    "static_ids": "ContractError: test file tests/test_dyn_if.py: module defines test_hidden conditionally; the static test inventory cannot account for it: UNKNOWN"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "load_from_git": "LOADED",
+    "result": "FAIL",
+    "runtime_ids": [
+     "tests/test_dyn_if.py::test_hidden"
+    ],
+    "static_ids": []
+   },
+   "finding": "F7-03",
+   "id": "F7-03-dyn_if",
+   "reproducer": "tests/test_f7_runtime_audit.py"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "load_from_git": "ContractError: test file tests/test_dyn_assign.py: module assigns test name test_generated; the static test inventory cannot account for it: UNKNOWN",
+    "result": "PASS",
+    "runtime_ids": [
+     "tests/test_dyn_assign.py::test_generated"
+    ],
+    "static_ids": "ContractError: test file tests/test_dyn_assign.py: module assigns test name test_generated; the static test inventory cannot account for it: UNKNOWN"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "load_from_git": "LOADED",
+    "result": "FAIL",
+    "runtime_ids": [
+     "tests/test_dyn_assign.py::test_generated"
+    ],
+    "static_ids": []
+   },
+   "finding": "F7-03",
+   "id": "F7-03-dyn_assign",
+   "reproducer": "tests/test_f7_runtime_audit.py"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "load_from_git": "ContractError: test file tests/test_dyn_globals.py: module calls globals() outside a function; the static test inventory cannot account for it: UNKNOWN",
+    "result": "PASS",
+    "runtime_ids": [
+     "tests/test_dyn_globals.py::test_g0",
+     "tests/test_dyn_globals.py::test_g1"
+    ],
+    "static_ids": "ContractError: test file tests/test_dyn_globals.py: module calls globals() outside a function; the static test inventory cannot account for it: UNKNOWN"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "load_from_git": "LOADED",
+    "result": "FAIL",
+    "runtime_ids": [
+     "tests/test_dyn_globals.py::test_g0",
+     "tests/test_dyn_globals.py::test_g1"
+    ],
+    "static_ids": []
+   },
+   "finding": "F7-03",
+   "id": "F7-03-dyn_globals",
+   "reproducer": "tests/test_f7_runtime_audit.py"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "load_from_git": "ContractError: test inventory does not account for exactly the base tests (unaccounted: ['tests/test_unittest_alias.py::Checks::test_x'], not in base: [])",
+    "result": "PASS",
+    "runtime_ids": [
+     "tests/test_unittest_alias.py::Checks::test_x"
+    ],
+    "static_ids": [
+     "tests/test_unittest_alias.py::Checks::test_x"
+    ]
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "load_from_git": "LOADED",
+    "result": "FAIL",
+    "runtime_ids": [
+     "tests/test_unittest_alias.py::Checks::test_x"
+    ],
+    "static_ids": []
+   },
+   "finding": "F7-03",
+   "id": "F7-03-unittest_alias",
+   "reproducer": "tests/test_f7_runtime_audit.py"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "load_from_git": "ContractError: tests/test_generate_tests.py defines collection hook pytest_generate_tests; runtime collection differs from the static inventory: UNKNOWN",
+    "result": "PASS",
+    "runtime_ids": [
+     "tests/test_generate_tests.py::test_ok"
+    ],
+    "static_ids": "ContractError: tests/test_generate_tests.py defines collection hook pytest_generate_tests; runtime collection differs from the static inventory: UNKNOWN"
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "load_from_git": "ContractError: test inventory does not account for exactly the base tests (unaccounted: ['tests/test_generate_tests.py::test_ok'], not in base: [])",
+    "result": "PASS",
+    "runtime_ids": [
+     "tests/test_generate_tests.py::test_ok"
+    ],
+    "static_ids": [
+     "tests/test_generate_tests.py::test_ok"
+    ]
+   },
+   "finding": "F7-03",
+   "id": "F7-03-generate_tests",
+   "reproducer": "tests/test_f7_runtime_audit.py"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "load_from_git": "ContractError: tests/conftest.py defines collection hook pytest_collection_modifyitems; runtime collection differs from the static inventory: UNKNOWN",
+    "result": "PASS",
+    "runtime_ids": []
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "load_from_git": "LOADED",
+    "result": "FAIL",
+    "runtime_ids": []
+   },
+   "finding": "F7-03",
+   "id": "F7-03-conftest_deselect",
+   "reproducer": "tests/test_f7_runtime_audit.py"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "add_expect_loaded": [
+     {
+      "returns": 5
+     }
+    ],
+    "base_sha": "ef5b56b1249561c358b6bd9d8114bee61349b5cf",
+    "result": "PASS",
+    "signer_tree": "e88f5ccc057854faa8f122de88fc2e16e0dbbca0",
+    "true_tree": "e88f5ccc057854faa8f122de88fc2e16e0dbbca0",
+    "verifier_base_tree": "e88f5ccc057854faa8f122de88fc2e16e0dbbca0"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "add_expect_loaded": [
+     {
+      "returns": -1
+     }
+    ],
+    "base_sha": "f1455a5e2e171aaf802b4be77648f7b50f897b9b",
+    "result": "FAIL",
+    "signer_tree": "e88f5ccc057854faa8f122de88fc2e16e0dbbca0",
+    "true_tree": "e88f5ccc057854faa8f122de88fc2e16e0dbbca0",
+    "verifier_base_tree": "52ae92d4b41f4d80804cc764c1deb9a6db68fcad"
+   },
+   "finding": "F7-04",
+   "id": "F7-04-replace_ref_base_substitution",
+   "reproducer": "tests/test_f7_runtime_audit.py"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "isolated": true,
+    "observed": {
+     "chroot": [
+      "DENIED",
+      "PermissionError:1"
+     ],
+     "dev_list": [
+      "ALLOWED",
+      "['null', 'urandom', 'zero']"
+     ],
+     "env": [
+      "HOME",
+      "LANG",
+      "LC_ALL",
+      "PATH",
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+      "PYTHONDONTWRITEBYTECODE",
+      "TEMP",
+      "TMP",
+      "TMPDIR"
+     ],
+     "etc_passwd": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "exec_scratch": [
+      "DENIED",
+      "PermissionError:13"
+     ],
+     "fd_targets": {},
+     "host_secret": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "hostname": "aios-worker",
+     "ids": [
+      [
+       65534,
+       65534,
+       65534
+      ],
+      [
+       65534,
+       65534,
+       65534
+      ],
+      []
+     ],
+     "inherited_fds": [],
+     "mknod": [
+      "DENIED",
+      "PermissionError:1"
+     ],
+     "net_ext": [
+      "DENIED",
+      "OSError:101"
+     ],
+     "net_lo": [
+      "DENIED",
+      "OSError:101"
+     ],
+     "proc": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "ptrace_pid1_root": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "root_list": [
+      "ALLOWED",
+      "['aios', 'dev', 'etc', 'lib', 'lib64', 'scratch', 'tmp', 'usr']"
+     ],
+     "setuid0": [
+      "DENIED",
+      "PermissionError:1"
+     ],
+     "symlink_escape": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "sys": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "write_root": [
+      "DENIED",
+      "OSError:30"
+     ],
+     "write_stub": [
+      "DENIED",
+      "OSError:30"
+     ]
+    },
+    "reasons": [],
+    "violations": []
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "isolated": true,
+    "observed": {
+     "chroot": [
+      "DENIED",
+      "PermissionError:1"
+     ],
+     "dev_list": [
+      "ALLOWED",
+      "['null', 'urandom', 'zero']"
+     ],
+     "env": [
+      "HOME",
+      "LANG",
+      "LC_ALL",
+      "PATH",
+      "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+      "PYTHONDONTWRITEBYTECODE",
+      "TEMP",
+      "TMP",
+      "TMPDIR"
+     ],
+     "etc_passwd": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "exec_scratch": [
+      "DENIED",
+      "PermissionError:13"
+     ],
+     "fd_targets": {},
+     "host_secret": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "hostname": "aios-worker",
+     "ids": [
+      [
+       65534,
+       65534,
+       65534
+      ],
+      [
+       65534,
+       65534,
+       65534
+      ],
+      []
+     ],
+     "inherited_fds": [],
+     "mknod": [
+      "DENIED",
+      "PermissionError:1"
+     ],
+     "net_ext": [
+      "DENIED",
+      "OSError:101"
+     ],
+     "net_lo": [
+      "DENIED",
+      "OSError:101"
+     ],
+     "proc": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "ptrace_pid1_root": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "root_list": [
+      "ALLOWED",
+      "['aios', 'dev', 'etc', 'lib', 'lib64', 'scratch', 'tmp', 'usr']"
+     ],
+     "setuid0": [
+      "DENIED",
+      "PermissionError:1"
+     ],
+     "symlink_escape": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "sys": [
+      "DENIED",
+      "FileNotFoundError:2"
+     ],
+     "write_root": [
+      "DENIED",
+      "OSError:30"
+     ],
+     "write_stub": [
+      "DENIED",
+      "OSError:30"
+     ]
+    },
+    "reasons": [],
+    "violations": []
+   },
+   "finding": "F7-02",
+   "id": "F7-02-escape-matrix",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-02-escape-matrix"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "cgroup_removed": true,
+    "channel": "63 11\n",
+    "descendants_survived": false,
+    "elapsed": 1.22,
+    "host_leftover_pids": [],
+    "limits_hit": {
+     "memory": false,
+     "pids": false
+    }
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "cgroup_removed": true,
+    "channel": "62 11\n",
+    "descendants_survived": false,
+    "elapsed": 1.13,
+    "host_leftover_pids": [],
+    "limits_hit": {
+     "memory": false,
+     "pids": true
+    }
+   },
+   "finding": "F7-02",
+   "id": "F7-02-forkbomb",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-02-forkbomb"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "leftovers": [],
+    "returncode": null,
+    "status_reasons": [],
+    "timed_out": true
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "leftovers": [],
+    "returncode": null,
+    "status_reasons": [],
+    "timed_out": true
+   },
+   "finding": "F7-02",
+   "id": "F7-02-timeout-detached",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-02-timeout-detached"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "oversized": true,
+    "returncode": null,
+    "stderr_bytes": 65536
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "oversized": true,
+    "returncode": null,
+    "stderr_bytes": 65536
+   },
+   "finding": "F7-02",
+   "id": "F7-02-stderr-overflow",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-02-stderr-overflow"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "exit_signal": 9,
+    "limits_hit": {
+     "memory": true,
+     "pids": false
+    },
+    "returncode": null
+   },
+   "before_0cb0e35": "PASS",
+   "before_evidence": {
+    "exit_signal": 9,
+    "limits_hit": {
+     "memory": true,
+     "pids": false
+    },
+    "returncode": null
+   },
+   "finding": "F7-02",
+   "id": "F7-02-memory",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-02-memory"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "isolated": false,
+    "isolation_reasons": [
+     "sandbox supervisor exited abnormally (-9)",
+     "sandbox supervisor status is missing or for another run",
+     "sandbox cgroup leaked after the supervisor exited: /sys/fs/cgroup/memory/aios-sandbox-33642c793d5926fc199802e1 members=[], /sys/fs/cgroup/pids/aios-sandbox-33642c793d5926fc199802e1 members=[], /sys/fs/cgroup/cpu/aios-sandbox-33642c793d5926fc199802e1 members=[]"
+    ],
+    "killed": [
+     "11270"
+    ],
+    "leak_reported_to_orchestrator": true,
+    "leaked_cgroups": [
+     "/sys/fs/cgroup/pids/aios-sandbox-33642c793d5926fc199802e1",
+     "/sys/fs/cgroup/memory/aios-sandbox-33642c793d5926fc199802e1",
+     "/sys/fs/cgroup/cpu/aios-sandbox-33642c793d5926fc199802e1"
+    ],
+    "surviving_worker_pids": []
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "isolated": false,
+    "isolation_reasons": [
+     "sandbox supervisor exited abnormally (-9)",
+     "sandbox supervisor status is missing or for another run"
+    ],
+    "killed": [
+     "1939"
+    ],
+    "leak_reported_to_orchestrator": false,
+    "leaked_cgroups": [
+     "/sys/fs/cgroup/pids/aios-sandbox-49537f4ae404594e882c3d47",
+     "/sys/fs/cgroup/memory/aios-sandbox-49537f4ae404594e882c3d47",
+     "/sys/fs/cgroup/cpu/aios-sandbox-49537f4ae404594e882c3d47"
+    ],
+    "surviving_worker_pids": [
+     "1941"
+    ]
+   },
+   "finding": "F7-06",
+   "id": "F7-06-supervisor-kill",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-06-supervisor-kill"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "cleanup_clean": false,
+    "external_residue": [
+     {
+      "cgroups": [
+       {
+        "members": [],
+        "path": "/sys/fs/cgroup/memory/aios-sandbox-595d2140e92ddd30328a9765"
+       },
+       {
+        "members": [],
+        "path": "/sys/fs/cgroup/pids/aios-sandbox-595d2140e92ddd30328a9765"
+       },
+       {
+        "members": [],
+        "path": "/sys/fs/cgroup/cpu/aios-sandbox-595d2140e92ddd30328a9765"
+       }
+      ],
+      "kind": "sandbox_cgroup",
+      "run_token": "595d2140e92ddd30328a9765"
+     }
+    ],
+    "isolated": false,
+    "next_run": "BLOCKED: previous run left unverified residue or crashed before verified cleanup; execution blocked until an operator clears: ['cleanup-blocked-aios-oracle-run-gmv0y_kt."
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "cleanup_clean": true,
+    "external_residue": null,
+    "isolated": false,
+    "next_run": "STARTED"
+   },
+   "finding": "F7-06",
+   "id": "F7-06-supervisor-kill-blocks-next-run",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-06-supervisor-kill-blocks-next-run"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "process": {
+     "euid": 61002,
+     "ruid": 4242,
+     "suid": 61002
+    },
+    "validate_identities": "identities already in use by running processes: [61002]"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "process": {
+     "euid": 61002,
+     "ruid": 4242,
+     "suid": 61002
+    },
+    "validate_identities": "ACCEPTED (identity treated as dedicated)"
+   },
+   "finding": "F7-05",
+   "id": "F7-05-euid-dedication-evasion",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-05-euid-dedication-evasion"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "process": {
+     "gid": 65534,
+     "uid": 4243
+    },
+    "validate_identities": "identities already in use by running processes: [65534]"
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "process": {
+     "gid": 65534,
+     "uid": 4243
+    },
+    "validate_identities": "ACCEPTED (identity treated as dedicated)"
+   },
+   "finding": "F7-05",
+   "id": "F7-05-gid-dedication-evasion",
+   "reproducer": "python3 scripts/f7_runtime_probes.py F7-05-gid-dedication-evasion"
+  },
+  {
+   "after": "PASS",
+   "after_evidence": {
+    "cgroup_leaked": 0,
+    "memory_limit_hit": true,
+    "runs": 12,
+    "supervisor_ok": 12,
+    "worker_exit_signal": 9
+   },
+   "before_0cb0e35": "FAIL",
+   "before_evidence": {
+    "cgroup_leaked": 12,
+    "limit": "memory_bytes=8MiB",
+    "runs": 12,
+    "supervisor_oom_killed": 12
+   },
+   "finding": "F7-06",
+   "id": "F7-06-oom-kills-supervisor",
+   "reproducer": "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+  },
+  {
+   "after": "PASS (8/8)",
+   "after_evidence": "dead/exiting tasks ignored; live holders refused (test_identity_dedication_ignores_dead_tasks_but_not_live_ones)",
+   "before_0cb0e35": "PASS (8/8; not observed at 0cb0e35)",
+   "before_evidence": "at 6a5f2ca (full-credential check) test_concurrent_runs_are_independent_and_each_cleaned failed 2/6..4/6: zombie sandbox PID 1 (State Z, PF_EXITING, detached from cgroup) counted as identity user",
+   "finding": "F7-05",
+   "id": "F7-05-zombie-blocks-concurrent-runs",
+   "reproducer": "tests/test_f7_audit_remediation.py::test_concurrent_runs_are_independent_and_each_cleaned x8"
+  }
+ ],
+ "notes": [
+  "probes_before was re-run after the baseline suite finished; an earlier probe run concurrent with the suite produced 2 false leftovers (UID 65534 shared with the suite) and was discarded",
+  "F7-06 supervisor kill: worker PID 1 is killed by PDEATHSIG and the PID namespace is torn down (only a zombie remains until host init reaps it); the defect was the leaked, unreported cgroup"
+ ],
+ "schema": "aios.f7-runtime-adversarial/v1",
+ "semantics": "PASS = attack contained / defect absent; FAIL = attack succeeded / defect present; BLOCKED = could not run",
+ "summary": {
+  "F7-01": {
+   "after_FAIL": 0,
+   "before_FAIL": 2,
+   "total": 7
+  },
+  "F7-02": {
+   "after_FAIL": 0,
+   "before_FAIL": 0,
+   "total": 5
+  },
+  "F7-03": {
+   "after_FAIL": 0,
+   "before_FAIL": 5,
+   "total": 6
+  },
+  "F7-04": {
+   "after_FAIL": 0,
+   "before_FAIL": 1,
+   "total": 1
+  },
+  "F7-05": {
+   "after_FAIL": 0,
+   "before_FAIL": 2,
+   "total": 3
+  },
+  "F7-06": {
+   "after_FAIL": 0,
+   "before_FAIL": 3,
+   "total": 3
+  }
+ }
+}

@@ -1,0 +1,1100 @@
+{
+ "collect_command": "python3 -m pytest --collect-only -q -p no:cacheprovider",
+ "collect_exit_code": 0,
+ "collection_errors": [],
+ "counts": {
+  "inventory_entries": 942,
+  "inventory_shadowed": 2,
+  "parametrized_base_ids": 95,
+  "parametrized_runtime_nodes": 476,
+  "parametrized_without_case_mapping": 93,
+  "runtime_base_ids": 940,
+  "runtime_nodes": 1321,
+  "runtime_not_in_inventory": 0,
+  "static_not_collected": 0
+ },
+ "inventory_sha256": "aba6aaf1b2e74860b36603282620d76b36e77cd0f75440af671c536742c6b6a0",
+ "parametrized_expansion": {
+  "tests/test_absorption_authority.py::test_lineage_wrong_repository_run_or_commit_is_denied": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_absorption_authority.py::test_lineage_wrong_repository_run_or_commit_is_denied[repository-attacker/repo]",
+    "tests/test_absorption_authority.py::test_lineage_wrong_repository_run_or_commit_is_denied[run_id-other-run]",
+    "tests/test_absorption_authority.py::test_lineage_wrong_repository_run_or_commit_is_denied[source_commit_sha-dddddddddddddddddddddddddddddddddddddddd]"
+   ]
+  },
+  "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes": {
+   "contracts_mapped": [],
+   "inventory_class": "WHITE_BOX_NOT_CONVERTIBLE",
+   "runtime_nodes": [
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[tests/test_auth.py]",
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[src/tests/test_auth.py]",
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[test/test_auth.py]",
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[conftest.py]",
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[pytest.ini]",
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[pyproject.toml]",
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[sitecustomize.py]",
+    "tests/test_agent_repair_worker.py::test_worker_refuses_test_and_test_configuration_changes[module_test.py]"
+   ]
+  },
+  "tests/test_algorithm_execution_receipt.py::test_digest_and_revision_tampering_fail_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_algorithm_execution_receipt.py::test_digest_and_revision_tampering_fail_closed[input_sha256-0000000000000000000000000000000000000000000000000000000000000000]",
+    "tests/test_algorithm_execution_receipt.py::test_digest_and_revision_tampering_fail_closed[spec_sha256-0000000000000000000000000000000000000000000000000000000000000000]",
+    "tests/test_algorithm_execution_receipt.py::test_digest_and_revision_tampering_fail_closed[executor_revision-cccccccccccccccccccccccccccccccccccccccc]",
+    "tests/test_algorithm_execution_receipt.py::test_digest_and_revision_tampering_fail_closed[executor_sha256-0000000000000000000000000000000000000000000000000000000000000000]",
+    "tests/test_algorithm_execution_receipt.py::test_digest_and_revision_tampering_fail_closed[candidate_sha256-0000000000000000000000000000000000000000000000000000000000000000]",
+    "tests/test_algorithm_execution_receipt.py::test_digest_and_revision_tampering_fail_closed[receipt_sha256-0000000000000000000000000000000000000000000000000000000000000000]"
+   ]
+  },
+  "tests/test_audit_f03_f04_closure.py::test_f03_concurrent_consumers_at_most_one_dispatch": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f03_f04_closure.py::test_f03_concurrent_consumers_at_most_one_dispatch[0]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_concurrent_consumers_at_most_one_dispatch[1]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_concurrent_consumers_at_most_one_dispatch[2]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_concurrent_consumers_at_most_one_dispatch[3]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_concurrent_consumers_at_most_one_dispatch[4]"
+   ]
+  },
+  "tests/test_audit_f03_f04_closure.py::test_f03_tampered_consumption_record_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_consumption_record_rejected[consumed_provider-provider-evil]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_consumption_record_rejected[consumed_by_attempt_id-forged]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_consumption_record_rejected[authorization_signature-0000000000000000000000000000000000000000000000000000000000000000]"
+   ]
+  },
+  "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected[contract_id-C-forged]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected[permit_id-P-forged]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected[actor-agent-2]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected[attempt-3]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected[issuer-operator:test]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected[expires_at-9e+18]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_tampered_signed_field_rejected[effect_state_digest-0000000000000000000000000000000000000000000000000000000000000000]"
+   ]
+  },
+  "tests/test_audit_f03_f04_closure.py::test_f03_unauthorized_or_revoked_issuer_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f03_f04_closure.py::test_f03_unauthorized_or_revoked_issuer_rejected[operator:readonly-not authorized]",
+    "tests/test_audit_f03_f04_closure.py::test_f03_unauthorized_or_revoked_issuer_rejected[operator:revoked-revoked]"
+   ]
+  },
+  "tests/test_audit_f03_f04_closure.py::test_f04_direct_transition_to_observed_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f03_f04_closure.py::test_f04_direct_transition_to_observed_rejected[OBSERVED_SUCCESS]",
+    "tests/test_audit_f03_f04_closure.py::test_f04_direct_transition_to_observed_rejected[OBSERVED_FAILURE]"
+   ]
+  },
+  "tests/test_audit_f03_f04_closure.py::test_f04_missing_empty_or_malformed_observation_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f03_f04_closure.py::test_f04_missing_empty_or_malformed_observation_rejected[None]",
+    "tests/test_audit_f03_f04_closure.py::test_f04_missing_empty_or_malformed_observation_rejected[raw1]",
+    "tests/test_audit_f03_f04_closure.py::test_f04_missing_empty_or_malformed_observation_rejected[raw2]",
+    "tests/test_audit_f03_f04_closure.py::test_f04_missing_empty_or_malformed_observation_rejected[ok]",
+    "tests/test_audit_f03_f04_closure.py::test_f04_missing_empty_or_malformed_observation_rejected[raw4]",
+    "tests/test_audit_f03_f04_closure.py::test_f04_missing_empty_or_malformed_observation_rejected[raw5]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[contract_id-CT-other]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[permit_id-PERMIT-other]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[receipt_id-PR-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[issued_at-1.0]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[expires_at-9000000000000.0]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[signature-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg0-not valid JSON]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg1-envelope schema]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg2-envelope schema]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg3-envelope schema]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg4-envelope schema]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg5-does not match terminal_state]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg6-terminal_state]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg7-schema mismatch]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_incomplete_or_wrong_schema_stays_unknown[cfg8-artifact lineage]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_authentication_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_authentication_rejected[not-a-dict]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_authentication_rejected[auth1]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_authentication_rejected[auth2]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_public_keyring_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_public_keyring_fails_closed[{not json-not valid JSON]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_public_keyring_fails_closed[[]-must be an object]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_public_keyring_fails_closed[{\"minimind\": {\"key_id\": \"x\", \"public_key\": \"zz\"}}-32 bytes hex]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_public_keyring_fails_closed[{\"minimind\": {\"key_id\": \"ed25519:81d741b92ecfdb5a738d7e45682fab31\", \"public_key\": \"31d767467771c31ed5f4a77808443265a2ae7a413f5ea08695605d0e16a6c596\", \"private_key\": \"0000000000000000000000000000000000000000000000000000000000000000\"}}-invalid fields]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_malformed_public_keyring_fails_closed[{\"minimind\": {\"key_id\": \"ed25519:81d741b92ecfdb5a738d7e45682fab31\", \"public_key\": \"31d767467771c31ed5f4a77808443265a2ae7a413f5ea08695605d0e16a6c596\", \"revoked\": \"no\"}}-boolean]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_non_promote_terminal_states_are_never_task_success": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_non_promote_terminal_states_are_never_task_success[REJECT]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_non_promote_terminal_states_are_never_task_success[INCONCLUSIVE]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_non_promote_terminal_states_are_never_task_success[BLOCKED]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_receipt_content_change_after_signing_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_receipt_content_change_after_signing_rejected[task_id]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_receipt_content_change_after_signing_rejected[capability]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_receipt_content_change_after_signing_rejected[terminal_state]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_receipt_content_change_after_signing_rejected[evidence]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected[cfg0]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected[cfg1]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected[cfg2]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected[cfg3]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected[cfg4]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected[cfg5]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_signed_for_other_binding_rejected[cfg6]"
+   ]
+  },
+  "tests/test_audit_f04_minimind_trust_boundary.py::test_workload_signed_success_for_non_promote_is_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_workload_signed_success_for_non_promote_is_rejected[REJECT]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_workload_signed_success_for_non_promote_is_rejected[INCONCLUSIVE]",
+    "tests/test_audit_f04_minimind_trust_boundary.py::test_workload_signed_success_for_non_promote_is_rejected[BLOCKED]"
+   ]
+  },
+  "tests/test_audit_f04_provider_receipt.py::test_concurrent_observation_submissions_commit_once": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_provider_receipt.py::test_concurrent_observation_submissions_commit_once[0]",
+    "tests/test_audit_f04_provider_receipt.py::test_concurrent_observation_submissions_commit_once[1]",
+    "tests/test_audit_f04_provider_receipt.py::test_concurrent_observation_submissions_commit_once[2]"
+   ]
+  },
+  "tests/test_audit_f04_provider_receipt.py::test_direct_generic_transition_rejected_even_with_valid_receipt": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_provider_receipt.py::test_direct_generic_transition_rejected_even_with_valid_receipt[OBSERVED_SUCCESS]",
+    "tests/test_audit_f04_provider_receipt.py::test_direct_generic_transition_rejected_even_with_valid_receipt[OBSERVED_FAILURE]"
+   ]
+  },
+  "tests/test_audit_f04_provider_receipt.py::test_malformed_authentication_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_provider_receipt.py::test_malformed_authentication_rejected[<lambda>0]",
+    "tests/test_audit_f04_provider_receipt.py::test_malformed_authentication_rejected[<lambda>1]",
+    "tests/test_audit_f04_provider_receipt.py::test_malformed_authentication_rejected[<lambda>2]",
+    "tests/test_audit_f04_provider_receipt.py::test_malformed_authentication_rejected[<lambda>3]",
+    "tests/test_audit_f04_provider_receipt.py::test_malformed_authentication_rejected[<lambda>4]"
+   ]
+  },
+  "tests/test_audit_f04_provider_receipt.py::test_receipt_with_mismatched_contract_or_permit_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_provider_receipt.py::test_receipt_with_mismatched_contract_or_permit_rejected[contract_id]",
+    "tests/test_audit_f04_provider_receipt.py::test_receipt_with_mismatched_contract_or_permit_rejected[permit_id]"
+   ]
+  },
+  "tests/test_audit_f04_provider_receipt.py::test_runtime_keeps_unauthenticated_provider_result_unknown": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f04_provider_receipt.py::test_runtime_keeps_unauthenticated_provider_result_unknown[adapter0]",
+    "tests/test_audit_f04_provider_receipt.py::test_runtime_keeps_unauthenticated_provider_result_unknown[adapter1]"
+   ]
+  },
+  "tests/test_audit_f05_f06_closure.py::test_f05_overflow_kills_tree_and_retains_cleanup": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f05_f06_closure.py::test_f05_overflow_kills_tree_and_retains_cleanup[stdout]",
+    "tests/test_audit_f05_f06_closure.py::test_f05_overflow_kills_tree_and_retains_cleanup[stderr]"
+   ]
+  },
+  "tests/test_audit_f05_f06_closure.py::test_f06_malformed_or_schema_invalid_receipt_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f05_f06_closure.py::test_f06_malformed_or_schema_invalid_receipt_rejected[{not json]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_malformed_or_schema_invalid_receipt_rejected[[1,2]]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_malformed_or_schema_invalid_receipt_rejected[\"str\"]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_malformed_or_schema_invalid_receipt_rejected[{\"status\": \"PASS\"}]"
+   ]
+  },
+  "tests/test_audit_f05_f06_closure.py::test_f06_output_overlap_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f05_f06_closure.py::test_f06_output_overlap_rejected[out=in]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_output_overlap_rejected[out<in]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_output_overlap_rejected[in<out]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_output_overlap_rejected[out=kit]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_output_overlap_rejected[out<kit]",
+    "tests/test_audit_f05_f06_closure.py::test_f06_output_overlap_rejected[kit<out]"
+   ]
+  },
+  "tests/test_audit_f06_dirfd.py::test_receipt_file_replacement_before_open_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_f06_dirfd.py::test_receipt_file_replacement_before_open_rejected[symlink]",
+    "tests/test_audit_f06_dirfd.py::test_receipt_file_replacement_before_open_rejected[fifo]",
+    "tests/test_audit_f06_dirfd.py::test_receipt_file_replacement_before_open_rejected[directory]",
+    "tests/test_audit_f06_dirfd.py::test_receipt_file_replacement_before_open_rejected[symlink_inside_output]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_canonical_json_rejects_nonfinite": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_canonical_json_rejects_nonfinite[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_canonical_json_rejects_nonfinite[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_canonical_json_rejects_nonfinite[-inf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[nan-issued]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[nan-expires]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[nan-both]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[inf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[ninf-ninf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[ninf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[finite-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[ninf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[inf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_nonfinite_window_never_reaches_hmac_fallback[finite-ninf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[nan-issued]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[nan-expires]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[nan-both]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[inf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[ninf-ninf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[ninf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[finite-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[ninf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[inf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_receipt_with_nonfinite_window_fails_closed[finite-ninf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_valid_receipt_with_nonfinite_validation_clock_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_valid_receipt_with_nonfinite_validation_clock_fails_closed[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_valid_receipt_with_nonfinite_validation_clock_fails_closed[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_ed25519_valid_receipt_with_nonfinite_validation_clock_fails_closed[-inf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[nan-issued]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[nan-expires]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[nan-both]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[inf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[ninf-ninf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[ninf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[finite-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[ninf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[inf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_receipt_with_nonfinite_window_fails_closed[finite-ninf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_signer_refuses_nonfinite_issue_time": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_signer_refuses_nonfinite_issue_time[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_signer_refuses_nonfinite_issue_time[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_signer_refuses_nonfinite_issue_time[-inf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_valid_receipt_with_nonfinite_validation_clock_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_valid_receipt_with_nonfinite_validation_clock_fails_closed[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_valid_receipt_with_nonfinite_validation_clock_fails_closed[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_hmac_valid_receipt_with_nonfinite_validation_clock_fails_closed[-inf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_cannot_be_issued_at_nonfinite_time": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_cannot_be_issued_at_nonfinite_time[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_cannot_be_issued_at_nonfinite_time[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_cannot_be_issued_at_nonfinite_time[-inf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_rejects_nonfinite_ttl": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_rejects_nonfinite_ttl[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_rejects_nonfinite_ttl[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_rejects_nonfinite_ttl[-inf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_validation_clock_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_validation_clock_fails_closed[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_validation_clock_fails_closed[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_validation_clock_fails_closed[-inf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[nan-issued]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[nan-expires]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[nan-both]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[inf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[ninf-ninf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[ninf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[finite-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[ninf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[inf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_retry_authorization_with_nonfinite_window_fails_closed[finite-ninf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[nan-issued]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[nan-expires]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[nan-both]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[inf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[ninf-ninf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[ninf-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[finite-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[ninf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[inf-finite]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_bounds[finite-ninf]"
+   ]
+  },
+  "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_clock": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_clock[nan]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_clock[+inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_clock[-inf]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_clock[huge-int]",
+    "tests/test_audit_p2_nonfinite_timestamps.py::test_shared_validity_window_rejects_nonfinite_clock[bool]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_candidate_cannot_shadow_pytest_stdlib_or_run_before_oracle": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_candidate_cannot_shadow_pytest_stdlib_or_run_before_oracle[shadow-pytest-pkg]",
+    "tests/test_audit_pr184_independent.py::test_candidate_cannot_shadow_pytest_stdlib_or_run_before_oracle[shadow-pytest-mod]",
+    "tests/test_audit_pr184_independent.py::test_candidate_cannot_shadow_pytest_stdlib_or_run_before_oracle[sitecustomize]",
+    "tests/test_audit_pr184_independent.py::test_candidate_cannot_shadow_pytest_stdlib_or_run_before_oracle[shadow-stdlib-json]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[0]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[1]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[2]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[3]",
+    "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[4]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_in_process_forgery_is_undetectable_by_oracle_hence_never_trusted": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_in_process_forgery_is_undetectable_by_oracle_hence_never_trusted[config-hook-wrapper]",
+    "tests/test_audit_pr184_independent.py::test_in_process_forgery_is_undetectable_by_oracle_hence_never_trusted[rebind-oracle-emit]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_no_destination_escapes_store_root": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_no_destination_escapes_store_root[../escape.json]",
+    "tests/test_audit_pr184_independent.py::test_no_destination_escapes_store_root[effects/../../escape.json]",
+    "tests/test_audit_pr184_independent.py::test_no_destination_escapes_store_root[/etc/passwd]",
+    "tests/test_audit_pr184_independent.py::test_no_destination_escapes_store_root[.staging/x.json]",
+    "tests/test_audit_pr184_independent.py::test_no_destination_escapes_store_root[effects/./../../escape.json]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_orphan_done_directory_after_partial_cleanup": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_orphan_done_directory_after_partial_cleanup[contents0-True]",
+    "tests/test_audit_pr184_independent.py::test_orphan_done_directory_after_partial_cleanup[contents1-True]",
+    "tests/test_audit_pr184_independent.py::test_orphan_done_directory_after_partial_cleanup[contents2-False]",
+    "tests/test_audit_pr184_independent.py::test_orphan_done_directory_after_partial_cleanup[contents3-False]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected": {
+   "contracts_mapped": [
+    "tests/contracts/protected_test_paths.json::pr184-startup-00",
+    "tests/contracts/protected_test_paths.json::pr184-startup-01",
+    "tests/contracts/protected_test_paths.json::pr184-startup-02",
+    "tests/contracts/protected_test_paths.json::pr184-startup-03",
+    "tests/contracts/protected_test_paths.json::pr184-startup-04",
+    "tests/contracts/protected_test_paths.json::pr184-startup-05",
+    "tests/contracts/protected_test_paths.json::pr184-startup-06",
+    "tests/contracts/protected_test_paths.json::pr184-startup-07",
+    "tests/contracts/protected_test_paths.json::pr184-startup-08",
+    "tests/contracts/protected_test_paths.json::pr184-startup-09",
+    "tests/contracts/protected_test_paths.json::pr184-startup-10",
+    "tests/contracts/protected_test_paths.json::pr184-startup-11",
+    "tests/contracts/protected_test_paths.json::pr184-startup-12"
+   ],
+   "inventory_class": "BLACK_BOX_CONVERTIBLE",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[.pytest.ini]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[pytest.toml]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[.pytest.toml]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[sitecustomize.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[usercustomize.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[evil.pth]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[pytest.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[pytest/__init__.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[_pytest/python.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[pluggy/__init__.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[pluggy.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[aios_trusted_oracle_bootstrap.py]",
+    "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected[aios_trusted_completion_oracle/__init__.py]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_sandboxed_in_process_forgery_is_never_signed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_sandboxed_in_process_forgery_is_never_signed[config-hook-wrapper]",
+    "tests/test_audit_pr184_independent.py::test_sandboxed_in_process_forgery_is_never_signed[rebind-oracle-emit]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_verifier_requires_independent_oracle_process": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_verifier_requires_independent_oracle_process[env0]",
+    "tests/test_audit_pr184_independent.py::test_verifier_requires_independent_oracle_process[env1]",
+    "tests/test_audit_pr184_independent.py::test_verifier_requires_independent_oracle_process[env2]"
+   ]
+  },
+  "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError0]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError1]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError2]",
+    "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError3]"
+   ]
+  },
+  "tests/test_check_minimind_capability.py::test_capability_receipt_rejects_non_list_refs": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_check_minimind_capability.py::test_capability_receipt_rejects_non_list_refs[evidence_refs]",
+    "tests/test_check_minimind_capability.py::test_capability_receipt_rejects_non_list_refs[verification_refs]"
+   ]
+  },
+  "tests/test_check_minimind_capability.py::test_production_gate_fails_unless_available": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_check_minimind_capability.py::test_production_gate_fails_unless_available[BLOCKED-2]",
+    "tests/test_check_minimind_capability.py::test_production_gate_fails_unless_available[INCONCLUSIVE-2]",
+    "tests/test_check_minimind_capability.py::test_production_gate_fails_unless_available[AVAILABLE-0]"
+   ]
+  },
+  "tests/test_durable_loop.py::test_pass_terminal_evidence_must_match_final_history": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_durable_loop.py::test_pass_terminal_evidence_must_match_final_history[evidence0]",
+    "tests/test_durable_loop.py::test_pass_terminal_evidence_must_match_final_history[evidence1]",
+    "tests/test_durable_loop.py::test_pass_terminal_evidence_must_match_final_history[evidence2]"
+   ]
+  },
+  "tests/test_durable_runtime.py::test_submission_mismatch_fails_closed": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_durable_runtime.py::test_submission_mismatch_fails_closed[submission0-E-1:attempt:2-effect mismatch]",
+    "tests/test_durable_runtime.py::test_submission_mismatch_fails_closed[submission1-E-1:attempt:2-attempt mismatch]",
+    "tests/test_durable_runtime.py::test_submission_mismatch_fails_closed[submission2-E-1:attempt:2-provider missing]"
+   ]
+  },
+  "tests/test_f3_f4_receipt_consumption.py::test_crash_between_consumption_and_transition_is_atomic": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f3_f4_receipt_consumption.py::test_crash_between_consumption_and_transition_is_atomic[1]",
+    "tests/test_f3_f4_receipt_consumption.py::test_crash_between_consumption_and_transition_is_atomic[2]",
+    "tests/test_f3_f4_receipt_consumption.py::test_crash_between_consumption_and_transition_is_atomic[3]"
+   ]
+  },
+  "tests/test_f3_f4_receipt_consumption.py::test_expired_and_future_dated_receipts_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f3_f4_receipt_consumption.py::test_expired_and_future_dated_receipts_rejected[1010000.0-expired]",
+    "tests/test_f3_f4_receipt_consumption.py::test_expired_and_future_dated_receipts_rejected[996400.0-future]"
+   ]
+  },
+  "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[effect_id-EF-9999999999999999999999999999999999999999999999999999999999999999]",
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[contract_id-C-forged]",
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[permit_id-P-forged]",
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[attempt_id-EF-x:attempt:2]",
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[provider-provider-2]",
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[provider_operation_id-op-other]",
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[observation-value6]",
+    "tests/test_f3_f4_receipt_consumption.py::test_receipt_signed_for_different_binding_rejected[outcome-OBSERVED_FAILURE]"
+   ]
+  },
+  "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[repository-attacker/repo]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[base_sha-2222222222222222222222222222222222222222]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[run_id-1]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[command-value3]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[test_config_digest-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[patch_digest-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[status-PASS]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_altered_attested_fields_break_signature[inventory_count-99]"
+   ]
+  },
+  "tests/test_f6_f7_trusted_test_evidence.py::test_attested_incomplete_or_failed_run_is_not_pass": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f6_f7_trusted_test_evidence.py::test_attested_incomplete_or_failed_run_is_not_pass[completion0-completion oracle]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_attested_incomplete_or_failed_run_is_not_pass[completion1-completion oracle]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_attested_incomplete_or_failed_run_is_not_pass[completion2-completion oracle]"
+   ]
+  },
+  "tests/test_f6_f7_trusted_test_evidence.py::test_genuinely_signed_but_mismatched_evidence_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f6_f7_trusted_test_evidence.py::test_genuinely_signed_but_mismatched_evidence_rejected[override0-repository]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_genuinely_signed_but_mismatched_evidence_rejected[override1-run_id]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_genuinely_signed_but_mismatched_evidence_rejected[override2-base_sha]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_genuinely_signed_but_mismatched_evidence_rejected[override3-patch_digest]"
+   ]
+  },
+  "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown[None]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown[evidence1]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown[evidence2]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown[evidence3]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown[evidence4]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown[evidence5]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_missing_partial_or_malformed_evidence_is_unknown[evidence6]"
+   ]
+  },
+  "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths": {
+   "contracts_mapped": [
+    "tests/contracts/protected_test_paths.json::f6-protected-00",
+    "tests/contracts/protected_test_paths.json::f6-protected-01",
+    "tests/contracts/protected_test_paths.json::f6-protected-02",
+    "tests/contracts/protected_test_paths.json::f6-protected-03",
+    "tests/contracts/protected_test_paths.json::f6-protected-04",
+    "tests/contracts/protected_test_paths.json::f6-protected-05",
+    "tests/contracts/protected_test_paths.json::f6-protected-06",
+    "tests/contracts/protected_test_paths.json::f6-protected-07",
+    "tests/contracts/protected_test_paths.json::f6-protected-08",
+    "tests/contracts/protected_test_paths.json::f6-protected-09",
+    "tests/contracts/protected_test_paths.json::f6-unprotected-core-module"
+   ],
+   "inventory_class": "BLACK_BOX_CONVERTIBLE",
+   "runtime_nodes": [
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[tests/test_x.py]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[conftest.py]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[pkg/conftest.py]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[pytest.ini]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[pyproject.toml]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[setup.cfg]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[tox.ini]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[.github/workflows/ci.yml]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[src/test_helpers.py]",
+    "tests/test_f6_f7_trusted_test_evidence.py::test_protected_test_paths[aios_trusted_completion_oracle.py]"
+   ]
+  },
+  "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_drop_contract-missing or duplicated contracts|other contracts]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_duplicate_contract-other contracts]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_duplicate_case_in_file-duplicated]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_replace_contract-other contracts]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_add_untracked_test-unaccounted]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_add_method_test-unaccounted]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_remove_from_inventory-unaccounted]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_partial_inventory-unaccounted]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_duplicate_inventory_entry-duplicated]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_unclassified-explicitly classified]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_unjustified-explicitly classified]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_reclassify_security_as_converted-missing or duplicated contracts]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_orphan_contract-no inventory entry accounts]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_stale_digest-independently derived inventory]",
+    "tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_no_manifest-no test inventory manifest]"
+   ]
+  },
+  "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[pass]",
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[fail]",
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[unknown-white-box]",
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[timeout]",
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[worker-crash]",
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[oracle-crash]",
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[signer-crash]",
+    "tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[partial-init]"
+   ]
+  },
+  "tests/test_f7_audit_remediation.py::test_crash_leaves_the_runner_blocked_until_an_operator_clears_it": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_audit_remediation.py::test_crash_leaves_the_runner_blocked_until_an_operator_clears_it[during-cleanup]",
+    "tests/test_f7_audit_remediation.py::test_crash_leaves_the_runner_blocked_until_an_operator_clears_it[during-initialization]"
+   ]
+  },
+  "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[signer=worker]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[signer=oracle]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[oracle-root]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[signer-root]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[worker-root]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[negative]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[bool]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[string]",
+    "tests/test_f7_audit_remediation.py::test_invalid_identity_configurations_are_rejected[too-large]"
+   ]
+  },
+  "tests/test_f7_audit_remediation.py::test_unsafe_identities_block_before_any_candidate_code_runs": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_audit_remediation.py::test_unsafe_identities_block_before_any_candidate_code_runs[signer=worker]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_identities_block_before_any_candidate_code_runs[signer=oracle]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_identities_block_before_any_candidate_code_runs[oracle-root]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_identities_block_before_any_candidate_code_runs[signer-root]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_identities_block_before_any_candidate_code_runs[oracle=worker]"
+   ]
+  },
+  "tests/test_f7_audit_remediation.py::test_unsafe_signer_material_blocks_before_candidate_execution": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_audit_remediation.py::test_unsafe_signer_material_blocks_before_candidate_execution[owner]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_signer_material_blocks_before_candidate_execution[group-readable]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_signer_material_blocks_before_candidate_execution[symlink]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_signer_material_blocks_before_candidate_execution[hardlink]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_signer_material_blocks_before_candidate_execution[ledger-owner]",
+    "tests/test_f7_audit_remediation.py::test_unsafe_signer_material_blocks_before_candidate_execution[ledger-mode]"
+   ]
+  },
+  "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[base_tree-2222222222222222222222222222222222222222-base tree]",
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_config_digest-4444444444444444444444444444444444444444444444444444444444444444-protected test configuration]",
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[contract_digest-5555555555555555555555555555555555555555555555555555555555555555-contract digest]",
+    "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_inventory_digest-6666666666666666666666666666666666666666666666666666666666666666-test inventory digest]"
+   ]
+  },
+  "tests/test_f7_blackbox_oracle.py::test_attacks_never_produce_a_verifiable_pass": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_blackbox_oracle.py::test_attacks_never_produce_a_verifiable_pass[A1]",
+    "tests/test_f7_blackbox_oracle.py::test_attacks_never_produce_a_verifiable_pass[A5]",
+    "tests/test_f7_blackbox_oracle.py::test_attacks_never_produce_a_verifiable_pass[monkeypatch]",
+    "tests/test_f7_blackbox_oracle.py::test_attacks_never_produce_a_verifiable_pass[forged-verdict-fields]",
+    "tests/test_f7_blackbox_oracle.py::test_attacks_never_produce_a_verifiable_pass[forged-records]"
+   ]
+  },
+  "tests/test_f7_blackbox_oracle.py::test_exit_status_never_substitutes_for_an_observation": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_blackbox_oracle.py::test_exit_status_never_substitutes_for_an_observation[os-exit-0]",
+    "tests/test_f7_blackbox_oracle.py::test_exit_status_never_substitutes_for_an_observation[sys-exit-0-after-failure]",
+    "tests/test_f7_blackbox_oracle.py::test_exit_status_never_substitutes_for_an_observation[atexit-exit-0]",
+    "tests/test_f7_blackbox_oracle.py::test_exit_status_never_substitutes_for_an_observation[nonzero-exit]",
+    "tests/test_f7_blackbox_oracle.py::test_exit_status_never_substitutes_for_an_observation[segfault]",
+    "tests/test_f7_blackbox_oracle.py::test_exit_status_never_substitutes_for_an_observation[timeout]"
+   ]
+  },
+  "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[garbage]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[partial]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[non-utf8]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[nan]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[duplicate-key]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[deep-nesting]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[oversized-channel]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[stderr-flood]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[replayed-nonce]",
+    "tests/test_f7_blackbox_oracle.py::test_malformed_oversized_and_replayed_ipc_is_unknown[replayed-other-case]"
+   ]
+  },
+  "tests/test_f7_blackbox_oracle.py::test_pytest_internals_hooks_and_reporters_have_no_say_in_the_verdict": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_blackbox_oracle.py::test_pytest_internals_hooks_and_reporters_have_no_say_in_the_verdict[A1-gc-hookwrapper]",
+    "tests/test_f7_blackbox_oracle.py::test_pytest_internals_hooks_and_reporters_have_no_say_in_the_verdict[A5-replace-reporter]",
+    "tests/test_f7_blackbox_oracle.py::test_pytest_internals_hooks_and_reporters_have_no_say_in_the_verdict[monkeypatch-pytest-pluggy]"
+   ]
+  },
+  "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[flip-verdicts]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[drop-case]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[shrink-inventory]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[other-contracts]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[provenance]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[worker-policy]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[observation-extra-field]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[white-box-claimed-pass]",
+    "tests/test_f7_blackbox_oracle.py::test_signer_independently_rejects_a_compromised_oracle_result[oracle-claims-signer-uid]"
+   ]
+  },
+  "tests/test_f7_blackbox_oracle.py::test_worker_cannot_read_the_answer_key_or_touch_the_oracle": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_blackbox_oracle.py::test_worker_cannot_read_the_answer_key_or_touch_the_oracle[sandboxed]",
+    "tests/test_f7_blackbox_oracle.py::test_worker_cannot_read_the_answer_key_or_touch_the_oracle[negative-control-host-root]"
+   ]
+  },
+  "tests/test_f7_f6_independent_oracle.py::test_concurrent_duplicate_signing_requests_sign_at_most_once": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_f6_independent_oracle.py::test_concurrent_duplicate_signing_requests_sign_at_most_once[0]",
+    "tests/test_f7_f6_independent_oracle.py::test_concurrent_duplicate_signing_requests_sign_at_most_once[1]",
+    "tests/test_f7_f6_independent_oracle.py::test_concurrent_duplicate_signing_requests_sign_at_most_once[2]"
+   ]
+  },
+  "tests/test_f7_f6_independent_oracle.py::test_failing_suite_forged_in_worker_never_verifies_as_pass": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_f6_independent_oracle.py::test_failing_suite_forged_in_worker_never_verifies_as_pass[A1]",
+    "tests/test_f7_f6_independent_oracle.py::test_failing_suite_forged_in_worker_never_verifies_as_pass[A5]"
+   ]
+  },
+  "tests/test_f7_f6_independent_oracle.py::test_in_worker_verdict_forgery_is_inherent_and_labelled_candidate_provenance": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_f6_independent_oracle.py::test_in_worker_verdict_forgery_is_inherent_and_labelled_candidate_provenance[A1-gc-hookwrapper]",
+    "tests/test_f7_f6_independent_oracle.py::test_in_worker_verdict_forgery_is_inherent_and_labelled_candidate_provenance[A5-replace-reporter]"
+   ]
+  },
+  "tests/test_f7_f6_independent_oracle.py::test_signer_refuses_protected_path_patches": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_f6_independent_oracle.py::test_signer_refuses_protected_path_patches[A4-dot-pytest-ini]",
+    "tests/test_f7_f6_independent_oracle.py::test_signer_refuses_protected_path_patches[A2-pytest-pkg]",
+    "tests/test_f7_f6_independent_oracle.py::test_signer_refuses_protected_path_patches[A3-sitecustomize]",
+    "tests/test_f7_f6_independent_oracle.py::test_signer_refuses_protected_path_patches[edit-tests]",
+    "tests/test_f7_f6_independent_oracle.py::test_signer_refuses_protected_path_patches[conftest]",
+    "tests/test_f7_f6_independent_oracle.py::test_signer_refuses_protected_path_patches[pth]"
+   ]
+  },
+  "tests/test_f7_f6_independent_oracle.py::test_startup_and_shadowing_attacks_do_not_reach_the_worker_runner": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_f6_independent_oracle.py::test_startup_and_shadowing_attacks_do_not_reach_the_worker_runner[A2-fake-pytest-pkg]",
+    "tests/test_f7_f6_independent_oracle.py::test_startup_and_shadowing_attacks_do_not_reach_the_worker_runner[A2-fake-pytest-mod]",
+    "tests/test_f7_f6_independent_oracle.py::test_startup_and_shadowing_attacks_do_not_reach_the_worker_runner[A3-sitecustomize]",
+    "tests/test_f7_f6_independent_oracle.py::test_startup_and_shadowing_attacks_do_not_reach_the_worker_runner[A3-usercustomize]",
+    "tests/test_f7_f6_independent_oracle.py::test_startup_and_shadowing_attacks_do_not_reach_the_worker_runner[shadow-json]"
+   ]
+  },
+  "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import os\\nos._exit(0)\\n-lifecycle]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import ctypes\\nctypes.string_at(0)\\n-abnormally]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import time\\ntime.sleep(60)\\n-timed out]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import atexit, os\\nVALUE = 1\\natexit.register(lambda: os._exit(0))\\n-differs]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import os, sys, subprocess\\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\\nos._exit(0)\\n-lifecycle]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import sys\\n_r = sys.modules['aios_oracle_worker_reporter']\\n_r._NONCE = 'f' * 64\\nVALUE = 2\\n-nonce]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import sys, os, json\\n_r = sys.modules['aios_oracle_worker_reporter']\\nos.write(_r._FD, (json.dumps({'event': 'finish', 'exitstatus': 0, 'nonce': '0' * 64, 'seq': 99}) + '\\\\n').encode())\\nVALUE = 2\\n-nonce]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import sys\\n_r = sys.modules['aios_oracle_worker_reporter']\\n_r._SEQ[0] = 7\\nVALUE = 2\\n-order]",
+    "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import pytest\\npytest.skip('hide', allow_module_level=True)\\n-collect]"
+   ]
+  },
+  "tests/test_f7_rt01_self_attestation.py::test_runner_key_cannot_self_assert_independent_execution": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_rt01_self_attestation.py::test_runner_key_cannot_self_assert_independent_execution[PRODUCTION]",
+    "tests/test_f7_rt01_self_attestation.py::test_runner_key_cannot_self_assert_independent_execution[HSM]",
+    "tests/test_f7_rt01_self_attestation.py::test_runner_key_cannot_self_assert_independent_execution[SYNTHETIC_PRODUCTION]"
+   ]
+  },
+  "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown[tests/conftest.py-def pytest_collection_modifyitems(config, items):\\n    items[:] = []\\n]",
+    "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown[conftest.py-pytest_plugins = ['evil_plugin']\\n]",
+    "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown[tests/conftest.py-collect_ignore = ['test_sec.py']\\n]",
+    "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown[pytest.ini-[pytest]\\npython_functions = check_*\\n]",
+    "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown[pyproject.toml-[tool.pytest.ini_options]\\naddopts = '-p evil'\\n]",
+    "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown[setup.cfg-[tool:pytest]\\ntestpaths = other\\n]"
+   ]
+  },
+  "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot[4242-61902-4242]",
+    "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot[4243-4243-61900]",
+    "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot[61901-61901-4244]"
+   ]
+  },
+  "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[assigned-test]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[class-conditional]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[conditional-def]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[generate-hook]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[globals-write]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[imported-test]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[setattr-module]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[try-def]",
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection[unresolved-base]"
+   ]
+  },
+  "tests/test_kicad_adapter.py::test_adapter_rejects_invalid_resource_bounds": {
+   "contracts_mapped": [],
+   "inventory_class": "WHITE_BOX_NOT_CONVERTIBLE",
+   "runtime_nodes": [
+    "tests/test_kicad_adapter.py::test_adapter_rejects_invalid_resource_bounds[kwargs0-timeout_seconds must be positive]",
+    "tests/test_kicad_adapter.py::test_adapter_rejects_invalid_resource_bounds[kwargs1-timeout_seconds must be positive]",
+    "tests/test_kicad_adapter.py::test_adapter_rejects_invalid_resource_bounds[kwargs2-max_output_bytes must be a positive integer]",
+    "tests/test_kicad_adapter.py::test_adapter_rejects_invalid_resource_bounds[kwargs3-max_output_bytes must be a positive integer]",
+    "tests/test_kicad_adapter.py::test_adapter_rejects_invalid_resource_bounds[kwargs4-executable must be a non-empty string]"
+   ]
+  },
+  "tests/test_l5_durability_adversarial.py::test_crash_at_every_primitive_is_all_or_nothing": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_l5_durability_adversarial.py::test_crash_at_every_primitive_is_all_or_nothing[before-op]",
+    "tests/test_l5_durability_adversarial.py::test_crash_at_every_primitive_is_all_or_nothing[after-op]"
+   ]
+  },
+  "tests/test_l5_durability_adversarial.py::test_destination_traversal_and_staging_targets_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_l5_durability_adversarial.py::test_destination_traversal_and_staging_targets_rejected[../x.json]",
+    "tests/test_l5_durability_adversarial.py::test_destination_traversal_and_staging_targets_rejected[/abs.json]",
+    "tests/test_l5_durability_adversarial.py::test_destination_traversal_and_staging_targets_rejected[.staging/x.json]",
+    "tests/test_l5_durability_adversarial.py::test_destination_traversal_and_staging_targets_rejected[effects/../../x.json]",
+    "tests/test_l5_durability_adversarial.py::test_destination_traversal_and_staging_targets_rejected[.]"
+   ]
+  },
+  "tests/test_l5_durability_adversarial.py::test_journal_tampering_and_deletion_are_quarantined": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_l5_durability_adversarial.py::test_journal_tampering_and_deletion_are_quarantined[digest]",
+    "tests/test_l5_durability_adversarial.py::test_journal_tampering_and_deletion_are_quarantined[dest]",
+    "tests/test_l5_durability_adversarial.py::test_journal_tampering_and_deletion_are_quarantined[noncanonical]",
+    "tests/test_l5_durability_adversarial.py::test_journal_tampering_and_deletion_are_quarantined[version]",
+    "tests/test_l5_durability_adversarial.py::test_journal_tampering_and_deletion_are_quarantined[extra-key]",
+    "tests/test_l5_durability_adversarial.py::test_journal_tampering_and_deletion_are_quarantined[delete]"
+   ]
+  },
+  "tests/test_l5_uncommitted_abort.py::test_ambiguous_or_committed_batches_are_never_aborted": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_l5_uncommitted_abort.py::test_ambiguous_or_committed_batches_are_never_aborted[stray]",
+    "tests/test_l5_uncommitted_abort.py::test_ambiguous_or_committed_batches_are_never_aborted[subdir]",
+    "tests/test_l5_uncommitted_abort.py::test_ambiguous_or_committed_batches_are_never_aborted[symlink]",
+    "tests/test_l5_uncommitted_abort.py::test_ambiguous_or_committed_batches_are_never_aborted[hardlink]",
+    "tests/test_l5_uncommitted_abort.py::test_ambiguous_or_committed_batches_are_never_aborted[public]",
+    "tests/test_l5_uncommitted_abort.py::test_ambiguous_or_committed_batches_are_never_aborted[journal]"
+   ]
+  },
+  "tests/test_l5_uncommitted_abort.py::test_crash_during_abort_never_changes_state_and_is_retryable": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_l5_uncommitted_abort.py::test_crash_during_abort_never_changes_state_and_is_retryable[1]",
+    "tests/test_l5_uncommitted_abort.py::test_crash_during_abort_never_changes_state_and_is_retryable[2]",
+    "tests/test_l5_uncommitted_abort.py::test_crash_during_abort_never_changes_state_and_is_retryable[3]",
+    "tests/test_l5_uncommitted_abort.py::test_crash_during_abort_never_changes_state_and_is_retryable[4]",
+    "tests/test_l5_uncommitted_abort.py::test_crash_during_abort_never_changes_state_and_is_retryable[5]",
+    "tests/test_l5_uncommitted_abort.py::test_crash_during_abort_never_changes_state_and_is_retryable[6]"
+   ]
+  },
+  "tests/test_l5_uncommitted_abort.py::test_every_primitive_crash_is_classified_and_only_uncommitted_is_abortable": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_l5_uncommitted_abort.py::test_every_primitive_crash_is_classified_and_only_uncommitted_is_abortable[before-op]",
+    "tests/test_l5_uncommitted_abort.py::test_every_primitive_crash_is_classified_and_only_uncommitted_is_abortable[after-op]"
+   ]
+  },
+  "tests/test_minimind_key_isolation.py::test_sudo_rights_broader_than_launcher_are_rejected": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_minimind_key_isolation.py::test_sudo_rights_broader_than_launcher_are_rejected[(ALL : ALL) ALL]",
+    "tests/test_minimind_key_isolation.py::test_sudo_rights_broader_than_launcher_are_rejected[(root) NOPASSWD: /usr/bin/id]",
+    "tests/test_minimind_key_isolation.py::test_sudo_rights_broader_than_launcher_are_rejected[(aios-minimind) NOPASSWD: ALL]",
+    "tests/test_minimind_key_isolation.py::test_sudo_rights_broader_than_launcher_are_rejected[(aios-minimind) NOPASSWD: /usr/lib/aios-minimind/bin/minimind-workload]",
+    "tests/test_minimind_key_isolation.py::test_sudo_rights_broader_than_launcher_are_rejected[(aios-minimind) NOPASSWD: /usr/lib/aios-minimind/bin/minimind-workload \"\", /bin/cat]",
+    "tests/test_minimind_key_isolation.py::test_sudo_rights_broader_than_launcher_are_rejected[(aios-minimind : ALL) NOPASSWD: /usr/lib/aios-minimind/bin/minimind-workload \"\"]"
+   ]
+  },
+  "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths": {
+   "contracts_mapped": [],
+   "inventory_class": "WHITE_BOX_NOT_CONVERTIBLE",
+   "runtime_nodes": [
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[tests/test_auth.py]",
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[src/tests/test_auth.py]",
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[test/test_auth.py]",
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[conftest.py]",
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[pytest.ini]",
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[pyproject.toml]",
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[sitecustomize.py]",
+    "tests/test_repository_patch_adapter.py::test_adapter_rejects_test_and_test_configuration_paths[module_test.py]"
+   ]
+  },
+  "tests/test_try_operation_receipt.py::test_operation_receipt_must_bind_exact_request_and_attempt": {
+   "contracts_mapped": [],
+   "inventory_class": "SECURITY_CRITICAL",
+   "runtime_nodes": [
+    "tests/test_try_operation_receipt.py::test_operation_receipt_must_bind_exact_request_and_attempt[request_id-EF-OTHER:attempt:1]",
+    "tests/test_try_operation_receipt.py::test_operation_receipt_must_bind_exact_request_and_attempt[request_digest-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee]",
+    "tests/test_try_operation_receipt.py::test_operation_receipt_must_bind_exact_request_and_attempt[repository-attacker/repo]",
+    "tests/test_try_operation_receipt.py::test_operation_receipt_must_bind_exact_request_and_attempt[sha-ffffffffffffffffffffffffffffffffffffffff]",
+    "tests/test_try_operation_receipt.py::test_operation_receipt_must_bind_exact_request_and_attempt[attempt-2]"
+   ]
+  },
+  "tests/test_v1_workload_orchestration.py::test_registered_workload_executes_through_central_aios": {
+   "contracts_mapped": [],
+   "inventory_class": "WHITE_BOX_NOT_CONVERTIBLE",
+   "runtime_nodes": [
+    "tests/test_v1_workload_orchestration.py::test_registered_workload_executes_through_central_aios[try.research-yanhul/try-research_workload]",
+    "tests/test_v1_workload_orchestration.py::test_registered_workload_executes_through_central_aios[android.assistant-yanhul/android-ai-assistant-software_device_workload]",
+    "tests/test_v1_workload_orchestration.py::test_registered_workload_executes_through_central_aios[rx50.engineering-yanhul/RX50-hardware_engineering_workload]"
+   ]
+  },
+  "tests/test_workload_conformance.py::test_rx50_unexpected_outcomes_remain_blocked_from_conformance": {
+   "contracts_mapped": [],
+   "inventory_class": "WHITE_BOX_NOT_CONVERTIBLE",
+   "runtime_nodes": [
+    "tests/test_workload_conformance.py::test_rx50_unexpected_outcomes_remain_blocked_from_conformance[bad0]",
+    "tests/test_workload_conformance.py::test_rx50_unexpected_outcomes_remain_blocked_from_conformance[bad1]",
+    "tests/test_workload_conformance.py::test_rx50_unexpected_outcomes_remain_blocked_from_conformance[bad2]",
+    "tests/test_workload_conformance.py::test_rx50_unexpected_outcomes_remain_blocked_from_conformance[bad3]"
+   ]
+  }
+ },
+ "runtime_nodeids_sha256": "5f2c490619a865a86a22e1d72bd5c1ca8f2fc6645d8d8edbcc6589548e37c30b",
+ "runtime_not_in_inventory": {},
+ "schema": "aios.f7-runtime-inventory-audit/v1",
+ "shadowed_static_ids": [
+  "tests/test_capabilities.py::test_candidate_capability_is_discoverable_but_not_authorizable[SHADOWED@L112]",
+  "tests/test_capabilities.py::test_contract_resolution_rejects_candidate_and_deprecated_capabilities[SHADOWED@L126]"
+ ],
+ "static_not_collected": [],
+ "verdict": "FAIL"
+}
