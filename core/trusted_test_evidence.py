@@ -159,6 +159,10 @@ PLUGIN_SHA256 = hashlib.sha256((PLUGIN_SOURCE + "\0" + BOOTSTRAP_SOURCE).encode(
 class TestEvidenceUnknown(TransitionError):
     """Trusted test evidence is missing, unverifiable or incomplete: UNKNOWN, never PASS."""
 
+class IndependentAttestationUnavailable(TestEvidenceUnknown):
+    """The only remaining F7-RT-01 gate: no independent execution trust anchor is configured."""
+    reason_code = "F7_RT_01_NO_INDEPENDENT_TRUST_ANCHOR"
+
 
 def is_protected_test_path(path: str) -> bool:
     """Paths a candidate patch may not change: tests, test config, CI, oracle name."""
@@ -633,9 +637,9 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
     # anything. Independent attestation needs evidence verified against a SEPARATE trust anchor
     # (e.g. a remote/hardware attestation verifier); none exists in this repository, so this
     # verifier never accepts the claim: UNKNOWN until such an anchor is designed and reviewed.
-    raise TestEvidenceUnknown("execution attestation is self-asserted by the runner key (same trust domain as "
-                              "execution); no independent execution-attestation trust anchor exists "
-                              "(F7-RT-01): test status is UNKNOWN")
+    raise IndependentAttestationUnavailable("execution attestation is self-asserted by the runner key (same trust domain as "
+                                               "execution); no independent execution-attestation trust anchor exists "
+                                               "(F7-RT-01): test status is UNKNOWN")
 
 
 def attestation_consumption(aios_dir, statement: Mapping, signature: str):
