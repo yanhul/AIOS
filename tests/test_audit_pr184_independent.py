@@ -195,7 +195,7 @@ def _store_snapshot(root: Path):
     return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def test_verify_consumed_never_consumes_a_fresh_attestation(tmp_path, monkeypatch):
+def test_verify_consumed_never_consumes_a_fresh_attestation(tmp_path, monkeypatch, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     before = _store_snapshot(aios)
     with pytest.raises(tte.TestEvidenceUnknown, match="consumption record missing"):
@@ -203,7 +203,7 @@ def test_verify_consumed_never_consumes_a_fresh_attestation(tmp_path, monkeypatc
     assert _store_snapshot(aios) == before
 
 
-def test_verify_consumed_is_read_only_and_binds_the_exact_attestation(tmp_path, monkeypatch):
+def test_verify_consumed_is_read_only_and_binds_the_exact_attestation(tmp_path, monkeypatch, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     first = _call(aios, kwargs)
     snap = _store_snapshot(aios)
@@ -227,7 +227,7 @@ def test_verify_consumed_is_read_only_and_binds_the_exact_attestation(tmp_path, 
     (lambda kw: kw.__setitem__("run_id", kw["run_id"] + 1), TransitionError),
     (lambda kw: kw["test"]["attestation"]["statement"].__setitem__("base_tree", "a" * 40), TransitionError),
 ])
-def test_verify_consumed_rejects_mismatched_publish_inputs(tmp_path, monkeypatch, mutate, exc):
+def test_verify_consumed_rejects_mismatched_publish_inputs(tmp_path, monkeypatch, mutate, exc, downstream_test_only_attestation):
     import copy
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     _call(aios, kwargs)
@@ -237,7 +237,7 @@ def test_verify_consumed_rejects_mismatched_publish_inputs(tmp_path, monkeypatch
         _call(aios, {**kw, "attestation_mode": "verify_consumed"})
 
 
-def test_verify_consumed_after_attestation_expiry_fails_closed(tmp_path, monkeypatch):
+def test_verify_consumed_after_attestation_expiry_fails_closed(tmp_path, monkeypatch, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     st = kwargs["test"]["attestation"]["statement"]
     _call(aios, {**kwargs, "now": st["issued_at"] + 1})
@@ -245,7 +245,7 @@ def test_verify_consumed_after_attestation_expiry_fails_closed(tmp_path, monkeyp
         _call(aios, {**kwargs, "attestation_mode": "verify_consumed", "now": st["expires_at"] + 1})
 
 
-def test_verify_consumed_rejects_forged_consumption_record_for_other_attestation(tmp_path, monkeypatch):
+def test_verify_consumed_rejects_forged_consumption_record_for_other_attestation(tmp_path, monkeypatch, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     _call(aios, kwargs)
     other = _attested_test(kwargs["_runner"], repository=kwargs["repository"], run_id=kwargs["run_id"],
@@ -270,7 +270,7 @@ def _consume_worker(args):
 
 
 @pytest.mark.parametrize("round_", range(5))
-def test_concurrent_attestation_consumers_at_most_one_succeeds(tmp_path, monkeypatch, round_):
+def test_concurrent_attestation_consumers_at_most_one_succeeds(tmp_path, monkeypatch, round_, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     kw = {k: v for k, v in kwargs.items() if k != "_runner"}
     ctx = multiprocessing.get_context("fork")

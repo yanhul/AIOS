@@ -34,3 +34,12 @@ def _isolate_absorption_artifacts(tmp_path, monkeypatch):
     )
     for name in outputs:
         monkeypatch.setenv(name, str(tmp_path / (name.lower() + ".json")))
+
+
+@pytest.fixture
+def downstream_test_only_attestation(monkeypatch, request):
+    """Isolated downstream test seam (tests/downstream_seam.py). Outcomes are DOWNSTREAM_TEST_ONLY,
+    never F7-01 PASS: the real verifier runs every binding; only its final F7-RT-01 rejection is
+    converted, so the logic below the verifier can be unit-tested."""
+    from tests.downstream_seam import install
+    return install(monkeypatch, request)

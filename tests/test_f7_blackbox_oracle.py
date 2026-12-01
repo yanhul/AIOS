@@ -450,7 +450,7 @@ def _synthetic_statement(repo, signer, observations, **over):
         verdict_provenance=tte.VERDICT_PROVENANCE_REQUIRED, oracle_identity=io.ORACLE_IDENTITY, **kw))}
 
 
-def test_validly_signed_pass_whose_observations_fail_is_rejected_by_the_verifier(repo_factory):
+def test_validly_signed_pass_whose_observations_fail_is_rejected_by_the_verifier(repo_factory, downstream_test_only_attestation):
     """A signature is not independent verification: the verifier re-evaluates the observations
     against contracts it loads itself, even for a (synthetic) production-custody, execution-attested runner."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

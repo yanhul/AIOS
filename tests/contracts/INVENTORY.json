@@ -1,6 +1,6 @@
 {
  "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
- "inventory_digest": "157e835b110a20b301daa77626aacfeed3a71f6699c548e28eb3983aff17bf98",
+ "inventory_digest": "d10be879303d82aa4fca887b79d8ab3ec1a8b6da7999f924702d8f0de2f2ee72",
  "schema": "aios.test-inventory/v1",
  "standalone_contracts": [],
  "tests": [
@@ -3741,6 +3741,83 @@
    "class": "SECURITY_CRITICAL",
    "contracts": [],
    "id": "tests/test_f7_blackbox_oracle.py::test_worker_cannot_read_the_answer_key_or_touch_the_oracle",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_a_separate_process_runs_the_real_verifier_while_the_seam_is_active",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_invalid_call_bindings_signature_key_and_observations_are_rejected_before_the_seam",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_production_code_never_imports_or_names_the_seam",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_production_verifier_rejects_self_attestation",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_records_produced_under_the_seam_are_not_trusted_evidence_afterwards",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_seam_cannot_be_activated_from_a_plain_python_process",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_seam_cannot_be_installed_twice",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_seam_is_labelled_downstream_test_only_and_is_not_f7_pass",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_seam_refuses_outside_pytest_and_outside_tests",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_downstream_seam.py::test_seam_refuses_repair_publish_environment",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true
   },

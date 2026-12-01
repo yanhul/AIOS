@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 T = "tests/test_f7_runtime_audit.py"
 T01 = "tests/test_f7_rt01_self_attestation.py"
+TS = "tests/test_f7_downstream_seam.py"
+SEAM = "tests/downstream_seam.py"
 MUTANTS = [
     # NOTE: removing only the --no-replace-objects flag is an EQUIVALENT mutant (the env var
     # GIT_NO_REPLACE_OBJECTS=1 gives the same protection); the protections are mutated together below.
@@ -42,6 +44,22 @@ MUTANTS = [
     ("F7-RT-05 dead/exiting tasks counted as identity users", "core/sandbox_identity.py",
      "_in_aios_sandbox(entry) or _dead(entry):", "_in_aios_sandbox(entry):",
      [T + "::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"]),
+    ("SEAM intercepts every rejection (not only F7-RT-01)", SEAM,
+     "            if SEAM_GATE not in str(exc):\n                raise", "            if False:\n                raise", [TS]),
+    ("SEAM active in repair/publish environment", SEAM,
+     "    if prod:\n        raise SeamRefused", "    if False:\n        raise SeamRefused", [TS]),
+    ("SEAM active outside pytest", SEAM,
+     'if "pytest" not in sys.modules or not os.environ.get("PYTEST_CURRENT_TEST"):', "if False:", [TS]),
+    ("SEAM usable outside tests/", SEAM,
+     "        Path(path).resolve().relative_to(_TESTS_DIR)", "        pass", [TS]),
+    ("SEAM outcomes not labelled DOWNSTREAM_TEST_ONLY", SEAM,
+     '    request.node.user_properties.append(("evidence_class", DOWNSTREAM_TEST_ONLY))', "    pass", [TS]),
+    ("SEAM double install allowed", SEAM,
+     '    if getattr(real, "__aios_downstream_seam__", False):', "    if False:", [TS]),
+    ("F7-RT-01 self-asserted attestation accepted (seen by seam tests)", "core/trusted_test_evidence.py",
+     "    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
+     "    return dict(st)\n    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
+     [TS]),
     ("F7-RT-01 self-asserted attestation accepted", "core/trusted_test_evidence.py",
      "    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
      "    return dict(st)\n    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
@@ -84,6 +102,14 @@ def apply(edits):
 def main():
     out = []
     plans = [(n, [(f, o, nw)], t) for n, f, o, nw, t in MUTANTS if t] + COMBINED
+    # Unmutated control: every target test must PASS first, otherwise a "kill" proves nothing.
+    targets = sorted({t for _, _, ts in plans for t in ts if (ROOT / t.split("::")[0]).exists()})
+    rc, tail, m = run_tests(targets)
+    out.append({"mutant": "<unmutated control>", "tests": targets, "exit_code": rc, "summary": tail,
+                "result": "CONTROL_PASS" if rc == 0 and not m.get("failed") else "CONTROL_FAIL"})
+    if out[0]["result"] != "CONTROL_PASS":
+        print(json.dumps(out, indent=1))
+        return 1
     for name, edits, tests in plans:
         if not all((ROOT / t.split("::")[0]).exists() for t in tests):
             out.append({"mutant": name, "result": "NOT_RUN", "reason": "regression test file absent at this state"})
@@ -105,7 +131,7 @@ def main():
     for t in {t for _, _, t in plans for t in t}:
         pass
     print(json.dumps(out, indent=1))
-    return 0 if all(o["result"] in ("KILLED", "NOT_RUN") for o in out) else 1
+    return 0 if all(o["result"] in ("KILLED", "NOT_RUN", "CONTROL_PASS") for o in out) else 1
 
 
 if __name__ == "__main__":

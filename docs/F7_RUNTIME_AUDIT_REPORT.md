@@ -176,3 +176,60 @@ NoNewPrivs 0, no seccomp, **cgroup v1 hybrid**, user/net/pid/mount namespaces av
   helper exercised end-to-end.
 * **Merge gate**: full suite green with no skipped security test counted as PASS, all of the above with evidence
   produced independently of the runner. Until then: **BLOCK**.
+
+## 8. Addendum — owner decision: isolated downstream test seam (option 1)
+
+The owner chose option 1 for the 22 downstream tests made red by `4b0652d`. Delivered as a separate commit;
+`0cb0e35..4b0652d` and the findings above are unchanged. **F7-01 remains BLOCKED; verdict remains BLOCK.**
+
+**Production verifier unchanged**: `git diff --stat 4b0652d -- core` is empty; `core/trusted_test_evidence.py`
+sha256 `eb117a2c…88ac78` at `4b0652d` and at HEAD. Only `scripts/f7_runtime_mutation.py` (audit tooling) changed
+outside `tests/`.
+
+**Seam** (`tests/downstream_seam.py`, fixture `downstream_test_only_attestation` in `tests/conftest.py`):
+* calls the real `verify_test_attestation` with the caller's arguments; converts only an exception containing
+  `(F7-RT-01)` — the verifier's last statement, reached only after every binding verified — and only for a
+  statement claiming `INDEPENDENTLY_ATTESTED`; returns `dict(statement)` (the signed statement as the pre-F7-RT-01
+  verifier returned it). It creates no signature, key, custody, attestation, receipt or ledger record;
+* activation only inside a running pytest test item whose file is under `tests/`; refused outside pytest, from a
+  plain Python process, for a non-test path, when any `AIOS_REPAIR_*` (repair/reconcile/publish) variable is set, and
+  on double install; process-local `monkeypatch`, reverted after the test;
+* every test using it carries JUnit property `evidence_class=DOWNSTREAM_TEST_ONLY` (and
+  `downstream_seam_intercepted=<attestation id>` per interception). These outcomes are never F7-01 PASS.
+
+The 22 downstream tests (12 functions) only gained the fixture parameter; no assertion, parametrization or skip was
+changed.
+
+**Negative tests** (`tests/test_f7_downstream_seam.py`, 19):
+* self-attestation: production verifier still raises F7-RT-01; a separate process verifying the same attestation
+  while the seam is active in the parent gets UNKNOWN (F7-RT-01);
+* before the seam: re-signed base tree, protected config, contract digest, test inventory, case inventory, oracle
+  identity, runner claim, unsandboxed env, expired window; call-side base SHA, patch digest, repository, run id,
+  expiry, missing trusted repo; tampered signature; unregistered key; failing observation — all rejected with their
+  own message, zero interceptions;
+* activation: repair/publish env, no `PYTEST_CURRENT_TEST`, non-`tests/` path, non-item request, plain Python
+  process, double install — all refused; AST/text audit: no file in `core/`, `scripts/`, `cli/`, `adapters/`, …,
+  `aios.py` or `.github/` imports or names the seam (audit tooling `scripts/f7_runtime_mutation.py` may name it as
+  text only; the import check still applies);
+* consumption: a reconcile run under the seam writes a consumption record; once the seam is reverted the publish
+  re-check (`verify_consumed`) and a fresh reconcile are both UNKNOWN (F7-RT-01); the seam's output fed back as an
+  attestation is rejected.
+
+**Results**
+
+| Command | Exit | Result |
+|---|---|---|
+| `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=…` (root) | 0 | 1316 passed, 24 skipped; 36 tests labelled DOWNSTREAM_TEST_ONLY (22 downstream + 14 seam tests), all passed |
+| same as uid 61500 (`setpriv`, no sudo) | 1 | 1164 passed, 2 failed (pre-existing env: `sudo -n chown`, `getpwuid(61500)`), 174 skipped (UNKNOWN); 30 DOWNSTREAM_TEST_ONLY passed |
+| `python3 scripts/f7_runtime_mutation.py` | 0 | unmutated control 46/46 passed; 18/18 mutants KILLED (incl. 6 seam mutants and F7-RT-01 acceptance) |
+| `python3 scripts/build_test_inventory.py --check` | 0 | OK, 953 |
+| `python3 scripts/test_audit_gate.py <6 changed test files>` | 0 | PASS, 11 warnings |
+
+While the seam tests were added, the first full run failed 1 test: the no-import audit flagged the mutation script
+(audit tooling naming the seam as text). It was resolved by an explicit, justified tooling allowlist (import check
+kept), and an unmutated control run was added to the mutation runner so that a pre-existing failure can no longer
+be counted as a kill.
+
+**Unchanged blockers** (merge gate): F7-01 independent execution-attestation trust anchor (BLOCKED); F7-03 runtime
+inventory per parametrized case (FAIL); F7-05 production key custody (BLOCKED); cgroup v2, non-root+sudo runner,
+GitHub-hosted runner (UNKNOWN). **Verdict: BLOCK.**

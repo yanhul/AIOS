@@ -226,7 +226,7 @@ def _call(aios, kwargs):
     return reconcile_repair(aios, **kw)
 
 
-def test_repair_reconcile_accepts_verified_full_chain(tmp_path, monkeypatch):
+def test_repair_reconcile_accepts_verified_full_chain(tmp_path, monkeypatch, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     assert kwargs["test"]["status"] == "PASS"
     result = _call(aios, kwargs)

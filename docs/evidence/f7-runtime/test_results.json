@@ -24,10 +24,12 @@
  },
  "head": "4b0652dc1e02b3adba5327e927b9b467929fefc9",
  "mutation": {
+  "_note": "stateC adds an unmutated control run (all target tests must pass first); stateA/A2/B had no explicit control, but every target test passed in the full suite at those states",
   "_states": {
    "stateA": "6a5f2ca",
    "stateA2": "f08af83",
-   "stateB": "4b0652d"
+   "stateB": "4b0652d",
+   "stateC": "seam commit"
   },
   "stateA": [
    {
@@ -308,6 +310,190 @@
      "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
     ]
    }
+  ],
+  "stateC": [
+   {
+    "exit_code": 0,
+    "mutant": "<unmutated control>",
+    "result": "CONTROL_PASS",
+    "summary": "46 passed in 4.39s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py",
+     "tests/test_f7_rt01_self_attestation.py",
+     "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown",
+     "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot",
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones",
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit",
+     "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection",
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks",
+     "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried",
+     "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 dynamic definitions not scanned",
+    "result": "KILLED",
+    "summary": "7 failed, 2 passed in 0.10s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 collection configuration not checked",
+    "result": "KILLED",
+    "summary": "6 failed in 6.16s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-03 local unittest inheritance not resolved",
+    "result": "KILLED",
+    "summary": "1 failed in 0.08s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-05 only real uid checked",
+    "result": "KILLED",
+    "summary": "2 failed, 1 passed in 0.10s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 leaked cgroups not detected",
+    "result": "KILLED",
+    "summary": "1 failed in 1.92s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 external residue ignored by cleanup",
+    "result": "KILLED",
+    "summary": "2 failed in 1.91s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+     "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-06 supervisor stays in the run cgroup (OOM target)",
+    "result": "KILLED",
+    "summary": "1 failed in 0.14s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-05 dead/exiting tasks counted as identity users",
+    "result": "KILLED",
+    "summary": "1 failed in 0.08s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "SEAM intercepts every rejection (not only F7-RT-01)",
+    "result": "KILLED",
+    "summary": "9 failed, 10 passed in 1.17s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "SEAM active in repair/publish environment",
+    "result": "KILLED",
+    "summary": "1 failed, 18 passed in 1.21s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "SEAM active outside pytest",
+    "result": "KILLED",
+    "summary": "2 failed, 17 passed in 1.31s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "SEAM usable outside tests/",
+    "result": "KILLED",
+    "summary": "1 failed, 18 passed in 1.37s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "SEAM outcomes not labelled DOWNSTREAM_TEST_ONLY",
+    "result": "KILLED",
+    "summary": "1 failed, 18 passed in 1.33s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "SEAM double install allowed",
+    "result": "KILLED",
+    "summary": "1 failed, 18 passed in 1.30s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-01 self-asserted attestation accepted (seen by seam tests)",
+    "result": "KILLED",
+    "summary": "4 failed, 15 passed in 1.25s",
+    "tests": [
+     "tests/test_f7_downstream_seam.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-01 self-asserted attestation accepted",
+    "result": "KILLED",
+    "summary": "3 failed in 0.20s",
+    "tests": [
+     "tests/test_f7_rt01_self_attestation.py"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+    "result": "KILLED",
+    "summary": "1 failed in 0.12s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   },
+   {
+    "exit_code": 1,
+    "mutant": "F7-RT-04 tree preparation honours replace objects",
+    "result": "KILLED",
+    "summary": "1 failed in 0.14s",
+    "tests": [
+     "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+    ]
+   }
   ]
  },
  "other_commands": [
@@ -332,6 +518,11 @@
    "result": "every non-equivalent mutant KILLED at each state"
   }
  ],
+ "production_verifier_unchanged": {
+  "behavioural": "tests/test_f7_rt01_self_attestation.py and test_f7_downstream_seam.py::test_production_verifier_rejects_self_attestation pass; repro01 self-assertion -> UNKNOWN (F7-RT-01)",
+  "command": "git diff --stat 4b0652d -- core  (empty)",
+  "core/trusted_test_evidence.py_sha256_at_4b0652d_and_HEAD": "eb117a2ce59301f76b7c81a5614d437fd92cdf4bde51620389c9cd991088ac78"
+ },
  "schema": "aios.f7-runtime-test-results/v1",
  "stateB_failure_attribution": {
   "all_failures_caused_by_F7_RT_01_gate": true,
@@ -559,6 +750,397 @@
    "name": "stateB_4b0652d_nonroot_uid61500",
    "note": "non-root",
    "summary": "18 failed, 1129 passed, 174 skipped, 1 warning in 91.57s (0:01:31)"
+  },
+  {
+   "command": "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=<out>",
+   "commit": "seam commit (see report)",
+   "counts": {
+    "error": 0,
+    "executed": 1316,
+    "failed": 0,
+    "passed": 1316,
+    "skipped": 24
+   },
+   "downstream_test_only": {
+    "by_outcome": {
+     "failed": 0,
+     "passed": 36,
+     "skipped": 0
+    },
+    "classification": "DOWNSTREAM_TEST_ONLY - never F7-01 PASS",
+    "count": 36,
+    "tests": [
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_never_consumes_a_fresh_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_is_read_only_and_binds_the_exact_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError0]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError1]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError2]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError3]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_after_attestation_expiry_fails_closed",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_forged_consumption_record_for_other_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[0]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[1]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[2]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[3]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[4]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f6_f7_trusted_test_evidence.py::test_replayed_attestation_is_rejected",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f6_f7_trusted_test_evidence.py::test_publish_recheck_requires_the_exact_consumed_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[base_tree-2222222222222222222222222222222222222222-base tree]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_config_digest-4444444444444444444444444444444444444444444444444444444444444444-protected test configuration]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[contract_digest-5555555555555555555555555555555555555555555555555555555555555555-contract digest]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_audit_remediation.py::test_verifier_rejects_every_rebinding_against_its_own_recomputation[test_inventory_digest-6666666666666666666666666666666666666666666666666666666666666666-test inventory digest]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_audit_remediation.py::test_modified_contract_or_inventory_after_the_run_changes_nothing_for_the_old_base",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_blackbox_oracle.py::test_validly_signed_pass_whose_observations_fail_is_rejected_by_the_verifier",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_seam_is_labelled_downstream_test_only_and_is_not_f7_pass",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[base-tree]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[case-inventory]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[contract-digest]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[expired-window]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[not-sandboxed]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[oracle-identity]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[protected-config]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[runner-claim]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[test-inventory]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_call_bindings_signature_key_and_observations_are_rejected_before_the_seam",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_seam_cannot_be_installed_twice",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_a_separate_process_runs_the_real_verifier_while_the_seam_is_active",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_records_produced_under_the_seam_are_not_trusted_evidence_afterwards",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_repair_reconcile.py::test_repair_reconcile_accepts_verified_full_chain",
+      "outcome": "passed"
+     }
+    ]
+   },
+   "exit_code": 0,
+   "failed": [],
+   "identity": "root",
+   "junit_sha256": "6c10008ffb2f89e33655465fecbf977864d554c3136a995c5674064dab9e1723",
+   "name": "stateC_seam_root",
+   "note": "owner option 1: isolated downstream test seam",
+   "summary": "1316 passed, 24 skipped, 1 warning in 221.18s (0:03:41)"
+  },
+  {
+   "command": "setpriv --reuid 61500 --regid 61500 --clear-groups --inh-caps=-all env ... PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider -rs --junitxml=<out>",
+   "commit": "seam commit (see report)",
+   "counts": {
+    "error": 0,
+    "executed": 1166,
+    "failed": 2,
+    "passed": 1164,
+    "skipped": 174
+   },
+   "downstream_test_only": {
+    "by_outcome": {
+     "failed": 0,
+     "passed": 30,
+     "skipped": 0
+    },
+    "classification": "DOWNSTREAM_TEST_ONLY - never F7-01 PASS",
+    "count": 30,
+    "tests": [
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_never_consumes_a_fresh_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_is_read_only_and_binds_the_exact_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError0]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError1]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError2]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_mismatched_publish_inputs[<lambda>-TransitionError3]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_after_attestation_expiry_fails_closed",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_verify_consumed_rejects_forged_consumption_record_for_other_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[0]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[1]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[2]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[3]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_audit_pr184_independent.py::test_concurrent_attestation_consumers_at_most_one_succeeds[4]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f6_f7_trusted_test_evidence.py::test_replayed_attestation_is_rejected",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f6_f7_trusted_test_evidence.py::test_publish_recheck_requires_the_exact_consumed_attestation",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_seam_is_labelled_downstream_test_only_and_is_not_f7_pass",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[base-tree]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[case-inventory]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[contract-digest]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[expired-window]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[not-sandboxed]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[oracle-identity]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[protected-config]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[runner-claim]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[test-inventory]",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_invalid_call_bindings_signature_key_and_observations_are_rejected_before_the_seam",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_seam_cannot_be_installed_twice",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_a_separate_process_runs_the_real_verifier_while_the_seam_is_active",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_f7_downstream_seam.py::test_records_produced_under_the_seam_are_not_trusted_evidence_afterwards",
+      "outcome": "passed"
+     },
+     {
+      "evidence_class": "DOWNSTREAM_TEST_ONLY",
+      "id": "tests/test_repair_reconcile.py::test_repair_reconcile_accepts_verified_full_chain",
+      "outcome": "passed"
+     }
+    ]
+   },
+   "exit_code": 1,
+   "failed": [
+    "tests/test_ci_repair_run_trusted_tests.py::test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata",
+    "tests/test_minimind_key_isolation.py::test_same_uid_workload_is_not_isolation"
+   ],
+   "identity": "uid 61500 via setpriv, no sudo",
+   "junit_sha256": "0bc6b2f0c1d463167b41fbd48243c8e629d323dd812c15144e121b23e981727a",
+   "name": "stateC_seam_nonroot_uid61500",
+   "note": "owner option 1: isolated downstream test seam",
+   "summary": "2 failed, 1164 passed, 174 skipped, 1 warning in 93.13s (0:01:33)"
   }
  ],
  "target_commit": "0cb0e35c27a2831f33599bcdea1aea54fcf54575"

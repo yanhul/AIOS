@@ -493,7 +493,7 @@ def test_caller_supplied_contracts_cannot_establish_trust(repo_factory):
     ("contract_digest", "5" * 64, "contract digest"),
     ("test_inventory_digest", "6" * 64, "test inventory digest"),
 ])
-def test_verifier_rejects_every_rebinding_against_its_own_recomputation(repo_factory, field, value, match):
+def test_verifier_rejects_every_rebinding_against_its_own_recomputation(repo_factory, field, value, match, downstream_test_only_attestation):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from tests.test_f7_blackbox_oracle import _synthetic_statement
     repo = repo_factory()
@@ -514,7 +514,7 @@ def test_verifier_rejects_every_rebinding_against_its_own_recomputation(repo_fac
         tte.verify_test_attestation(_synthetic_statement(repo, s, good), **{**kw, "now": time.time() + 7 * 3600})
 
 
-def test_modified_contract_or_inventory_after_the_run_changes_nothing_for_the_old_base(repo_factory):
+def test_modified_contract_or_inventory_after_the_run_changes_nothing_for_the_old_base(repo_factory, downstream_test_only_attestation):
     """Contracts are content-addressed by the base commit: editing them later (new commit) cannot
     re-bind an old statement, and a new base needs a new run."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

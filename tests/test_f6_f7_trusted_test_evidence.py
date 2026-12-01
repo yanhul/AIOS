@@ -91,14 +91,14 @@ def test_attested_incomplete_or_failed_run_is_not_pass(tmp_path, monkeypatch, co
         _call(aios, kwargs)
 
 
-def test_replayed_attestation_is_rejected(tmp_path, monkeypatch):
+def test_replayed_attestation_is_rejected(tmp_path, monkeypatch, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     assert _call(aios, kwargs)["status"] == "RECONCILED"
     with pytest.raises(tte.TestEvidenceUnknown, match="already been consumed"):
         _call(aios, kwargs)
 
 
-def test_publish_recheck_requires_the_exact_consumed_attestation(tmp_path, monkeypatch):
+def test_publish_recheck_requires_the_exact_consumed_attestation(tmp_path, monkeypatch, downstream_test_only_attestation):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     kw = {k: v for k, v in kwargs.items() if not k.startswith("_")}
     with pytest.raises(tte.TestEvidenceUnknown, match="consumption record missing"):
