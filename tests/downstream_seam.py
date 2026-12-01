@@ -16,12 +16,14 @@ What it does, and nothing more:
   receipt or ledger record;
 * every other rejection propagates unchanged.
 
-Isolation:
-* activation only through ``install(monkeypatch, request)`` inside a running pytest test item whose
-  file is under ``tests/``; refused otherwise and refused whenever a repair/publish/reconcile
-  environment (``AIOS_REPAIR_*``) is present. The patch is process-local and reverted by monkeypatch.
-* core/ and scripts/ never import this module (static audit in tests/test_f7_downstream_seam.py), so
-  CI publish, reconcile, promotion and deployment processes always run the real verifier.
+Isolation (test hygiene, NOT a security boundary):
+* activation is intended for ``install(monkeypatch, request)`` from tests under ``tests/`` and is
+  refused when a repair/publish/reconcile environment (``AIOS_REPAIR_*``) is present. These checks
+  are caller-context heuristics: environment variables, pytest imports and request-like objects can
+  be forged by code in the same process. They do not authenticate pytest or establish a trust boundary.
+* core/ and production entry points must never import this module. The only security boundary is
+  that production code does not load this test module; subprocess/context checks are defense-in-depth
+  diagnostics, not proof that a hostile same-process caller cannot activate it.
 * every test that installs the seam is labelled ``evidence_class = DOWNSTREAM_TEST_ONLY`` (JUnit
   property); its outcome is never F7-01 PASS.
 """
@@ -32,7 +34,7 @@ import sys
 from pathlib import Path
 
 DOWNSTREAM_TEST_ONLY = "DOWNSTREAM_TEST_ONLY"
-SEAM_GATE = "(F7-RT-01)"
+SEAM_REASON_CODE = "F7_RT_01_NO_INDEPENDENT_TRUST_ANCHOR"
 _TESTS_DIR = Path(__file__).resolve().parent
 _PRODUCTION_ENV_PREFIXES = ("AIOS_REPAIR_",)
 
@@ -70,9 +72,8 @@ def install(monkeypatch, request) -> list[str]:
     def downstream_test_only_verify(test, **kwargs):
         try:
             return real(test, **kwargs)  # production verifier: may only ever raise
-        except tte.TestEvidenceUnknown as exc:
-            if SEAM_GATE not in str(exc):
-                raise  # any binding/signature/expiry/re-evaluation failure: unchanged
+        except tte.IndependentAttestationUnavailable:
+            # Exact typed final gate only; every other verifier failure propagates unchanged.
             statement = test["attestation"]["statement"]  # the real verifier validated this shape
             if statement.get("execution_attestation") != tte.EXECUTION_ATTESTATION_REQUIRED:
                 raise
