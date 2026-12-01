@@ -1,0 +1,7 @@
+{"evidence": {"oracle_holds_session_mac_key": true, "oracle_probe": {"list_state": "ALLOWED", "read_key": "ALLOWED", "uid": 0}}, "finding": "F7-AUDIT-01", "mode": "vulnerable", "vulnerable": true}
+{"evidence": {"reasons": [], "verdict": "FAIL", "visible": {"/etc/passwd": true, "/proc/1/status": true, "/sys/kernel": true, "/tmp/aios-repro-XXXX/host-secret.txt": true, "/tmp/claude-0/sp/vuln/core/blackbox_contract.py": false}}, "finding": "F7-AUDIT-02", "mode": "vulnerable", "vulnerable": true}
+{"evidence": {"contract_cases": 0, "inventory": "ABSENT: no per-test accounting", "white_box_files": 99}, "finding": "F7-AUDIT-03", "mode": "vulnerable", "vulnerable": true}
+{"evidence": {"forged_buggy_run_verified": "PASS"}, "finding": "F7-AUDIT-04", "mode": "vulnerable", "vulnerable": true}
+{"evidence": {"candidate_workers_started_before_refusal": 0, "marker_written": true, "outcome": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import sys; sys.path.insert(0, '/tmp/claude-0/sp/vuln'); from core.attestation_signer import signer_main; raise SystemExit(signer_main())\n                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nModuleNotFoundError: No module named 'core'\n"}, "finding": "F7-AUDIT-05", "mode": "vulnerable", "vulnerable": true}
+{"evidence": {"blocked_next_run": false, "nonroot_cleanup": "CLEANUP_CRASHED PermissionError Operation not permitted", "reported": false, "residue_left": true}, "finding": "F7-AUDIT-06", "mode": "vulnerable", "vulnerable": true}
+exit=1
