@@ -244,10 +244,10 @@ def test_records_produced_under_the_seam_are_not_trusted_evidence_afterwards(tmp
 def test_context_heuristics_are_not_a_security_boundary(tmp_path):
     """A same-process caller can forge pytest markers; seam guards are test hygiene only."""
     code = (
+        "from pathlib import Path\n"
         "import os, sys; ROOT = Path(%r); sys.path.insert(0, str(ROOT))\n"
         "os.environ['PYTEST_CURRENT_TEST'] = 'forged::test_context (call)'\n"
         "import pytest\n"
-        "from pathlib import Path\n"
         "from types import SimpleNamespace\n"
         "import importlib.util\n"
         "spec = importlib.util.spec_from_file_location('downstream_seam', ROOT / 'tests' / 'downstream_seam.py')\n"
