@@ -468,9 +468,11 @@ def _readonly_tree(root: Path) -> None:
 def prepare_trees(repo: str, base_sha: str, files: Mapping[str, str], work: Path) -> tuple[Path, Path]:
     base, cand = work / "base", work / "candidate"
     archive = work / "base.tar"
-    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(work)}
+    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(work),
+           "GIT_NO_REPLACE_OBJECTS": "1"}  # F7-RT-04: the executed tree is the base commit's own tree
     with archive.open("wb") as fh:
-        subprocess_run(["git", "-c", "safe.directory=*", "-C", repo, "archive", "--format=tar", base_sha],
+        subprocess_run(["git", "--no-replace-objects", "-c", "safe.directory=*", "-C", repo, "archive",
+                        "--format=tar", base_sha],
                        stdout=fh, env=env)
     for root in (base, cand):
         root.mkdir()

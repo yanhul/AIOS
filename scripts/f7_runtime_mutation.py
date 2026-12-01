@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Mutation check for the F7 runtime-audit fixes: each mutant re-introduces one root cause; the
+regression tests must FAIL (killed). A mutant whose tests error at collection or do not run is
+NOT counted as killed. Restores every file afterwards. Usage: f7_runtime_mutation.py [out.json]"""
+import json, re, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+T = "tests/test_f7_runtime_audit.py"
+T01 = "tests/test_f7_rt01_self_attestation.py"
+MUTANTS = [
+    # NOTE: removing only the --no-replace-objects flag is an EQUIVALENT mutant (the env var
+    # GIT_NO_REPLACE_OBJECTS=1 gives the same protection); the protections are mutated together below.
+    ("F7-RT-04 replace objects honoured by verifier env", "core/blackbox_contract.py",
+     '"LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1"}', '"LANG": "C"}', None),  # combined below
+    ("F7-RT-04 replace objects honoured by tree preparation", "core/independent_oracle.py",
+     '["git", "--no-replace-objects", "-c", "safe.directory=*", "-C", repo, "archive",',
+     '["git", "-c", "safe.directory=*", "-C", repo, "archive",', None),
+    ("F7-RT-03 dynamic definitions not scanned", "core/blackbox_contract.py",
+     "    def scan_scope(body, where):\n", "    def scan_scope(body, where):\n        return\n",
+     [T + "::test_static_inventory_fails_closed_on_dynamic_collection"]),
+    ("F7-RT-03 collection configuration not checked", "core/blackbox_contract.py",
+     "        check_collection_config(path, files[path])  # F7-RT-03\n", "        pass\n",
+     [T + "::test_collection_changing_configuration_makes_inventory_unknown"]),
+    ("F7-RT-03 local unittest inheritance not resolved", "core/blackbox_contract.py",
+     "    changed = True\n    while changed:", "    changed = False\n    while changed:",
+     [T + "::test_unittest_subclass_through_local_alias_is_inventoried"]),
+    ("F7-RT-05 only real uid checked", "core/sandbox_identity.py",
+     "                        ids.update(int(x) for x in line.split()[1:5])",
+     "                        ids.update(int(x) for x in line.split()[1:2] if line.startswith('Uid:'))",
+     [T + "::test_identity_dedication_covers_every_credential_slot"]),
+    ("F7-RT-06 leaked cgroups not detected", "core/worker_sandbox.py",
+     "    residue = leaked_cgroups(config[\"run_token\"])", "    residue = []",
+     [T + "::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"]),
+    ("F7-RT-06 external residue ignored by cleanup", "core/run_cleanup.py",
+     "                           and not self.external_residue)", "                           )",
+     [T + "::test_external_residue_blocks_the_next_run", T + "::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"]),
+    ("F7-RT-01 self-asserted attestation accepted", "core/trusted_test_evidence.py",
+     "    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
+     "    return dict(st)\n    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
+     [T01]),
+]
+# The two env/archive mutants are only meaningful together with the flag mutant: run them combined.
+COMBINED = [("F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+             [("core/blackbox_contract.py", '["git", "--no-replace-objects", "-c"', '["git", "-c"'),
+              ("core/blackbox_contract.py", '"LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1"}', '"LANG": "C"}'),
+              ("core/attestation_signer.py", '["git", "--no-replace-objects", "-c"', '["git", "-c"'),
+              ("core/attestation_signer.py", '"LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1"}', '"LANG": "C"}')],
+             [T + "::test_replace_ref_cannot_substitute_the_base_commit"]),
+            ("F7-RT-04 tree preparation honours replace objects",
+             [("core/independent_oracle.py", '["git", "--no-replace-objects", "-c", "safe.directory=*", "-C", repo, "archive",',
+               '["git", "-c", "safe.directory=*", "-C", repo, "archive",'),
+              ("core/independent_oracle.py", '"HOME": str(work),\n           "GIT_NO_REPLACE_OBJECTS": "1"}', '"HOME": str(work)}')],
+             [T + "::test_replace_ref_cannot_substitute_the_base_commit"])]
+
+
+def run_tests(tests):
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", *tests], cwd=ROOT,
+                       capture_output=True, text=True, env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin:/usr/local/bin"})
+    tail = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else p.stderr[-300:]
+    m = {k: int(v) for v, k in re.findall(r"(\d+) (passed|failed|errors?|skipped)", tail)}
+    return p.returncode, tail, m
+
+
+def apply(edits):
+    saved = {}
+    for path, old, new in edits:
+        f = ROOT / path
+        saved.setdefault(path, f.read_text())
+        text = f.read_text()
+        if text.count(old) != 1:
+            raise RuntimeError(f"mutation anchor not unique/absent in {path}: {old[:60]!r}")
+        f.write_text(text.replace(old, new))
+    return saved
+
+
+def main():
+    out = []
+    plans = [(n, [(f, o, nw)], t) for n, f, o, nw, t in MUTANTS if t] + COMBINED
+    for name, edits, tests in plans:
+        if not all((ROOT / t.split("::")[0]).exists() for t in tests):
+            out.append({"mutant": name, "result": "NOT_RUN", "reason": "regression test file absent at this state"})
+            continue
+        saved = None
+        try:
+            saved = apply(edits)
+            rc, tail, m = run_tests(tests)
+        except RuntimeError as exc:
+            out.append({"mutant": name, "result": "NOT_RUN", "reason": str(exc)})
+            continue
+        finally:
+            for path, text in (saved or {}).items():
+                (ROOT / path).write_text(text)
+        ran = m.get("passed", 0) + m.get("failed", 0)
+        killed = rc == 1 and m.get("failed", 0) > 0 and not m.get("error") and not m.get("errors")
+        out.append({"mutant": name, "tests": tests, "exit_code": rc, "summary": tail,
+                    "result": "KILLED" if killed else ("SURVIVED" if ran and rc == 0 else "NOT_COUNTED")})
+    for t in {t for _, _, t in plans for t in t}:
+        pass
+    print(json.dumps(out, indent=1))
+    return 0 if all(o["result"] in ("KILLED", "NOT_RUN") for o in out) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

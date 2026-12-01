@@ -56,23 +56,28 @@ def _in_aios_sandbox(pid: str) -> bool:
         return False
 
 
-def _process_uids() -> dict[int, int]:
-    """pid -> real uid of every visible process OUTSIDE AIOS run cgroups.
+def _process_ids() -> dict[int, set[int]]:
+    """pid -> every uid AND gid (real, effective, saved, filesystem) of each visible process
+    OUTSIDE AIOS run cgroups.
 
-    Processes of concurrent AIOS runs are excluded; anything else running under an
-    oracle/signer/worker UID means the identity is not dedicated."""
+    Processes of concurrent AIOS runs are excluded; anything else holding an oracle/signer/worker
+    id in ANY credential slot means the identity is not dedicated (F7-RT-05: a process with real
+    uid X but effective/saved uid == signer UID can read the signer key and signal its processes;
+    a process whose gid equals an identity's gid shares its group)."""
     out = {}
     for entry in os.listdir("/proc"):
         if not entry.isdigit() or _in_aios_sandbox(entry):
             continue
+        ids: set[int] = set()
         try:
             with open(f"/proc/{entry}/status") as fh:
                 for line in fh:
-                    if line.startswith("Uid:"):
-                        out[int(entry)] = int(line.split()[1])
-                        break
-        except OSError:
+                    if line.startswith(("Uid:", "Gid:")):
+                        ids.update(int(x) for x in line.split()[1:5])
+        except (OSError, ValueError):
             continue
+        if ids:
+            out[int(entry)] = ids
     return out
 
 
@@ -90,7 +95,8 @@ def validate_identities(ids: Identities, *, orchestrator_uid: int | None = None,
     if orch in ids.as_dict().values():
         raise IdentityRefusal("orchestrator UID must differ from oracle, signer and worker UIDs")
     if require_dedicated:
-        busy = {uid for uid in _process_uids().values()} & set(ids.as_dict().values())
+        # Each identity runs with gid == uid (worker_sandbox.build_config), so one set covers both.
+        busy = set().union(set(), *_process_ids().values()) & set(ids.as_dict().values())
         if busy:
             raise IdentityRefusal(f"identities already in use by running processes: {sorted(busy)}")
     return ids

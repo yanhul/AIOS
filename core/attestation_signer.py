@@ -55,9 +55,11 @@ class SignerRefusal(Exception):
 
 
 def _git(repo, *args) -> str:
+    # F7-RT-04: refs/replace/* would substitute other objects for the base commit/tree/blobs
+    # while the SHA stays the same; the trusted view must be the content-addressed objects only.
     env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-           "HOME": os.devnull, "LANG": "C"}
-    proc = subprocess.run(["git", "-c", "safe.directory=*", "-C", repo, *args], env=env,
+           "HOME": os.devnull, "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1"}
+    proc = subprocess.run(["git", "--no-replace-objects", "-c", "safe.directory=*", "-C", repo, *args], env=env,
                           capture_output=True, check=False)
     if proc.returncode != 0:
         raise SignerRefusal(f"git {args[0]} failed in trusted repository")

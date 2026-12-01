@@ -56,7 +56,8 @@ def tracked_files() -> dict[str, bytes]:
                          capture_output=True, check=True).stdout
     files = {}
     for rel in out.decode().split("\0"):
-        if rel and (bc.is_contract_path(rel) or bc.is_white_box_test_path(rel)) and (ROOT / rel).is_file():
+        if rel and (bc.is_contract_path(rel) or bc.is_white_box_test_path(rel)
+                    or bc.is_collection_config_path(rel)) and (ROOT / rel).is_file():
             files[rel] = (ROOT / rel).read_bytes()
     return files
 

@@ -1,6 +1,6 @@
 {
  "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
- "inventory_digest": "333ecf09402176d6b46e0fc4ed7eca7fb61573934c8e93de069ac5b290a84ac9",
+ "inventory_digest": "22eb0b6051e2229cdad28d189940e068e76c5853a64eb04cf6ca5c91765c2886",
  "schema": "aios.test-inventory/v1",
  "standalone_contracts": [],
  "tests": [
@@ -3874,6 +3874,90 @@
    "class": "SECURITY_CRITICAL",
    "contracts": [],
    "id": "tests/test_f7_f6_independent_oracle.py::test_worker_cannot_reach_oracle_signer_key_tree_network_or_secrets",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_benign_conftest_fixture_is_accepted",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_clean_run_does_not_block",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_leaked_cgroups_detects_v1_and_v2_layouts",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_main_guard_and_plain_tests_still_inventoried",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_runtime_collection_matches_inventory_base_ids",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true
   },

@@ -121,6 +121,30 @@ def supervisor_command(config: Mapping) -> list[str]:
     return priv_prefix() + [sys.executable, "-I", SUPERVISOR_PATH, json.dumps(dict(config), sort_keys=True)]
 
 
+CGROUP_ROOT = "/sys/fs/cgroup"
+CGROUP_V1_CONTROLLERS = ("memory", "pids", "cpu")
+
+
+def leaked_cgroups(run_token: str, root: str = CGROUP_ROOT) -> list[dict]:
+    """F7-RT-06: run cgroups of ``run_token`` that still exist after the supervisor exited.
+
+    The supervisor removes its cgroup only if it reaches its ``finally`` block; if it is killed
+    (SIGKILL, OOM, host crash) the cgroup -- and any process that escaped PID-1 teardown -- is
+    left behind. The orchestrator checks this itself instead of trusting the (missing) status."""
+    out = []
+    name = f"aios-sandbox-{run_token}"
+    candidates = [os.path.join(root, name)] + [os.path.join(root, c, name) for c in CGROUP_V1_CONTROLLERS]
+    for path in candidates:
+        if os.path.isdir(path):
+            try:
+                with open(os.path.join(path, "cgroup.procs")) as fh:
+                    members = [int(x) for x in fh.read().split()]
+            except (OSError, ValueError):
+                members = None
+            out.append({"path": path, "members": members})
+    return out
+
+
 def run_sandboxed(config: Mapping, *, stdin_bytes: bytes, max_stdout: int, backstop: float = 60.0,
                   command: Sequence[str] | None = None) -> dict:
     """Run one worker through the supervisor. Returns channel bytes and the verified sandbox status.
@@ -211,6 +235,17 @@ def run_sandboxed(config: Mapping, *, stdin_bytes: bytes, max_stdout: int, backs
             reasons.append("sandbox descendants were not proven terminated")
         if status.get("cgroup_removed") is not True:
             reasons.append("sandbox cgroup was not removed")
+    residue = leaked_cgroups(config["run_token"])
+    if residue:
+        reasons.append("sandbox cgroup leaked after the supervisor exited: "
+                       + ", ".join(f"{r['path']} members={r['members']}" for r in residue))
+        try:  # persist: the run workspace turns this into a cleanup blocker (no further runs)
+            from . import run_cleanup
+            run_cleanup.record_residue(config.get("stage_dir", ""), {"kind": "sandbox_cgroup",
+                                                                      "run_token": config["run_token"],
+                                                                      "cgroups": residue})
+        except ImportError:  # pragma: no cover
+            pass
     timed_out = bool(status.get("timed_out"))
     oversized = oversized or bool(status.get("stderr_truncated"))
     return {"channel": bytes(bufs[proc.stdout]), "status": status, "isolated": not reasons,
@@ -219,13 +254,14 @@ def run_sandboxed(config: Mapping, *, stdin_bytes: bytes, max_stdout: int, backs
             else status.get("exit_code"),
             "exit_signal": status.get("exit_signal"), "limits_hit": status.get("limits_hit") or {},
             "stderr_sha256": status.get("stderr_sha256") or "0" * 64,
-            "writers_survived": status.get("descendants_survived") is not False}
+            "writers_survived": status.get("descendants_survived") is not False or
+            any(r["members"] != [] for r in residue), "residue": residue}
 
 
 def new_run_token() -> str:
     return secrets.token_hex(12)
 
 
-__all__ = ["DEFAULT_LIMITS", "SANDBOX_POLICY", "SUPERVISOR_PATH", "SandboxUnavailable", "build_config",
+__all__ = ["leaked_cgroups", "DEFAULT_LIMITS", "SANDBOX_POLICY", "SUPERVISOR_PATH", "SandboxUnavailable", "build_config",
            "new_run_token", "priv_prefix", "run_sandboxed", "runtime_binds", "supervisor_command",
            "CANDIDATE_MOUNT", "STUB_MOUNT"]

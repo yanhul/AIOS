@@ -162,6 +162,21 @@ def remove_tree(root: str, *, dev: int, ino: int, uid: int | None) -> dict:
     return report
 
 
+_ACTIVE: dict[str, "RunWorkspace"] = {}
+
+
+def record_residue(path_inside_run: str, item: dict) -> bool:
+    """F7-RT-06: attach residue found outside the run root (e.g. a leaked sandbox cgroup) to the
+    workspace that owns ``path_inside_run``; its cleanup is then not clean and blocks further runs.
+    Returns False if no live workspace owns the path (the caller's run is UNKNOWN anyway)."""
+    real = os.path.realpath(path_inside_run) if path_inside_run else ""
+    for root, ws in list(_ACTIVE.items()):
+        if real == root or real.startswith(root + os.sep):
+            ws.external_residue.append(item)
+            return True
+    return False
+
+
 class RunWorkspace:
     """One run root per run. ``cleanup()`` is idempotent and verified."""
 
@@ -175,6 +190,8 @@ class RunWorkspace:
         self.parent = os.path.dirname(self.path)
         self.helper_cmd = helper_cmd
         self.result = None
+        self.external_residue: list[dict] = []
+        _ACTIVE[os.path.realpath(self.path)] = self
         # In-flight marker, locked for this run's lifetime (see check_not_blocked).
         self.marker = os.path.join(self.blocker_dir, INFLIGHT_PREFIX + os.path.basename(self.path) + ".json")
         self._marker_fd = os.open(self.marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -205,8 +222,12 @@ class RunWorkspace:
             except OSError as exc:
                 report["errors"].append(f"rmdir run root: {exc}")
         report["residual"] = os.path.lexists(self.path)
-        report["clean"] = not report["residual"] and not report["crossed_mount"] and not replaced
+        report["external_residue"] = list(self.external_residue)
+        report["clean"] = (not report["residual"] and not report["crossed_mount"] and not replaced
+                           and not self.external_residue)
         report["path"] = self.path
+        if not report["residual"]:
+            _ACTIVE.pop(os.path.realpath(self.path), None)
         if not report["clean"]:
             self._block(report)
         elif self._marker_fd is not None:
@@ -230,5 +251,5 @@ class RunWorkspace:
             self._marker_fd = None
 
 
-__all__ = ["INFLIGHT_PREFIX", "BLOCKER_PREFIX", "CleanupBlocked", "HELPER_PATH", "RunWorkspace", "check_not_blocked",
+__all__ = ["record_residue", "INFLIGHT_PREFIX", "BLOCKER_PREFIX", "CleanupBlocked", "HELPER_PATH", "RunWorkspace", "check_not_blocked",
            "default_blocker_dir", "remove_tree"]

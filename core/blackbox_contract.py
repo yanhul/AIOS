@@ -210,12 +210,96 @@ TEST_CLASSES = ("BLACK_BOX_CONVERTIBLE", "WHITE_BOX_NOT_CONVERTIBLE", "SECURITY_
 MAX_TEST_SOURCE_BYTES = 4 * 1024 * 1024
 
 
-def _is_test_class(node) -> bool:
+# pytest hooks that add, remove, rename or re-parametrize collected items. Their presence in a test
+# module or a conftest makes the runtime collection differ from what ``ast`` can derive.
+COLLECTION_HOOKS = frozenset({
+    "pytest_generate_tests", "pytest_collection_modifyitems", "pytest_pycollect_makeitem",
+    "pytest_pycollect_makemodule", "pytest_collect_file", "pytest_collect_directory", "pytest_ignore_collect",
+    "pytest_collection", "pytest_make_collect_report", "pytest_itemcollected", "pytest_collectreport",
+    "pytest_deselected", "pytest_configure", "pytest_addoption", "pytest_load_initial_conftests",
+    "pytest_plugin_registered", "pytest_sessionstart", "pytest_runtest_protocol"})
+COLLECTION_NAMES = frozenset({"pytest_plugins", "collect_ignore", "collect_ignore_glob"})
+_DYNAMIC_CALLS = frozenset({"globals", "locals", "vars", "setattr", "exec", "eval", "__import__"})
+_PYTEST_CONFIG_FILES = frozenset({"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini",
+                                  "setup.cfg", "pyproject.toml"})
+_COLLECTION_CONFIG_KEYS = ("python_files", "python_classes", "python_functions", "addopts", "testpaths",
+                           "norecursedirs", "confcutdir", "required_plugins", "pytest_plugins", "-p ")
+
+
+def is_collection_config_path(path: str) -> bool:
+    """Files that can change what pytest collects: every conftest.py, root pytest configuration."""
+    return path.rsplit("/", 1)[-1] == "conftest.py" or path in _PYTEST_CONFIG_FILES
+
+
+def check_collection_config(path: str, source: bytes) -> None:
+    """F7-RT-03: fail closed if a conftest / pytest config can make runtime collection differ
+    from the static inventory (collection hooks, plugins, collection options)."""
+    import ast
+    if len(source) > MAX_TEST_SOURCE_BYTES:
+        raise ContractError(f"collection configuration {path} exceeds size limit")
+    if path.rsplit("/", 1)[-1] == "conftest.py":
+        try:
+            tree = ast.parse(source, filename=path)
+        except (SyntaxError, ValueError) as exc:
+            raise ContractError(f"conftest {path} cannot be parsed statically") from exc
+        _reject_collection_hooks(path, tree)
+        return
+    text = source.decode("utf-8", "replace")
+    if path != "setup.cfg" or "[tool:pytest]" in text:
+        if path in ("pyproject.toml",) and "[tool.pytest" not in text:
+            return
+        if path in ("tox.ini",) and "[pytest]" not in text:
+            return
+        hits = [k.strip() for k in _COLLECTION_CONFIG_KEYS if k in text]
+        if hits:
+            raise ContractError(f"pytest configuration {path} changes collection ({hits}); the static test "
+                                "inventory cannot account for it: UNKNOWN")
+
+
+def _reject_collection_hooks(path, tree) -> None:
+    import ast
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in COLLECTION_HOOKS:
+            raise ContractError(f"{path} defines collection hook {node.name}; runtime collection differs "
+                                "from the static inventory: UNKNOWN")
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+        for t in targets:
+            if isinstance(t, ast.Name) and t.id in COLLECTION_NAMES:
+                raise ContractError(f"{path} sets {t.id}; runtime collection differs from the static "
+                                    "inventory: UNKNOWN")
+
+
+def _unittest_names(tree) -> set:
+    """Names bound to unittest.TestCase-like classes by imports in this module."""
+    import ast
+    names = {"TestCase", "IsolatedAsyncioTestCase"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "unittest":
+            for a in node.names:
+                if a.name in ("TestCase", "IsolatedAsyncioTestCase", "FunctionTestCase"):
+                    names.add(a.asname or a.name)
+    return names
+
+
+def _base_name(b):
+    import ast
+    if isinstance(b, ast.Attribute):
+        return b.attr
+    if isinstance(b, ast.Name):
+        return b.id
+    return None
+
+
+def _is_test_class(node, unittest_bases=frozenset({"TestCase", "IsolatedAsyncioTestCase"})) -> bool:
     import ast
     if not isinstance(node, ast.ClassDef):
         return False
-    bases = {b.attr if isinstance(b, ast.Attribute) else getattr(b, "id", None) for b in node.bases}
-    if "TestCase" in bases:
+    bases = {_base_name(b) for b in node.bases}
+    if bases & set(unittest_bases):
         return True
     if not node.name.startswith("Test"):
         return False
@@ -223,11 +307,21 @@ def _is_test_class(node) -> bool:
     return not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "__init__" for n in node.body)
 
 
+def _testlike(name: str) -> bool:
+    return name.startswith("test") or name.startswith("Test")
+
+
 def static_test_ids(path: str, source: bytes) -> list[str]:
     """pytest-default test ids of one file, derived statically (no import, no execution).
 
     ``path::func`` / ``path::Class::method`` (parametrization ids are not expanded:
-    a parametrized function is one inventory entry)."""
+    a parametrized function is one inventory entry).
+
+    F7-RT-03: fail closed (ContractError) on every construct for which the static
+    derivation can differ from pytest's runtime collection: test definitions inside
+    module/class-level compound statements, assignments to test names, dynamic namespace
+    writes (``globals()``, ``setattr``, ``exec`` ...), collection hooks, and classes that
+    may be unittest TestCases through a base this module cannot resolve."""
     import ast
     if len(source) > MAX_TEST_SOURCE_BYTES:
         raise ContractError(f"test file {path} exceeds size limit")
@@ -235,19 +329,74 @@ def static_test_ids(path: str, source: bytes) -> list[str]:
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError) as exc:
         raise ContractError(f"test file {path} cannot be parsed statically") from exc
+    _reject_collection_hooks(path, tree)
     found = []
 
+    def dynamic(msg):
+        raise ContractError(f"test file {path}: {msg}; the static test inventory cannot account for it: UNKNOWN")
+
+    def is_main_guard(node):
+        return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__")
+
+    def scan_scope(body, where):
+        for item in body:
+            if isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+                for t in targets:
+                    for n in ast.walk(t):
+                        if isinstance(n, ast.Name) and _testlike(n.id):
+                            dynamic(f"{where} assigns test name {n.id}")
+            if isinstance(item, (ast.Import, ast.ImportFrom)):
+                for a in item.names:
+                    if _testlike((a.asname or a.name).split(".")[-1]):
+                        dynamic(f"{where} imports a test-named object {a.asname or a.name}")
+            if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for n in ast.walk(item):
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _DYNAMIC_CALLS:
+                        dynamic(f"{where} calls {n.func.id}() outside a function")
+            if isinstance(item, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try,
+                                 getattr(ast, "TryStar", ast.Try), getattr(ast, "Match", ast.If))) \
+                    and not is_main_guard(item):
+                for n in ast.walk(item):
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and _testlike(n.name):
+                        dynamic(f"{where} defines {n.name} conditionally")
+
+    module_classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    unittest_bases = set(_unittest_names(tree))
+    changed = True
+    while changed:  # local subclasses of TestCase are TestCases (pytest collects them by inheritance)
+        changed = False
+        for name, cls in module_classes.items():
+            if name not in unittest_bases and {_base_name(b) for b in cls.bases} & unittest_bases:
+                unittest_bases.add(name)
+                changed = True
+
+    def check_class(node):
+        if _is_test_class(node, unittest_bases):
+            return True
+        has_tests = any(isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) and i.name.startswith("test")
+                        for i in node.body)
+        unresolved = [b for b in node.bases if _base_name(b) not in (None, "object")
+                      and _base_name(b) not in module_classes]
+        if has_tests and (unresolved or any(_base_name(b) is None for b in node.bases)):
+            dynamic(f"class {node.name} has test methods and a base this module cannot resolve "
+                    "(possible unittest.TestCase)")
+        return False
+
     def walk_class(node, prefix):
+        scan_scope(node.body, f"class {node.name}")
         for item in node.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test"):
                 found.append((f"{prefix}::{item.name}", item.lineno))
-            elif _is_test_class(item):
+            elif isinstance(item, ast.ClassDef) and check_class(item):
                 walk_class(item, f"{prefix}::{item.name}")
 
+    scan_scope(tree.body, "module")
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
             found.append((f"{path}::{node.name}", node.lineno))
-        elif _is_test_class(node):
+        elif isinstance(node, ast.ClassDef) and check_class(node):
             walk_class(node, f"{path}::{node.name}")
     # A redefinition shadows the earlier test at import time: pytest never runs it. It is not
     # dropped silently; it gets its own explicit id so the manifest must account for it.
@@ -314,9 +463,11 @@ def verify_inventory(manifest, static_ids: list[str], cases: list[dict]) -> dict
 
 
 def _git(repo, *args) -> bytes:
+    # F7-RT-04: refs/replace/* would substitute other objects for the base commit/tree/blobs
+    # while the SHA stays the same; the trusted view must be the content-addressed objects only.
     env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-           "HOME": os.devnull, "LANG": "C"}
-    proc = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(repo), *args], env=env,
+           "HOME": os.devnull, "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1"}
+    proc = subprocess.run(["git", "--no-replace-objects", "-c", "safe.directory=*", "-C", str(repo), *args], env=env,
                           capture_output=True, check=False)
     if proc.returncode != 0:
         raise ContractError(f"git {args[0]} failed in trusted repository")
@@ -333,6 +484,8 @@ def load_tree(files: Mapping[str, bytes]) -> dict:
     if len(set(ids)) != len(ids) or len(ids) > MAX_CASES:
         raise ContractError("contract case ids are duplicated or too many")
     cases.sort(key=lambda c: c["case_id"])
+    for path in sorted(p for p in files if is_collection_config_path(p)):
+        check_collection_config(path, files[path])  # F7-RT-03
     white_box = sorted(p for p in files if is_white_box_test_path(p))
     static_ids = sorted(t for p in white_box for t in static_test_ids(p, files[p]))
     if INVENTORY_PATH not in files:
@@ -360,7 +513,8 @@ def load_from_git(repo, base_sha: str) -> dict:
         mode, kind, oid = meta.split()
         if kind == b"blob":
             blobs[path.decode("utf-8")] = (mode.decode(), oid.decode())
-    wanted = sorted(p for p in blobs if is_contract_path(p) or is_white_box_test_path(p))
+    wanted = sorted(p for p in blobs if is_contract_path(p) or is_white_box_test_path(p)
+                    or is_collection_config_path(p))
     files = {}
     for path in wanted:
         mode, oid = blobs[path]
