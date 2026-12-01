@@ -89,13 +89,20 @@ def run_tests(tests):
 
 def apply(edits):
     saved = {}
-    for path, old, new in edits:
-        f = ROOT / path
-        saved.setdefault(path, f.read_text())
-        text = f.read_text()
-        if text.count(old) != 1:
-            raise RuntimeError(f"mutation anchor not unique/absent in {path}: {old[:60]!r}")
-        f.write_text(text.replace(old, new))
+    try:
+        for path, old, new in edits:
+            f = ROOT / path
+            # Capture the original before validating/writing so even a partial write is recoverable.
+            saved.setdefault(path, f.read_text())
+            current = f.read_text()
+            if current.count(old) != 1:
+                raise RuntimeError(f"mutation anchor not unique/absent in {path}: {old[:60]!r}")
+            f.write_text(current.replace(old, new))
+    except BaseException:
+        # apply() must be atomic from the caller's perspective: the caller cannot receive saved on error.
+        for path, original in reversed(list(saved.items())):
+            (ROOT / path).write_text(original)
+        raise
     return saved
 
 
