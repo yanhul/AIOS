@@ -1143,5 +1143,9 @@
    "summary": "2 failed, 1164 passed, 174 skipped, 1 warning in 93.13s (0:01:33)"
   }
  ],
- "target_commit": "0cb0e35c27a2831f33599bcdea1aea54fcf54575"
+ "target_commit": "0cb0e35c27a2831f33599bcdea1aea54fcf54575",
+ "artifact_status": "HISTORICAL_UNBOUND_TO_CURRENT_BRANCH_HEAD",
+ "artifact_status_note": "The recorded runs predate the downstream-seam hardening branch and are not evidence for a1c677e or any descendant commit. Do not use these counts as validation of the current branch. Re-run on the exact commit and bind the JUnit and result digests before acceptance.",
+ "source_head": "4b0652dc1e02b3adba5327e927b9b467929fefc9",
+ "source_branch": "f7-runtime-audit"
 }
