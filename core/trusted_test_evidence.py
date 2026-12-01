@@ -627,10 +627,15 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
     if st["execution_attestation"] != EXECUTION_ATTESTATION_REQUIRED:
         raise TestEvidenceUnknown("observations are runner/oracle claims, not independently attested execution "
                                   "(F7-AUDIT-01): test status is UNKNOWN")
-    # Last check, so a rejection here means every other binding verified.
-    if env.get("key_custody") == KEY_CUSTODY_TEST_ONLY:
-        raise TestEvidenceUnknown("attestation was signed by a test-only key; it is not production trust")
-    return dict(st)
+    # F7-RT-01: ``execution_attestation`` is a field of the statement signed by the runner key,
+    # i.e. by the execution trust domain itself. Accepting INDEPENDENTLY_ATTESTED from it is
+    # self-attestation: any holder of a registered runner key could sign PASS without running
+    # anything. Independent attestation needs evidence verified against a SEPARATE trust anchor
+    # (e.g. a remote/hardware attestation verifier); none exists in this repository, so this
+    # verifier never accepts the claim: UNKNOWN until such an anchor is designed and reviewed.
+    raise TestEvidenceUnknown("execution attestation is self-asserted by the runner key (same trust domain as "
+                              "execution); no independent execution-attestation trust anchor exists "
+                              "(F7-RT-01): test status is UNKNOWN")
 
 
 def attestation_consumption(aios_dir, statement: Mapping, signature: str):

@@ -1,6 +1,6 @@
 {
  "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
- "inventory_digest": "22c84608a094d02cc45069aba8024d7f64979f01de0d2643fbc30ca85a1e81b4",
+ "inventory_digest": "157e835b110a20b301daa77626aacfeed3a71f6699c548e28eb3983aff17bf98",
  "schema": "aios.test-inventory/v1",
  "standalone_contracts": [],
  "tests": [
@@ -3874,6 +3874,13 @@
    "class": "SECURITY_CRITICAL",
    "contracts": [],
    "id": "tests/test_f7_f6_independent_oracle.py::test_worker_cannot_reach_oracle_signer_key_tree_network_or_secrets",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true
+  },
+  {
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_rt01_self_attestation.py::test_runner_key_cannot_self_assert_independent_execution",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true
   },
