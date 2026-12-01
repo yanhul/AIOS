@@ -35,6 +35,13 @@ MUTANTS = [
     ("F7-RT-06 external residue ignored by cleanup", "core/run_cleanup.py",
      "                           and not self.external_residue)", "                           )",
      [T + "::test_external_residue_blocks_the_next_run", T + "::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"]),
+    ("F7-RT-06 supervisor stays in the run cgroup (OOM target)", "core/sandbox_supervisor.py",
+     "        for path in cg.paths:\n            _write(os.path.join(os.path.dirname(path), \"cgroup.procs\"), os.getpid())\n"
+     "        if os.getpid() in cg.members():",
+     "        if False:", [T + "::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"]),
+    ("F7-RT-05 dead/exiting tasks counted as identity users", "core/sandbox_identity.py",
+     "_in_aios_sandbox(entry) or _dead(entry):", "_in_aios_sandbox(entry):",
+     [T + "::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"]),
     ("F7-RT-01 self-asserted attestation accepted", "core/trusted_test_evidence.py",
      "    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
      "    return dict(st)\n    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",

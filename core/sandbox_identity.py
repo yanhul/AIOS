@@ -56,6 +56,20 @@ def _in_aios_sandbox(pid: str) -> bool:
         return False
 
 
+PF_EXITING = 0x00000004
+
+
+def _dead(pid: str) -> bool:
+    """Zombie/dead or exiting task: it can no longer execute code, and the kernel has already
+    detached it from its cgroups (so it would otherwise look like a process outside AIOS runs)."""
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            rest = fh.read().rsplit(")", 1)[1].split()
+        return rest[0] in ("Z", "X", "x") or bool(int(rest[6]) & PF_EXITING)
+    except (OSError, IndexError, ValueError):
+        return False
+
+
 def _process_ids() -> dict[int, set[int]]:
     """pid -> every uid AND gid (real, effective, saved, filesystem) of each visible process
     OUTSIDE AIOS run cgroups.
@@ -66,7 +80,7 @@ def _process_ids() -> dict[int, set[int]]:
     a process whose gid equals an identity's gid shares its group)."""
     out = {}
     for entry in os.listdir("/proc"):
-        if not entry.isdigit() or _in_aios_sandbox(entry):
+        if not entry.isdigit() or _in_aios_sandbox(entry) or _dead(entry):
             continue
         ids: set[int] = set()
         try:

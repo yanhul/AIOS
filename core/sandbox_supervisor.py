@@ -386,6 +386,13 @@ def supervise(cfg):
             os._exit(99)
         for fd in (ready_w, go_r, err_w):
             os.close(fd)
+        # F7-RT-06: the worker inherited the run cgroup at fork; the supervisor leaves it at once so
+        # the run's memory/pids limits can never OOM-kill or starve the supervisor (which would leak
+        # the cgroup and skip the survivor proof). Fail closed if it cannot leave.
+        for path in cg.paths:
+            _write(os.path.join(os.path.dirname(path), "cgroup.procs"), os.getpid())
+        if os.getpid() in cg.members():
+            raise SandboxError("supervisor could not leave the run cgroup")
         os.close(0)  # the worker owns the request pipe; the supervisor never reads it
         os.close(1)  # nor the response channel
         status["phase"] = "setup"

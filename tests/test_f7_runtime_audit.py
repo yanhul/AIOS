@@ -242,3 +242,56 @@ def test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks():
             except OSError:
                 pass
         subprocess.run(["rm", "-rf", str(stub)], check=False)
+
+
+@pytest.mark.skipif(not sandbox_available() or os.geteuid() != 0, reason="needs root + cgroups: UNKNOWN")
+def test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor():
+    """0cb0e35: the supervisor stayed in the run cgroup; under a tight memory limit the OOM killer chose
+    the supervisor (12/12 runs), leaking the cgroup and skipping the survivor proof."""
+    stub = Path(tempfile.mkdtemp(prefix="aios-rt-stub-"))
+    (stub / "probe.py").write_text("x = []\nwhile True:\n    x.append(bytearray(1024 * 1024))\n")
+    os.chmod(stub, 0o755)
+    os.chmod(stub / "probe.py", 0o644)
+    stage = Path(tempfile.mkdtemp(prefix="aios-rt-stage-"))
+    try:
+        for _ in range(3):
+            token = ws.new_run_token()
+            cfg = ws.build_config(run_token=token, uid=io.WORKER_UID, stage_dir=str(stage),
+                                  binds=[[str(stub), ws.STUB_MOUNT]], argv_tail=[ws.STUB_MOUNT + "/probe.py"],
+                                  timeout=10, limits={"memory_bytes": 8 * 1024 * 1024,
+                                                      "address_space_bytes": 4 * 1024 ** 3})
+            r = ws.run_sandboxed(cfg, stdin_bytes=b"", max_stdout=1024)
+            assert r["status"].get("schema") == ws.STATUS_SCHEMA, r["isolation_reasons"]  # supervisor survived
+            assert r["status"]["cgroup_removed"] is True and r["status"]["descendants_survived"] is False
+            assert ws.leaked_cgroups(token) == []
+            assert r["exit_signal"] == signal.SIGKILL and r["limits_hit"].get("memory") is True
+    finally:
+        subprocess.run(["rm", "-rf", str(stub), str(stage)], check=False)
+
+
+@needs_root
+def test_identity_dedication_ignores_dead_tasks_but_not_live_ones():
+    """A zombie (exited, not yet reaped -- e.g. a sandbox PID 1 the supervisor has not waited for yet) can
+    run no code and is detached from its cgroup; it must not make concurrent runs BLOCKED."""
+    ids = sid.Identities(oracle_uid=61910, signer_uid=61912, worker_uid=61911)
+    pid = os.fork()
+    if pid == 0:
+        os.setgroups([])
+        os.setresgid(61911, 61911, 61911)
+        os.setresuid(61911, 61911, 61911)
+        os._exit(0)
+    try:
+        for _ in range(100):
+            if open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
+                break
+            time.sleep(0.01)
+        assert sid.validate_identities(ids, orchestrator_uid=0) == ids
+    finally:
+        os.waitpid(pid, 0)
+    live = _hold(61911, 61911, 61911)
+    try:
+        with pytest.raises(sid.IdentityRefusal, match="already in use"):
+            sid.validate_identities(ids, orchestrator_uid=0)
+    finally:
+        os.kill(live, signal.SIGKILL)
+        os.waitpid(live, 0)
