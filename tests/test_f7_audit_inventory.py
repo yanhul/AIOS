@@ -178,7 +178,7 @@ def _no_manifest(files):
     (_orphan_contract, "no inventory entry accounts"),
     (_stale_digest, "independently derived inventory"),
     (_no_manifest, "no test inventory manifest"),
-], ids=lambda x: getattr(x, "__name__", None))
+])  # default pytest ids (function __name__ + match string): identical to the former ids callable
 def test_inventory_attacks_are_unknown(tree, attack, match):
     with pytest.raises(bc.ContractError, match=match):
         bc.load_tree(_mutate(tree, attack))

@@ -49,7 +49,7 @@ def test_rx50_expected_physical_evidence_hold_is_accepted_without_becoming_pass(
     receipt(reason="different blocker"),
     receipt(verification_refs=["requirements_coverage"]),
     receipt(verification_refs=["requirements_coverage", "contradiction_check", "physical_evidence"]),
-])
+], ids=["status-pass", "different-blocker", "missing-checks", "physical-evidence-claimed"])
 def test_rx50_unexpected_outcomes_remain_blocked_from_conformance(monkeypatch, bad):
     with pytest.raises(RuntimeError, match="unexpected workload outcome"):
         run_with_receipt(monkeypatch, bad)

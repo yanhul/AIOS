@@ -277,7 +277,7 @@ RESULT = _probe()
 '''
 PROBE_TEST = ("import json\n"
               "def test_probe():\n    from module import RESULT\n    print('PROBE ' + json.dumps(RESULT))\n"
-              "    assert RESULT['uid'] == 65534 and RESULT['host_proc'] is False\n"
+              "    assert RESULT['uid'] >= 1100000000 and RESULT['host_proc'] is False\n"
               "    assert RESULT['tree'] in ('EACCES', 'EROFS', 'EPERM') and RESULT['worker'] in ('EACCES', 'EROFS', 'EPERM', 'ENOENT')\n"
               "    assert RESULT['key'] == 'ENOENT' and RESULT['net'] == 'DENIED'\n"
               "    assert 'sock' not in RESULT['fd_kinds'], RESULT['fd_kinds']\n"
@@ -323,8 +323,9 @@ def test_genuine_run_is_signed_by_separate_uid_and_every_binding_verifies(repo_f
     out, keyring, patch = _e2e(repo, {"module.py": "VALUE = 2\n"})
     att = out["attestation"]
     st = att["statement"]
-    assert st["environment"]["signer_uid"] == SIGNER_UID and st["environment"]["worker_uid"] == 65534
-    assert st["environment"]["oracle_uid"] not in (SIGNER_UID, 65534)
+    # F7-02: the worker UID is dedicated to this run (allocated), never the shared 65534.
+    assert st["environment"]["signer_uid"] == SIGNER_UID and st["environment"]["worker_uid"] >= 1_100_000_000
+    assert st["environment"]["oracle_uid"] not in (SIGNER_UID, st["environment"]["worker_uid"])
     tree, config, _ = signer_mod.recompute_base(str(repo.repo), repo.base)
     assert st["base_tree"] == repo.git("rev-parse", repo.base + "^{tree}") == tree
     assert st["test_config_digest"] == config and st["patch_digest"] == patch

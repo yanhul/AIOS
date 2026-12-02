@@ -174,7 +174,7 @@ def test_overlong_validity_window_rejected_even_if_signed(tmp_path):
 @pytest.mark.parametrize("mutate", [
     lambda a: a.update(extra="x"), lambda a: a.pop("receipt_id"), lambda a: a.update(algorithm="none"),
     lambda a: a.update(receipt_id="PR-short"), lambda a: a.update(issued_at="now"),
-])
+], ids=["extra-field", "missing-receipt-id", "algorithm-none", "short-receipt-id", "issued-at-not-number"])
 def test_malformed_authentication_rejected(tmp_path, mutate):
     effect = _dispatched(tmp_path)
     good = sign_observation(effect, _obs(effect))
@@ -254,7 +254,7 @@ class _ForgingAdapter(_UnsignedAdapter):
         return authenticate_receipt(receipt, effect, signer(self.name, "agent-made-up-signing-key"))
 
 
-@pytest.mark.parametrize("adapter", [_UnsignedAdapter(), _ForgingAdapter()])
+@pytest.mark.parametrize("adapter", [_UnsignedAdapter(), _ForgingAdapter()], ids=["unsigned", "forged-key"])
 def test_runtime_keeps_unauthenticated_provider_result_unknown(tmp_path, adapter):
     _c, cid, pid = setup_authority(tmp_path)
     result = execute(str(tmp_path), cid, pid, "op-1", "agent:test", adapter)

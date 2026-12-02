@@ -610,8 +610,8 @@ def _count_workers(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("kw", [{"signer_uid": 65534}, {"signer_uid": ORACLE_UID}, {"oracle_uid": 0},
-                                {"signer_uid": 0}, {"oracle_uid": 65534}],
+@pytest.mark.parametrize("kw", [{"signer_uid": 65534, "worker_uid": 65534}, {"signer_uid": ORACLE_UID}, {"oracle_uid": 0},
+                                {"signer_uid": 0}, {"oracle_uid": 65534, "worker_uid": 65534}],
                          ids=["signer=worker", "signer=oracle", "oracle-root", "signer-root", "oracle=worker"])
 def test_unsafe_identities_block_before_any_candidate_code_runs(repo_factory, monkeypatch, kw):
     calls = _count_workers(monkeypatch)

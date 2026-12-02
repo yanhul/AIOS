@@ -425,7 +425,7 @@ def test_provider_not_registered_in_public_keyring_fails_closed(tmp_path, monkey
     (json.dumps({"minimind": {"key_id": "x", "public_key": "zz"}}), "32 bytes hex"),
     (json.dumps({"minimind": {**ed25519_keyring_spec()["minimind"], "private_key": "00" * 32}}), "invalid fields"),
     (json.dumps({"minimind": {**ed25519_keyring_spec()["minimind"], "revoked": "no"}}), "boolean"),
-])
+], ids=["not-json", "not-object", "short-key", "private-key-present", "revoked-not-boolean"])
 def test_malformed_public_keyring_fails_closed(tmp_path, monkeypatch, raw, reason):
     monkeypatch.setenv(ed.ED25519_KEYRING_ENV, raw)
     result, _ = _run(tmp_path, _adapter(tmp_path))

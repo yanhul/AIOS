@@ -1,3 +1,9 @@
+# AIOS-CONTRACT: the MiniMind Ed25519 private key is reachable only through the dedicated launcher;
+#                broader sudo rights or shared identities are BLOCKED.
+# AIOS-REGRESSION: pre-existing key-isolation checks (ids made explicit for F7-03).
+# AIOS-OWNER: AIOS MiniMind key-isolation boundary.
+# AIOS-BASELINE: behaviour unchanged since before c66c405; only parametrization ids were made literal.
+# AIOS-COVERAGE-GAP: OS isolation end-to-end and workload-loader checks skip without provisioning/non-root UID.
 """MiniMind Ed25519 private-key isolation: adversarial, OS-level tests.
 
 Two layers:
@@ -104,7 +110,8 @@ def test_unsupported_platform_is_blocked(monkeypatch):
     f"(aios-minimind) NOPASSWD: {LAUNCHER}",
     f'(aios-minimind) NOPASSWD: {LAUNCHER} "", /bin/cat',
     f'(aios-minimind : ALL) NOPASSWD: {LAUNCHER} ""',
-])
+], ids=["all-as-anyone", "root-command", "target-user-all-commands", "launcher-without-empty-args",
+        "launcher-plus-extra-command", "target-group-all"])
 def test_sudo_rights_broader_than_launcher_are_rejected(rule):
     listing = f"User p may run the following commands on h:\n    {rule}\n"
     with pytest.raises(IsolationError):

@@ -18,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 
+from core import run_isolation
 from core import trusted_test_evidence as tte
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
 
@@ -96,10 +97,13 @@ def main() -> int:
         test_root = temp_root / "repo"
         home = temp_root / "home"
         tmp = temp_root / "tmp"
+        inv_home = temp_root / "home-inventory"
+        inv_tmp = temp_root / "tmp-inventory"
         oracle_dir = temp_root / "oracle"
-        for d in (base_root, test_root, home, tmp):
+        for d in (base_root, test_root, home, tmp, inv_home, inv_tmp):
             d.mkdir()
-        os.chmod(temp_root, 0o755)
+        # F7-02: traverse-only root; every execution's directories are 0700 and owned by its own UID.
+        os.chmod(temp_root, 0o711)
         tte.install_oracle_plugin(oracle_dir)
 
         # Export only the trusted base tree, not a Git worktree. The test process
@@ -140,19 +144,25 @@ def main() -> int:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
 
+        inv_uid = test_uid = os.getuid()
         if require_sandbox:
-            # The namespace process drops to nobody. Give it write access only to
-            # its private extracted source trees, HOME and TMPDIR. The oracle
-            # plugin directory stays runner-owned and read-only.
-            os.chmod(home, 0o700)
-            os.chmod(tmp, 0o700)
-            subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(base_root), str(test_root),
-                            str(home), str(tmp)], check=True, capture_output=True, text=True)
+            # F7-02: each execution gets a dedicated, otherwise unused UID/GID (never the shared 65534)
+            # and write access only to its own trees, HOME and TMPDIR. The oracle plugin directory
+            # stays runner-owned and is mounted read-only.
+            inv_uid, test_uid = run_isolation.allocate_ids(2)
+            for d in (base_root, test_root, home, tmp, inv_home, inv_tmp):
+                os.chmod(d, 0o700)
+            for uid, dirs in ((inv_uid, (base_root, inv_home, inv_tmp)), (test_uid, (test_root, home, tmp))):
+                subprocess.run(["sudo", "-n", "chown", "-R", f"{uid}:{uid}", *map(str, dirs)],
+                               check=True, capture_output=True, text=True)
+        hide = _runner_paths(repo_root)
         try:
-            base_env = _trusted_test_env(test_root=base_root, home=home, tmp=tmp,
+            base_env = _trusted_test_env(test_root=base_root, home=inv_home, tmp=inv_tmp,
                                          run_id=run_id, repository=repository)
             inv_run = tte.run_pytest_with_oracle(
-                _launch_prefix(require_sandbox, base_env), python=sys.executable, cwd=base_root,
+                _launch_prefix(require_sandbox, base_env, uid=inv_uid, cwd=base_root, hide=hide,
+                               binds=[(base_root, True), (inv_home, True), (inv_tmp, True), (oracle_dir, False)]),
+                python=sys.executable, cwd=base_root,
                 env=base_env, oracle_dir=oracle_dir, extra_args=["--collect-only"], timeout=300)
             try:
                 base_inventory = tte.collect_inventory(inv_run)
@@ -161,7 +171,9 @@ def main() -> int:
             test_env = _trusted_test_env(test_root=test_root, home=home, tmp=tmp,
                                          run_id=run_id, repository=repository)
             run = tte.run_pytest_with_oracle(
-                _launch_prefix(require_sandbox, test_env), python=sys.executable, cwd=test_root,
+                _launch_prefix(require_sandbox, test_env, uid=test_uid, cwd=test_root, hide=hide,
+                               binds=[(test_root, True), (home, True), (tmp, True), (oracle_dir, False)]),
+                python=sys.executable, cwd=test_root,
                 env=test_env, oracle_dir=oracle_dir, junit_path=tmp / "junit.xml", timeout=900)
             completion = tte.evaluate_completion(
                 records=run["records"], base_inventory=base_inventory, returncode=run["returncode"],
@@ -171,7 +183,7 @@ def main() -> int:
                 # Restore ownership so TemporaryDirectory can securely remove the tree.
                 owner = f"{os.getuid()}:{os.getgid()}"
                 subprocess.run(["sudo", "-n", "chown", "-R", owner, str(base_root),
-                                str(test_root), str(home), str(tmp)],
+                                str(test_root), str(home), str(tmp), str(inv_home), str(inv_tmp)],
                                check=True, capture_output=True, text=True)
 
     isolation = {
@@ -179,8 +191,12 @@ def main() -> int:
         "source_checkout_git_metadata": "NOT_EXPOSED",
         "os_sandbox": "REQUIRED_AND_USED" if require_sandbox else "NOT_REQUIRED_FOR_LOCAL_TEST",
         "network": "DENIED" if require_sandbox else "NOT_ISOLATED",
-        "uid": 65534 if require_sandbox else os.getuid(),
+        "uid": test_uid,
+        "uid_allocation": "UNIQUE_PER_EXECUTION" if require_sandbox else "RUNNER_UID",
         "pid_namespace": "ISOLATED" if require_sandbox else "NOT_ISOLATED",
+        "filesystem": ("PRIVATE_TMP_RUNNER_PATHS_HIDDEN_HOST_READ_ONLY" if require_sandbox
+                       else "NOT_ISOLATED"),
+        "kernel_keyrings": "SECCOMP_DENIED" if require_sandbox else "NOT_ISOLATED",
         # F7: the completion oracle shares the candidate interpreter; never claim otherwise.
         "oracle_isolation": tte.ORACLE_ISOLATION_THIS_RUNNER,
     }
@@ -227,16 +243,34 @@ def main() -> int:
     return 0
 
 
-def _launch_prefix(require_os_sandbox: bool, env: dict[str, str]) -> list[str]:
+def _runner_paths(repo_root: Path) -> list[str]:
+    """Runner-owned locations the candidate must not see (checkout, workspace, runner temp)."""
+    out = []
+    for p in (str(repo_root), os.environ.get("GITHUB_WORKSPACE"), os.environ.get("RUNNER_TEMP")):
+        if p and os.path.isdir(p) and os.path.realpath(p) != "/" and os.path.realpath(p) not in out:
+            out.append(os.path.realpath(p))
+    return out
+
+
+def _launch_prefix(require_os_sandbox: bool, env: dict[str, str], *, uid: int = 0, cwd=None,
+                   binds=(), hide=()) -> list[str]:
     if not require_os_sandbox:
         return []
-    # The trusted-test process receives a fresh UID, PID namespace and network
-    # namespace. It cannot inspect host processes or reach external services.
-    # Missing sudo/unshare/setpriv or namespace support is a hard failure.
+    # The trusted-test process receives a dedicated UID, a PID, network and mount namespace with a
+    # private /tmp, /var/tmp, /dev/shm and /run, only its own directories writable, the runner's
+    # checkout and temp hidden, the rest of the host read-only and kernel keyrings denied
+    # (core/run_isolation.py). Missing sudo/unshare/setpriv/namespace support is a hard failure.
+    for b, _ in binds:
+        for h in hide:
+            if os.path.realpath(str(b)) == h or os.path.realpath(str(b)).startswith(h + "/"):
+                raise SystemExit(f"sandbox directory {b} lies inside hidden runner path {h}")
+    cfg = {"cwd": str(cwd), "hide": list(hide),
+           "binds": [{"path": os.path.realpath(str(b)), "writable": bool(w)} for b, w in binds]}
     return [
         "sudo", "-n", "env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={env['HOME']}",
-        "unshare", "--net", "--pid", "--mount-proc", "--fork",
-        "setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
+        "unshare", "--mount", "--net", "--pid", "--mount-proc", "--fork",
+        sys.executable, "-I", run_isolation.__file__, json.dumps(cfg, sort_keys=True), "--",
+        "setpriv", f"--reuid={int(uid)}", f"--regid={int(uid)}", "--clear-groups",
     ]
 
 

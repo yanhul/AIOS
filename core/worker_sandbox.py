@@ -48,6 +48,7 @@ SANDBOX_POLICY = {
     "cgroup": ["memory", "pids", "cpu"],
     "rlimits": ["NOFILE", "FSIZE", "CORE", "NPROC", "AS", "CPU"],
     "no_new_privs": True, "pid1_kill_on_exit": True, "credentials_verified_by_supervisor": True,
+    "kernel_keyrings": "SECCOMP_DENIED",
 }
 CANDIDATE_MOUNT = "/candidate"
 STUB_MOUNT = "/aios"

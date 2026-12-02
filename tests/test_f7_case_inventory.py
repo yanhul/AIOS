@@ -76,13 +76,18 @@ def test_manifest_cases_equal_the_verifiers_own_derivation():
         "tests/test_mod.py::test_p[1]", "tests/test_mod.py::test_p[2]", "tests/test_mod.py::test_p[3]"]
 
 
-@pytest.mark.parametrize("change", ["add-case", "remove-case", "change-param-id"])
+EXPLICIT_IDS_TEST = PARAM_TEST.replace('[1, 2, 3])', '[1, 2, 3], ids=["a", "b", "c"])')
+
+
+@pytest.mark.parametrize("change", ["add-case", "remove-case", "change-param-id", "modify-value-keep-explicit-id"])
 def test_source_change_without_manifest_change_is_rejected(change):
-    """The manifest was built for the old source; the trusted source now has other cases."""
-    files = _files()
+    """The manifest was built for the old source; the trusted source now has other cases or values."""
+    files = _files(EXPLICIT_IDS_TEST if change == "modify-value-keep-explicit-id" else PARAM_TEST)
     new = {"add-case": PARAM_TEST.replace("[1, 2, 3]", "[1, 2, 3, 4]"),
            "remove-case": PARAM_TEST.replace("[1, 2, 3]", "[1, 2]"),
-           "change-param-id": PARAM_TEST.replace('[1, 2, 3])', '[1, 2, 3], ids=["a", "b", "c"])')}[change]
+           "change-param-id": EXPLICIT_IDS_TEST,
+           # same node ids, different parameter value: bound through the source digest
+           "modify-value-keep-explicit-id": EXPLICIT_IDS_TEST.replace("[1, 2, 3]", "[1, 2, 99]")}[change]
     with pytest.raises(bc.ContractError, match="another source|cases differ"):
         _load({**files, "tests/test_mod.py": new})
 
@@ -163,6 +168,8 @@ UNKNOWN_SOURCES = {
     "fixture-params": ('@pytest.fixture(params=[1, 2])\ndef f(request): return request.param\n'
                        'def test_a(f): pass\n', "fixture with params"),
     "empty-argvalues": ('@pytest.mark.parametrize("x", [])\ndef test_a(x): pass\n', "empty argvalues"),
+    "float-overflow": ('@pytest.mark.parametrize("x", [1e308 * 10])\ndef test_a(x): pass\n',
+                       "computed at import time"),
     "f-string-value": ('N = 3\n@pytest.mark.parametrize("x", [f"v{N}"])\ndef test_a(x): pass\n',
                        "computed at import time"),
     "imported-value": ('from os import sep\n@pytest.mark.parametrize("x", [sep])\ndef test_a(x): pass\n',
@@ -241,6 +248,16 @@ SUPPORTED = textwrap.dedent('''\
     @pytest.mark.parametrize("a, b", [(1, "x"), pytest.param(2, "y", id="explicit"), ("0" * 3, [1])])
     @pytest.mark.parametrize("c", range(2))
     def test_stacked(a, b, c):
+        pass
+
+    T0 = 1_000_000.0
+
+    @pytest.mark.parametrize("now,label", [(T0 + 10_000, "late"), (T0 - 3600, "early"), (T0 * 0.5, "half"), (3 - 5, "neg")])
+    def test_float_arithmetic(now, label):
+        pass
+
+    @pytest.mark.parametrize("v", [object(), lambda: 2], ids=["obj", "fn"])
+    def test_explicit_ids_over_runtime_values(v):
         pass
 
     @pytest.mark.parametrize("k", sorted(ROWS))

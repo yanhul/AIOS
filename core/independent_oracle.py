@@ -563,7 +563,7 @@ def _identity_prerequisites(ids: sid.Identities, repo: str, key_path: str, state
 def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, base_sha: str,
                                    proposal_paths: Sequence[str], signer_key_path: str, signer_state_dir: str,
                                    signer_uid: int = DEFAULT_SIGNER_UID, oracle_uid: int = DEFAULT_ORACLE_UID,
-                                   worker_uid: int = WORKER_UID, key_custody: str,
+                                   worker_uid: int | None = None, key_custody: str,
                                    timeout: float = 300, now: float | None = None, mode: str = "blackbox",
                                    blocker_dir: str | None = None, work_parent: str | None = None,
                                    _after_workers=None) -> dict:
@@ -572,6 +572,11 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
     from .repair_reconcile import patch_digest
     if mode not in ("pytest", "blackbox"):
         raise OracleError("unknown oracle mode")
+    if worker_uid is None:
+        # F7-02: a dedicated worker UID per run. Same-UID workers of concurrent runs share per-UID kernel
+        # state (RLIMIT_NPROC accounting, keyrings, inotify/mqueue quotas) and could interfere.
+        from .run_isolation import allocate_ids
+        worker_uid = allocate_ids(1)[0]
     ids = sid.Identities(oracle_uid=oracle_uid, signer_uid=signer_uid, worker_uid=worker_uid)
     try:
         _identity_prerequisites(ids, repo, signer_key_path, signer_state_dir)

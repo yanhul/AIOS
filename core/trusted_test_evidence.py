@@ -363,9 +363,22 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
     stdout = out.decode("utf-8", "replace")
     stderr = err.decode("utf-8", "replace")
     junit = None
-    if junit_path is not None and os.path.isfile(junit_path) and not os.path.islink(junit_path):
-        with open(junit_path, "rb") as fh:
-            junit = fh.read(16 * 1024 * 1024)
+    if junit_path is not None:
+        # F7-02: never follow a link the candidate may have swapped in (no check-then-open race).
+        try:
+            fd = os.open(junit_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            fd = None
+        if fd is not None:
+            import stat as _stat
+            try:
+                if _stat.S_ISREG(os.fstat(fd).st_mode):
+                    with os.fdopen(fd, "rb") as fh:
+                        fd = None
+                        junit = fh.read(16 * 1024 * 1024)
+            finally:
+                if fd is not None:
+                    os.close(fd)
     return {"returncode": None if timed_out else proc.returncode, "timed_out": timed_out,
             "stdout": stdout, "stderr": stderr, "records": parse_oracle_records(stderr, nonce),
             "junit_xml": junit}

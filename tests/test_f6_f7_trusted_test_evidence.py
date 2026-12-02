@@ -357,7 +357,10 @@ def test_sandboxed_genuine_run_completes_but_in_process_oracle_is_never_attested
         tmp_path, monkeypatch, "from module import VALUE\ndef test_v():\n    assert VALUE == 2\n", patch)
     result = _run_main(root)
     assert result["completion"]["status"] == "COMPLETE" and result["completion"]["verdict"] == "PASS"
-    assert result["isolation"]["uid"] == 65534
+    # F7-02: a dedicated UID per execution (never the shared 65534), private /tmp, keyrings denied.
+    assert result["isolation"]["uid"] >= 1_100_000_000
+    assert result["isolation"]["uid_allocation"] == "UNIQUE_PER_EXECUTION"
+    assert result["isolation"]["kernel_keyrings"] == "SECCOMP_DENIED"
     assert result["status"] == "UNKNOWN" and result["attestation"] is None
     assert any("F7" in r for r in result["completion"]["unknown_reasons"])
 

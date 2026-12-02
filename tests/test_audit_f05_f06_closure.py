@@ -289,7 +289,8 @@ def test_f06_oversized_receipt_rejected(tmp_path):
         run_kit(req, timeout_seconds=30, max_receipt_bytes=1024)
 
 
-@pytest.mark.parametrize("content", ["{not json", "[1,2]", "\"str\"", json.dumps({"status": "PASS"})])
+@pytest.mark.parametrize("content", ["{not json", "[1,2]", "\"str\"", json.dumps({"status": "PASS"})],
+                         ids=["not-json", "array", "string", "missing-fields"])
 def test_f06_malformed_or_schema_invalid_receipt_rejected(tmp_path, content):
     req = _kit(tmp_path, _writer(f"open(os.path.join(a.output,'summary.json'),'w').write({content!r})"))
     with pytest.raises(ValueError):

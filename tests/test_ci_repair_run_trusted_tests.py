@@ -1,3 +1,9 @@
+# AIOS-CONTRACT: trusted candidate tests run with an allowlisted environment, no git metadata, and (when the
+#                OS sandbox is required) a dedicated UID with network/PID/mount isolation; never attested PASS.
+# AIOS-REGRESSION: pre-existing launcher checks; F7-02 (dedicated UID instead of the shared 65534).
+# AIOS-OWNER: security/F7 trusted-test launcher.
+# AIOS-BASELINE: at c66c405 the sandboxed execution ran as the shared UID 65534.
+# AIOS-COVERAGE-GAP: sandbox tests skip without Linux passwordless sudo, unshare and setpriv.
 from __future__ import annotations
 
 import json
@@ -95,6 +101,9 @@ def test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata(tmp_p
     assert result["isolation"]["os_sandbox"] == "REQUIRED_AND_USED"
     assert result["isolation"]["network"] == "DENIED"
     assert result["isolation"]["pid_namespace"] == "ISOLATED"
-    assert result["isolation"]["uid"] == 65534
+    # F7-02: a dedicated UID per execution (never the shared 65534), private /tmp, keyrings denied.
+    assert result["isolation"]["uid"] >= 1_100_000_000
+    assert result["isolation"]["uid_allocation"] == "UNIQUE_PER_EXECUTION"
+    assert result["isolation"]["kernel_keyrings"] == "SECCOMP_DENIED"
     assert (tmp_path / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
     assert not (tmp_path / "research-artifact.json").exists()

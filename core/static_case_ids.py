@@ -312,6 +312,14 @@ def _resolve(node, ctx, depth=0):
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return -v if isinstance(node.op, ast.USub) else +v
         return _Opaque()
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
+        a, b = _resolve(node.left, ctx, depth + 1), _resolve(node.right, ctx, depth + 1)
+        if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (a, b)):
+            out = a - b
+            if isinstance(out, float) and not math.isfinite(out) or abs(out) >= 2 ** 62:
+                return _Opaque()
+            return out
+        return _Opaque()
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mult)):
         a, b = _resolve(node.left, ctx, depth + 1), _resolve(node.right, ctx, depth + 1)
         if isinstance(node.op, ast.Mult) and isinstance(a, int) and isinstance(b, (str, bytes)):
@@ -325,8 +333,12 @@ def _resolve(node, ctx, depth=0):
         if isinstance(node.op, ast.Add) and type(a) is type(b) and isinstance(a, (list, tuple)) \
                 and len(a) + len(b) <= MAX_CASES_PER_TEST:
             return a + b
-        if all(isinstance(x, int) and not isinstance(x, bool) for x in (a, b)) and abs(a) < 2 ** 62 and abs(b) < 2 ** 62:
-            return a + b if isinstance(node.op, ast.Add) else a * b
+        if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (a, b)) \
+                and abs(a) < 2 ** 62 and abs(b) < 2 ** 62:
+            out = a + b if isinstance(node.op, ast.Add) else a * b  # IEEE-754: same result at runtime
+            if (isinstance(out, float) and not math.isfinite(out)) or abs(out) >= 2 ** 62:
+                return _Opaque()
+            return out
         return _Opaque()
     if isinstance(node, ast.Call):
         return _resolve_call(node, ctx, depth)

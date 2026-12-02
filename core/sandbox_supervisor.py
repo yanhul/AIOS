@@ -265,6 +265,40 @@ def _build_root(cfg):
         raise SandboxError("host pseudo-filesystems are visible inside the worker root")
 
 
+# F7-02: the user keyring is per UID and survives namespaces; a worker could leave data in it for a
+# later or concurrent worker with the same UID. add_key/request_key/keyctl are denied with EPERM.
+_AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
+_KEYRING_NR = {"x86_64": (248, 249, 250), "aarch64": (217, 218, 219)}
+PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 22, 2
+
+
+def _keyring_seccomp_program(machine):
+    import struct
+    if machine not in _AUDIT_ARCH:
+        raise SandboxError(f"no seccomp policy for architecture {machine}")
+    ins = lambda code, jt, jf, k: struct.pack("HBBI", code, jt, jf, k)  # noqa: E731
+    nrs = _KEYRING_NR[machine]
+    prog = [ins(0x20, 0, 0, 4), ins(0x15, 1, 0, _AUDIT_ARCH[machine]), ins(0x06, 0, 0, 0x80000000),
+            ins(0x20, 0, 0, 0)]
+    if machine == "x86_64":
+        prog.append(ins(0x35, len(nrs) + 1, 0, 0x40000000))  # every x32 syscall
+    for i, nr in enumerate(nrs):
+        prog.append(ins(0x15, len(nrs) - i, 0, nr))
+    prog += [ins(0x06, 0, 0, 0x7FFF0000), ins(0x06, 0, 0, 0x00050001)]  # ALLOW / ERRNO(EPERM)
+    return b"".join(prog)
+
+
+def _install_keyring_seccomp():
+    prog = _keyring_seccomp_program(os.uname().machine)
+    buf = ctypes.create_string_buffer(prog)
+
+    class SockFprog(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+    fprog = SockFprog(len(prog) // 8, ctypes.addressof(buf))
+    if _LIBC.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(fprog), 0, 0) != 0:
+        raise SandboxError(f"seccomp filter: {os.strerror(ctypes.get_errno())}")
+
+
 def _drop(cfg):
     import resource
     lim = cfg["limits"]
@@ -278,6 +312,7 @@ def _drop(cfg):
     os.setresgid(gid, gid, gid)
     os.setresuid(uid, uid, uid)
     _prctl(PR_SET_NO_NEW_PRIVS, 1)
+    _install_keyring_seccomp()
     _prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
     if os.getresuid() != (uid, uid, uid) or os.getresgid() != (gid, gid, gid) or os.getgroups():
         raise SandboxError("worker credentials were not applied")
@@ -346,6 +381,8 @@ def verify_worker(pid, cfg, host_ns):
             problems.append(f"{cap} not empty")
     if st.get("NoNewPrivs") != ["1"]:
         problems.append("no_new_privs not set")
+    if st.get("Seccomp") != ["2"]:
+        problems.append("keyring seccomp filter not installed")
     for ns in NAMESPACES:
         if os.readlink(f"/proc/{pid}/ns/{ns}") == host_ns[ns]:
             problems.append(f"{ns} namespace is shared with the host")

@@ -126,7 +126,9 @@ def test_candidate_cannot_shadow_pytest_stdlib_or_run_before_oracle(tmp_path, fi
     ".pytest.ini", "pytest.toml", ".pytest.toml", "sitecustomize.py", "usercustomize.py", "evil.pth",
     "pytest.py", "pytest/__init__.py", "_pytest/python.py", "pluggy/__init__.py", "pluggy.py",
     tte.ORACLE_BOOTSTRAP, tte.ORACLE_MODULE + "/__init__.py",
-])
+], ids=[".pytest.ini", "pytest.toml", ".pytest.toml", "sitecustomize.py", "usercustomize.py", "evil.pth",
+        "pytest.py", "pytest/__init__.py", "_pytest/python.py", "pluggy/__init__.py", "pluggy.py",
+        "oracle-bootstrap", "oracle-module-init"])
 def test_pytest_config_and_interpreter_startup_paths_are_protected(path):
     assert tte.is_protected_test_path(path)
 
@@ -176,7 +178,7 @@ def test_verifier_requires_independent_oracle_process(tmp_path, monkeypatch, env
 
 # ------------------------------------------------------------- F6 end-to-end (sandbox + key)
 
-@sandbox
+@pytest.mark.skipif(*sandbox.args, **sandbox.kwargs)  # the imported ``sandbox`` mark, spelled as a pytest mark
 @pytest.mark.parametrize("source", [FORGE_HOOK, FORGE_EMIT], ids=["config-hook-wrapper", "rebind-oracle-emit"])
 def test_sandboxed_in_process_forgery_is_never_signed(tmp_path, monkeypatch, source):
     """On 3c1d976 the runner signed a PASS attestation (verifiable) for a failing test."""
@@ -226,7 +228,7 @@ def test_verify_consumed_is_read_only_and_binds_the_exact_attestation(tmp_path, 
     (lambda kw: kw.__setitem__("base_sha", "9" * 40), TransitionError),
     (lambda kw: kw.__setitem__("run_id", kw["run_id"] + 1), TransitionError),
     (lambda kw: kw["test"]["attestation"]["statement"].__setitem__("base_tree", "a" * 40), TransitionError),
-])
+], ids=["proposal-content", "base-sha", "run-id", "statement-base-tree"])
 def test_verify_consumed_rejects_mismatched_publish_inputs(tmp_path, monkeypatch, mutate, exc, downstream_test_only_attestation):
     import copy
     aios, kwargs, _ = _case(tmp_path, monkeypatch)

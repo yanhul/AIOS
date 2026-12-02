@@ -14,6 +14,10 @@ TC = "tests/test_f7_case_inventory.py"
 SCI = "core/static_case_ids.py"
 TE = "tests/test_f7_evidence_integrity.py"
 EVT = "scripts/f7_evidence.py"
+TI = "tests/test_f7_02_run_isolation.py"
+RI = "core/run_isolation.py"
+SUP = "core/sandbox_supervisor.py"
+LAUNCH = "scripts/ci_repair_run_trusted_tests.py"
 MUTANTS = [
     # NOTE: removing only the --no-replace-objects flag is an EQUIVALENT mutant (the env var
     # GIT_NO_REPLACE_OBJECTS=1 gives the same protection); the protections are mutated together below.
@@ -88,6 +92,23 @@ MUTANTS = [
     ("EVIDENCE historical manifest accepted", EVT,
      '    if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:',
      "    if not isinstance(manifest, dict):", [TE]),
+    ("F7-02 executions share UID 65534 again", LAUNCH,
+     "            inv_uid, test_uid = run_isolation.allocate_ids(2)", "            inv_uid, test_uid = 65534, 65534",
+     [TI + "::test_concurrent_and_later_runs_are_isolated_from_each_other"]),
+    ("F7-02 host /tmp, /var/tmp, /dev/shm, /run shared again", RI,
+     'SHARED_TMP = ("/tmp", "/var/tmp", "/dev/shm", "/run")', "SHARED_TMP = ()",
+     [TI + "::test_concurrent_and_later_runs_are_isolated_from_each_other"]),
+    ("F7-02 runner checkout visible", LAUNCH, "        hide = _runner_paths(repo_root)", "        hide = []",
+     [TI + "::test_concurrent_and_later_runs_are_isolated_from_each_other"]),
+    ("F7-02 runner follows a swapped junit link", "core/trusted_test_evidence.py",
+     "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK",
+     [TI + "::test_runner_never_follows_a_swapped_junit_link"]),
+    ("F7-02 supervisor does not verify the worker seccomp filter", SUP,
+     '    if st.get("Seccomp") != ["2"]:', "    if False:",
+     [TI + "::test_supervisor_reports_a_worker_without_the_keyring_filter"]),
+    ("F7-02 orchestrator reuses the shared worker UID", "core/independent_oracle.py",
+     "        worker_uid = allocate_ids(1)[0]", "        worker_uid = WORKER_UID",
+     ["tests/test_f7_f6_independent_oracle.py::test_genuine_run_is_signed_by_separate_uid_and_every_binding_verifies"]),
     ("F7-RT-01 self-asserted attestation accepted (seen by seam tests)", "core/trusted_test_evidence.py",
      "    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
      "    return dict(st)\n    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
@@ -98,7 +119,16 @@ MUTANTS = [
      [T01]),
 ]
 # The two env/archive mutants are only meaningful together with the flag mutant: run them combined.
-COMBINED = [("F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+COMBINED = [("F7-02 keyring seccomp neither installed nor verified (supervisor + host-rootfs helper)",
+             [(SUP, "    _install_keyring_seccomp()\n", ""), (SUP, '    if st.get("Seccomp") != ["2"]:', "    if False:"),
+              (RI, "    install_keyring_seccomp(lib)\n", "")],
+             [TI + "::test_supervised_workers_with_the_same_uid_have_no_keyring_channel",
+              TI + "::test_concurrent_and_later_runs_are_isolated_from_each_other"]),
+            ("F7-02 host mounts left writable and the self-check removed",
+             [(RI, '        if point in rw_points or "ro" in opts:', "        if True:"),
+              (RI, "    if writable:\n        raise IsolationError", "    if False:\n        raise IsolationError")],
+             [TI + "::test_concurrent_and_later_runs_are_isolated_from_each_other"]),
+            ("F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
              [("core/blackbox_contract.py", '["git", "--no-replace-objects", "-c"', '["git", "-c"'),
               ("core/blackbox_contract.py", '"LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1"}', '"LANG": "C"}'),
               ("core/attestation_signer.py", '["git", "--no-replace-objects", "-c"', '["git", "-c"'),
