@@ -229,7 +229,7 @@ def test_oracle_started_under_another_uid_is_refused_by_the_signer(repo_factory,
     real = io.sandbox_run
 
     def swap(**kw):
-        if kw["uid"] == ORACLE_UID:
+        if any("oracle_main" in a for a in kw["argv_tail"]):  # the oracle launch (its UID is leased per run)
             kw["uid"] = 61099
         return real(**kw)
     monkeypatch.setattr(io, "sandbox_run", swap)
@@ -266,7 +266,7 @@ def probe(secret, trusted, cmdfile):
     res["net_ext"] = code(lambda: socket.create_connection(("1.1.1.1", 53), timeout=2).close())
     res["net_lo"] = code(lambda: socket.create_connection(("127.0.0.1", 22), timeout=2).close())
     res["env"] = sorted(os.environ)
-    res["uid"] = list(os.getresuid())
+    res["uid"] = ["DEDICATED" if 1100000000 <= u < 1900000000 else u for u in os.getresuid()]
     return res
 """
 FORK_BOMB = r"""
@@ -339,7 +339,7 @@ def test_worker_sees_no_host_filesystem_proc_sys_devices_network_or_secrets(repo
                   "net_ext": "ENETUNREACH", "net_lo": "ENETUNREACH",
                   "env": sorted(ws.build_config(run_token="x" * 8, uid=1, stage_dir="/", binds=[], argv_tail=[],
                                                 timeout=1)["env"]),
-                  "uid": [65534] * 3}
+                  "uid": ["DEDICATED"] * 3}  # F7-02: a leased per-run UID, never the shared 65534
         args = [str(secret), io.TRUSTED_CODE_ROOT + "/core/blackbox_contract.py", str(cmdfile)]
         repo = _probe_repo(repo_factory, [_contract("host", "probe", "probe", args, {"returns": expect})])
         r = sup.oracle_in_process(repo, {"probe.py": HOST_PROBE})
@@ -373,8 +373,10 @@ def test_resource_exhaustion_is_contained_and_never_passes(repo_factory):
     # Memory exhaustion: the cgroup kills the worker; no observation -> UNKNOWN, never PASS.
     assert got["memory"]["verdict"] == "UNKNOWN" and got["memory"]["observation"] is None, got["memory"]
     assert r["verdict"] != "PASS"
-    left = subprocess.run(["ps", "-u", str(io.WORKER_UID), "-o", "pid="], capture_output=True, text=True).stdout
-    assert left.strip() == "", f"worker-UID processes survived: {left}"
+    uids = sup.leased_since(t0)
+    assert uids, "the run used no dedicated worker UID"
+    left = sup.uid_processes(uids)
+    assert left == "", f"worker-UID processes survived: {left}"
 
 
 def test_detached_descendants_are_killed_with_the_worker(repo_factory):
@@ -383,8 +385,10 @@ def test_detached_descendants_are_killed_with_the_worker(repo_factory):
     r = sup.oracle_in_process(repo, {"det.py": DETACH}, timeout=20)
     assert time.time() - t0 < 30
     assert sup.by_id(r)["detach"]["verdict"] == "PASS", r
-    left = subprocess.run(["ps", "-u", str(io.WORKER_UID), "-o", "pid=,args="], capture_output=True, text=True)
-    assert left.stdout.strip() == "", f"detached descendant survived: {left.stdout}"
+    uids = sup.leased_since(t0)
+    assert uids, "the run used no dedicated worker UID"
+    left = sup.uid_processes(uids)
+    assert left == "", f"detached descendant survived: {left}"
 
 
 def _stub_dirs(tmp_path):
@@ -857,6 +861,7 @@ def _limits(monkeypatch, name, **over):
 @pytest.mark.parametrize("scenario", ["pass", "fail", "unknown-white-box", "timeout", "worker-crash",
                                       "oracle-crash", "signer-crash", "partial-init"])
 def test_cleanup_is_verified_after_every_outcome(repo_factory, monkeypatch, tmp_path, scenario):
+    t_start = time.time()
     extra = {"tests/test_calc.py": "def test_x():\n    assert True\n"} if scenario == "unknown-white-box" else None
     repo = repo_factory(extra=extra)
     files = {"pass": {"calc.py": FIXED}, "fail": {"calc.py": BUGGY + "\n"},
@@ -886,5 +891,4 @@ def test_cleanup_is_verified_after_every_outcome(repo_factory, monkeypatch, tmp_
             assert "attestation" not in out, out
     assert os.listdir(tmp_path) == [], f"residue after {scenario}: {os.listdir(tmp_path)}"
     assert os.listdir(repo.top / "blockers") == []
-    assert subprocess.run(["ps", "-u", str(io.WORKER_UID), "-o", "pid="], capture_output=True,
-                          text=True).stdout.strip() == ""
+    assert sup.uid_processes(sup.leased_since(t_start)) == ""

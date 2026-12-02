@@ -170,7 +170,7 @@ def sandbox_run(*, parent, uid: int, binds, argv_tail, stdin_bytes: bytes, max_s
     return ws.run_sandboxed(cfg, stdin_bytes=stdin_bytes, max_stdout=max_stdout)
 
 
-def run_worker(python, worker_dir, tree, scratch, pytest_args, timeout, *, worker_uid=WORKER_UID) -> dict:
+def run_worker(python, worker_dir, tree, scratch, pytest_args, timeout, *, worker_uid: int) -> dict:
     """One pytest-mode worker (candidate interpreter computes the verdict: CANDIDATE provenance)."""
     nonce = secrets.token_hex(32)
     run = sandbox_run(parent=scratch, uid=worker_uid, binds=[[tree, CAND], [worker_dir, STUB]],
@@ -184,7 +184,7 @@ def run_worker(python, worker_dir, tree, scratch, pytest_args, timeout, *, worke
 def run_blackbox_case(request: Mapping, case: Mapping) -> dict:
     """One black-box worker. Returns the raw run (bytes + verified sandbox status) and its nonce."""
     nonce = secrets.token_hex(32)
-    run = sandbox_run(parent=request["scratch"], uid=request.get("worker_uid", WORKER_UID),
+    run = sandbox_run(parent=request["scratch"], uid=request["worker_uid"],
                       binds=[[request["candidate_tree_dir"], CAND], [request["worker_dir"], STUB]],
                       argv_tail=[f"{STUB}/{bc.WORKER_STUB}", CAND],
                       stdin_bytes=bc.worker_request(case, nonce), max_stdout=bc.MAX_RESPONSE_BYTES,
@@ -348,7 +348,7 @@ def _oracle_header(request: Mapping, schema: str, policy: Mapping) -> dict:
     return {"schema": schema, "run_nonce": request["run_nonce"],
             "oracle": {"identity": ORACLE_IDENTITY, "uid": os.geteuid(), "isolation": ORACLE_ISOLATION,
                        "verdict_engine": "TRUSTED_ORACLE_INTERPRETER"},
-            "worker": {**policy, "uid": int(request.get("worker_uid", WORKER_UID))},
+            "worker": {**policy, "uid": int(request["worker_uid"])},
             "tested": dict(request["tested"])}
 
 
@@ -438,9 +438,12 @@ def run_oracle(request: Mapping) -> dict:
     """Run pytest-mode workers (sandboxed) and evaluate them in THIS process."""
     timeout = float(request.get("timeout", 300))
     args = (request["python"], request["worker_dir"])
-    inv_run = run_worker(*args, request["base_tree_dir"], request["scratch"], ["--collect-only"], timeout)
+    uid = request["worker_uid"]
+    inv_run = run_worker(*args, request["base_tree_dir"], request["scratch"], ["--collect-only"], timeout,
+                         worker_uid=uid)
     inv = evaluate_worker(inv_run, None)
-    runs = [{"nodeid": n, "run": run_worker(*args, request["candidate_tree_dir"], request["scratch"], [n], timeout)}
+    runs = [{"nodeid": n, "run": run_worker(*args, request["candidate_tree_dir"], request["scratch"], [n], timeout,
+                                            worker_uid=uid)}
             for n in inv.get("nodeids", [])]
     return evaluate_pytest_runs({**request, "inventory_run": inv_run, "test_runs": runs})
 
@@ -560,9 +563,36 @@ def _identity_prerequisites(ids: sid.Identities, repo: str, key_path: str, state
         sid.check_not_writable_by([parent], [ids.oracle_uid, ids.worker_uid], what="signer material location")
 
 
+def _isolation_cli(*args: str) -> subprocess.CompletedProcess:
+    import subprocess
+    from . import run_isolation
+    prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    return subprocess.run(prefix + [sys.executable, "-I", run_isolation.__file__, *args], capture_output=True, text=True)
+
+
+def _run_uids(worker_uid, oracle_uid) -> tuple[int, int]:
+    """(worker, oracle) UIDs for one run; IdentityRefusal (BLOCKED) for anything but fresh leases."""
+    missing = [u for u in (worker_uid, oracle_uid) if u is None]
+    leased = []
+    if missing:
+        p = _isolation_cli("--lease", str(len(missing)))
+        if p.returncode != 0:
+            raise sid.IdentityRefusal(f"cannot lease run UIDs: {p.stderr.strip()[-200:]}")
+        leased = json.loads(p.stdout)
+    out = []
+    for given in (worker_uid, oracle_uid):
+        uid = leased.pop(0) if given is None else given
+        p = _isolation_cli("--consume", str(uid)) if isinstance(uid, int) and not isinstance(uid, bool) else None
+        if p is None or p.returncode != 0:
+            reason = p.stderr.strip()[-200:] if p is not None else f"UID {uid!r} is not an integer"
+            raise sid.IdentityRefusal(f"run UID {uid!r} refused: {reason}")
+        out.append(uid)
+    return out[0], out[1]
+
+
 def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, base_sha: str,
                                    proposal_paths: Sequence[str], signer_key_path: str, signer_state_dir: str,
-                                   signer_uid: int = DEFAULT_SIGNER_UID, oracle_uid: int = DEFAULT_ORACLE_UID,
+                                   signer_uid: int = DEFAULT_SIGNER_UID, oracle_uid: int | None = None,
                                    worker_uid: int | None = None, key_custody: str,
                                    timeout: float = 300, now: float | None = None, mode: str = "blackbox",
                                    blocker_dir: str | None = None, work_parent: str | None = None,
@@ -572,11 +602,14 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
     from .repair_reconcile import patch_digest
     if mode not in ("pytest", "blackbox"):
         raise OracleError("unknown oracle mode")
-    if worker_uid is None:
-        # F7-02: a dedicated worker UID per run. Same-UID workers of concurrent runs share per-UID kernel
-        # state (RLIMIT_NPROC accounting, keyrings, inotify/mqueue quotas) and could interfere.
-        from .run_isolation import allocate_ids
-        worker_uid = allocate_ids(1)[0]
+    # F7-02: worker and oracle UIDs are dedicated to this run: freshly leased (atomic, never reused) by
+    # default; an explicitly supplied UID is accepted only if it is an unused lease (single use). Same-UID
+    # processes of concurrent runs share per-UID kernel state (RLIMIT_NPROC, keyrings, quotas).
+    try:
+        worker_uid, oracle_uid = _run_uids(worker_uid, oracle_uid)
+    except sid.IdentityRefusal as exc:
+        return {"oracle": None, "blocked_reason": str(exc), "cleanup": None,
+                "identities": {"oracle_uid": oracle_uid, "signer_uid": signer_uid, "worker_uid": worker_uid}}
     ids = sid.Identities(oracle_uid=oracle_uid, signer_uid=signer_uid, worker_uid=worker_uid)
     try:
         _identity_prerequisites(ids, repo, signer_key_path, signer_state_dir)

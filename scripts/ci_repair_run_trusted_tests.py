@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 from pathlib import Path
 import stat
 import subprocess
@@ -149,7 +150,8 @@ def main() -> int:
             # F7-02: each execution gets a dedicated, otherwise unused UID/GID (never the shared 65534)
             # and write access only to its own trees, HOME and TMPDIR. The oracle plugin directory
             # stays runner-owned and is mounted read-only.
-            inv_uid, test_uid = run_isolation.allocate_ids(2)
+            _privileged_isolation("--sweep-cgroups")  # crash recovery: empty cgroups of killed runners
+            inv_uid, test_uid = _lease_ids(2)
             for d in (base_root, test_root, home, tmp, inv_home, inv_tmp):
                 os.chmod(d, 0o700)
             for uid, dirs in ((inv_uid, (base_root, inv_home, inv_tmp)), (test_uid, (test_root, home, tmp))):
@@ -160,7 +162,7 @@ def main() -> int:
             base_env = _trusted_test_env(test_root=base_root, home=inv_home, tmp=inv_tmp,
                                          run_id=run_id, repository=repository)
             inv_run = tte.run_pytest_with_oracle(
-                _launch_prefix(require_sandbox, base_env, uid=inv_uid, cwd=base_root, hide=hide,
+                _launch_prefix(require_sandbox, base_env, uid=inv_uid, cwd=base_root, hide=hide, timeout=300,
                                binds=[(base_root, True), (inv_home, True), (inv_tmp, True), (oracle_dir, False)]),
                 python=sys.executable, cwd=base_root,
                 env=base_env, oracle_dir=oracle_dir, extra_args=["--collect-only"], timeout=300)
@@ -171,15 +173,21 @@ def main() -> int:
             test_env = _trusted_test_env(test_root=test_root, home=home, tmp=tmp,
                                          run_id=run_id, repository=repository)
             run = tte.run_pytest_with_oracle(
-                _launch_prefix(require_sandbox, test_env, uid=test_uid, cwd=test_root, hide=hide,
+                _launch_prefix(require_sandbox, test_env, uid=test_uid, cwd=test_root, hide=hide, timeout=900,
                                binds=[(test_root, True), (home, True), (tmp, True), (oracle_dir, False)]),
                 python=sys.executable, cwd=test_root,
                 env=test_env, oracle_dir=oracle_dir, junit_path=tmp / "junit.xml", timeout=900)
+            for r_ in (inv_run, run):
+                if r_.get("output_truncated"):
+                    unknown_reasons.append("candidate output exceeded the bound and was truncated: UNKNOWN")
             completion = tte.evaluate_completion(
                 records=run["records"], base_inventory=base_inventory, returncode=run["returncode"],
                 timed_out=run["timed_out"], junit_xml=run["junit_xml"])
         finally:
             if require_sandbox:
+                for token in _CGROUP_TOKENS:
+                    _remove_cgroup(token, unknown_reasons)
+                _CGROUP_TOKENS.clear()
                 # Restore ownership so TemporaryDirectory can securely remove the tree.
                 owner = f"{os.getuid()}:{os.getgid()}"
                 subprocess.run(["sudo", "-n", "chown", "-R", owner, str(base_root),
@@ -197,6 +205,11 @@ def main() -> int:
         "filesystem": ("PRIVATE_TMP_RUNNER_PATHS_HIDDEN_HOST_READ_ONLY" if require_sandbox
                        else "NOT_ISOLATED"),
         "kernel_keyrings": "SECCOMP_DENIED" if require_sandbox else "NOT_ISOLATED",
+        "namespaces": list(run_isolation.NAMESPACES) if require_sandbox else [],
+        "uid_lease": "ATOMIC_NEVER_REUSED" if require_sandbox else "NONE",
+        "resource_limits": ({k: run_isolation.DEFAULT_LIMITS[k] for k in ("pids", "memory_bytes", "fsize_bytes")}
+                            if require_sandbox else "NONE"),
+        "runner_death": "CANDIDATE_TREE_KILLED" if require_sandbox else "NOT_ENFORCED",
         # F7: the completion oracle shares the candidate interpreter; never claim otherwise.
         "oracle_isolation": tte.ORACLE_ISOLATION_THIS_RUNNER,
     }
@@ -252,8 +265,38 @@ def _runner_paths(repo_root: Path) -> list[str]:
     return out
 
 
+_CGROUP_TOKENS: list[str] = []
+
+
+def _privileged_isolation(*args: str) -> subprocess.CompletedProcess:
+    prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    return subprocess.run(prefix + [sys.executable, "-I", run_isolation.__file__, *args],
+                          capture_output=True, text=True)
+
+
+def _lease_ids(count: int) -> list[int]:
+    """Fresh, never-reused UIDs from the root-owned lease registry (atomic; see core/run_isolation.py)."""
+    p = _privileged_isolation("--lease", str(count))
+    if p.returncode != 0:
+        raise SystemExit(f"cannot lease sandbox UIDs: {p.stderr.strip()[-300:]}")
+    ids = json.loads(p.stdout)
+    if len(ids) != count or len(set(ids)) != count:
+        raise SystemExit("UID lease returned an unexpected result")
+    return ids
+
+
+def _remove_cgroup(token: str, reasons: list[str]) -> None:
+    p = _privileged_isolation("--remove-cgroup", token)
+    if p.returncode != 0:
+        reasons.append(f"sandbox cgroup {token} could not be removed: {p.stdout.strip()[-200:]}")
+
+
+def _host_namespaces() -> dict[str, str]:
+    return {ns: os.readlink(f"/proc/self/ns/{ns}") for ns in run_isolation.NAMESPACES}
+
+
 def _launch_prefix(require_os_sandbox: bool, env: dict[str, str], *, uid: int = 0, cwd=None,
-                   binds=(), hide=()) -> list[str]:
+                   binds=(), hide=(), timeout: float = 900, limits=None) -> list[str]:
     if not require_os_sandbox:
         return []
     # The trusted-test process receives a dedicated UID, a PID, network and mount namespace with a
@@ -264,13 +307,18 @@ def _launch_prefix(require_os_sandbox: bool, env: dict[str, str], *, uid: int = 
         for h in hide:
             if os.path.realpath(str(b)) == h or os.path.realpath(str(b)).startswith(h + "/"):
                 raise SystemExit(f"sandbox directory {b} lies inside hidden runner path {h}")
-    cfg = {"cwd": str(cwd), "hide": list(hide),
+    token = secrets.token_hex(12)
+    _CGROUP_TOKENS.append(token)
+    cfg = {"cwd": str(cwd), "hide": list(hide), "uid": int(uid), "timeout": float(timeout),
+           "cgroup_token": token, "host_namespaces": _host_namespaces(), "limits": dict(limits or {}),
            "binds": [{"path": os.path.realpath(str(b)), "writable": bool(w)} for b, w in binds]}
+    # F7-02: every namespace (IPC and UTS included) is private; the helper stays PID 1, drops the
+    # candidate to ``uid`` itself, verifies it from outside, enforces cgroup pid/memory limits and kills
+    # the whole tree when the runner disappears (see core/run_isolation.py).
     return [
         "sudo", "-n", "env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={env['HOME']}",
-        "unshare", "--mount", "--net", "--pid", "--mount-proc", "--fork",
+        "unshare", "--mount", "--net", "--pid", "--ipc", "--uts", "--mount-proc", "--fork",
         sys.executable, "-I", run_isolation.__file__, json.dumps(cfg, sort_keys=True), "--",
-        "setpriv", f"--reuid={int(uid)}", f"--regid={int(uid)}", "--clear-groups",
     ]
 
 

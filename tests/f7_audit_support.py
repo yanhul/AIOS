@@ -150,6 +150,28 @@ def work_dir(prefix="aios-bb-run-") -> Path:
     return work
 
 
+def leased_since(t0: float) -> list[int]:
+    """UIDs leased (core/run_isolation.py registry) at or after ``t0``: the dedicated run UIDs of a test."""
+    from core import run_isolation as ri
+    out = []
+    for p in Path(ri.LEASE_DIR).iterdir():
+        if p.name.isdigit() and p.stat().st_mtime >= t0 - 1:
+            out.append(int(p.name))
+    return out
+
+
+def uid_processes(uids) -> str:
+    """``ps`` lines of any process running as one of ``uids`` (empty string: none)."""
+    lines = []
+    for uid in uids:
+        r = subprocess.run(["ps", "-u", str(uid), "-o", "pid=,args="], capture_output=True, text=True)
+        lines.append(r.stdout.strip())
+    return "\n".join(x for x in lines if x)
+
+
+LAST_WORKER_UID = None
+
+
 def raw_blackbox(repo, files, timeout=30, work=None):
     """Run sandboxed black-box workers for the repo's contracts. Returns (contracts, raw runs, work)."""
     work = work or work_dir()
@@ -157,8 +179,11 @@ def raw_blackbox(repo, files, timeout=30, work=None):
     worker_dir = work / "worker"
     io.install_worker_files(worker_dir)
     contracts = bc.load_from_git(str(repo.repo), repo.base)
+    from core.run_isolation import lease_ids
+    global LAST_WORKER_UID
+    LAST_WORKER_UID = lease_ids(1)[0]  # F7-02: a dedicated worker UID per run
     req = {"candidate_tree_dir": str(cand), "worker_dir": str(worker_dir), "scratch": str(work),
-           "timeout": timeout}
+           "timeout": timeout, "worker_uid": LAST_WORKER_UID}
     raw = [{"case_id": c["case_id"], "run": io.run_blackbox_case(req, c)} for c in contracts["cases"]]
     return contracts, raw, work
 
@@ -173,6 +198,7 @@ def oracle_in_process(repo, files, timeout=30, run_nonce="a" * 64):
         return io.run_blackbox_oracle({
             "worker_dir": str(worker_dir), "candidate_tree_dir": str(cand), "scratch": str(work),
             "timeout": timeout, "run_nonce": run_nonce, "repo": str(repo.repo),
+            "worker_uid": __import__("core.run_isolation", fromlist=["lease_ids"]).lease_ids(1)[0],
             "tested": {"base_sha": repo.base, "patch_digest": patch_of(files)}})
     finally:
         rm_work(work)
@@ -218,7 +244,7 @@ def signing_request(repo, files, result_mutator=None, raw_mutator=None):
         decoded = [{"case_id": e["case_id"], "run": io.decode_run(e["run"])} for e in encoded]
         result = io.evaluate_blackbox_runs({"run_nonce": run_nonce, "tested": {"base_sha": repo.base,
                                                                                "patch_digest": patch_of(files)},
-                                            "worker_uid": io.WORKER_UID, "contracts": contracts,
+                                            "worker_uid": LAST_WORKER_UID, "contracts": contracts,
                                             "runs": decoded})
         result["oracle"]["uid"] = ORACLE_UID  # as in production: evaluated under the oracle UID
         if result_mutator:
@@ -227,7 +253,8 @@ def signing_request(repo, files, result_mutator=None, raw_mutator=None):
             raw_mutator(encoded)
         req = {"run_nonce": run_nonce, "repository": "o/r", "run_id": 5, "base_sha": repo.base,
                "repo": str(repo.repo), "proposal_paths": [str(prop)], "key_path": str(kp), "state_dir": str(state),
-               "key_custody": "TEST_ONLY", "now": None, "identities": IDS.as_dict(), "mode": "blackbox",
+               "key_custody": "TEST_ONLY", "now": None, "mode": "blackbox",
+               "identities": {**IDS.as_dict(), "worker_uid": LAST_WORKER_UID},
                "envelope": {"type": io.ENVELOPE_TYPE, "result": result}, "raw_runs": encoded}
         return req, keyring, work
     except BaseException:

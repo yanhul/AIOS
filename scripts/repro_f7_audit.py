@@ -150,7 +150,8 @@ def f02(mode, top):
         wd = work / "worker"
         io.install_worker_files(wd)
         req = {"python": sys.executable, "worker_dir": str(wd), "candidate_tree_dir": str(cand), "timeout": 30,
-               "run_nonce": "a" * 64, "repo": str(repo), "tested": {"base_sha": base, "patch_digest": "x"}}
+               "run_nonce": "a" * 64, "repo": str(repo), "tested": {"base_sha": base, "patch_digest": "x"},
+               "worker_uid": __import__("core.run_isolation", fromlist=["lease_ids"]).lease_ids(1)[0]}
         if mode == "vulnerable":
             scratch = work / "scratch"
             scratch.mkdir(mode=0o711)

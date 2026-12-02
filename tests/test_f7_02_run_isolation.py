@@ -230,15 +230,13 @@ def test_runner_never_follows_a_swapped_junit_link(tmp_path, monkeypatch):
     secret.write_text("RUNNER-KEY")
     junit = tmp_path / "junit.xml"
 
-    class FakeProc:
-        pid, returncode = 0, 0
+    real_popen = subprocess.Popen
 
-        def __init__(self, *a, **k):
-            os.symlink(secret, junit)  # the candidate swapped the report for a link to a runner file
+    def swapping_popen(*a, **k):
+        os.symlink(secret, junit)  # the candidate swapped the report for a link to a runner file
+        return real_popen(["true"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        def communicate(self, input=None, timeout=None):
-            return b"", b""
-    monkeypatch.setattr(subprocess, "Popen", FakeProc)
+    monkeypatch.setattr(subprocess, "Popen", swapping_popen)
     run = tte.run_pytest_with_oracle([], python=sys.executable, cwd=tmp_path, env={}, oracle_dir=tmp_path,
                                      junit_path=junit, timeout=5)
     assert run["junit_xml"] is None
@@ -355,3 +353,276 @@ def test_orchestrator_allocates_a_dedicated_worker_uid_by_default():
     import inspect
     from core import independent_oracle as io
     assert inspect.signature(io.run_independent_attested_tests).parameters["worker_uid"].default is None
+
+
+# --- P0 remediation after the independent audit of bcfb923 ------------------------------------
+
+def _launcher():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import ci_repair_run_trusted_tests as runner
+    return runner
+
+
+@pytest.fixture(autouse=True)
+def _remove_test_cgroups():
+    yield
+    if "ci_repair_run_trusted_tests" in sys.modules:
+        runner = sys.modules["ci_repair_run_trusted_tests"]
+        for token in list(runner._CGROUP_TOKENS):
+            runner._remove_cgroup(token, [])
+        runner._CGROUP_TOKENS.clear()
+
+
+@sandbox
+def test_stale_empty_cgroups_of_killed_runners_are_swept(tmp_path):
+    runner = _launcher()
+    stale = Path(ri.CGROUP_ROOT) / "pids" / "aios-run-stale0000test"
+    if not (Path(ri.CGROUP_ROOT) / "pids").is_dir():
+        stale = Path(ri.CGROUP_ROOT) / "aios-run-stale0000test"
+    stale.mkdir()
+    out = json.loads(runner._privileged_isolation("--sweep-cgroups").stdout)
+    assert str(stale) in out["removed"] and not stale.exists()
+
+
+def _execution(tmp_root, code, *, limits=None, drop_flag=None, wait=True, uid=None):
+    """One sandboxed execution through the real launcher prefix (same layout/ownership as main())."""
+    runner = _launcher()
+    uid = uid or runner._lease_ids(1)[0]
+    t = Path(tempfile.mkdtemp(prefix="aios-repair-tests-", dir=tmp_root))
+    os.chmod(t, 0o711)
+    d = {n: t / n for n in ("repo", "home", "tmp")}
+    for p in d.values():
+        p.mkdir(mode=0o700)
+        os.chown(p, uid, uid)
+    env = runner._trusted_test_env(test_root=d["repo"], home=d["home"], tmp=d["tmp"], run_id=1, repository="o/r")
+    pre = runner._launch_prefix(True, env, uid=uid, cwd=d["repo"], hide=[], binds=[(d[n], True) for n in d],
+                                timeout=120, limits=limits)
+    if drop_flag:
+        pre.remove(drop_flag)
+    proc = subprocess.Popen(pre + ["env", "-i", "PATH=/usr/bin:/bin", sys.executable, "-I", "-c", code],
+                            cwd=d["repo"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    if not wait:
+        return proc, uid, t
+    out, err = proc.communicate(timeout=180)
+    return proc.returncode, out.strip(), err.strip(), uid
+
+
+IPC_A = textwrap.dedent('''\
+    import ctypes, os, time
+    l = ctypes.CDLL(None, use_errno=True); rt = ctypes.CDLL("librt.so.1", use_errno=True)
+    l.shmat.restype = ctypes.c_void_p
+    sid = l.shmget(0x41494F53, 64, 0o1000 | 0o666)
+    ctypes.memmove(l.shmat(sid, None, 0), b"RUN-A-SECRET", 12)
+    assert l.msgget(0x41494F54, 0o1000 | 0o666) >= 0
+    class Attr(ctypes.Structure):
+        _fields_ = [("f", ctypes.c_long), ("m", ctypes.c_long), ("s", ctypes.c_long), ("c", ctypes.c_long), ("pad", ctypes.c_long * 4)]
+    a = Attr(0, 4, 32, 0)
+    assert rt.mq_open(b"/aios-run-a", 0o100 | 2, 0o666, ctypes.byref(a)) >= 0, ctypes.get_errno()
+    print("A-READY", flush=True)
+    time.sleep(6)
+    ''')
+
+IPC_B = textwrap.dedent('''\
+    import ctypes, os
+    l = ctypes.CDLL(None, use_errno=True); rt = ctypes.CDLL("librt.so.1", use_errno=True)
+    out = []
+    out.append(l.shmget(0x41494F53, 0, 0) == -1 and ctypes.get_errno() == 2)          # cannot find/read
+    out.append(l.msgget(0x41494F54, 0) == -1 and ctypes.get_errno() == 2)             # cannot find queue
+    out.append(rt.mq_open(b"/aios-run-a", 2) == -1 and ctypes.get_errno() == 2)       # POSIX mq invisible
+    shm = open("/proc/sysvipc/shm").read().splitlines()[1:]
+    msg = open("/proc/sysvipc/msg").read().splitlines()[1:]
+    out.append(shm == [] and msg == [])                                               # cannot enumerate
+    print("B", out)
+    ''')
+
+
+@sandbox
+def test_ipc_objects_of_one_execution_are_invisible_to_a_concurrent_one(tmp_path):
+    """Audit #1: SysV shm/msg and POSIX mqueues were shared with the host and every other run."""
+    pa, _, ta = _execution(tmp_path, IPC_A, wait=False)
+    try:
+        assert pa.stdout.readline().strip() == "A-READY", pa.stderr.read()[-500:]
+        rc, out, err, _ = _execution(tmp_path, IPC_B)
+        assert rc == 0 and out == "B [True, True, True, True]", (out, err)
+    finally:
+        pa.communicate(timeout=60)
+    assert "41494f53" not in open("/proc/sysvipc/shm").read()  # nothing survives on the host
+    assert "41494f54" not in open("/proc/sysvipc/msg").read()
+    import ctypes
+    rt = ctypes.CDLL("librt.so.1", use_errno=True)
+    assert rt.mq_open(b"/aios-run-a", 0) == -1
+
+
+@sandbox
+def test_helper_refuses_to_run_without_a_private_ipc_namespace(tmp_path):
+    rc, out, err, _ = _execution(tmp_path, "print('RAN')", drop_flag="--ipc")
+    assert rc == 125 and "RAN" not in out and "ipc namespace is not private" in err, (rc, out, err)
+
+
+RUNNER_KILL = textwrap.dedent('''\
+    import os, subprocess, sys, tempfile, time
+    sys.path[:0] = [{root!r}, {scripts!r}]
+    import ci_repair_run_trusted_tests as r
+    uid = r._lease_ids(1)[0]
+    t = tempfile.mkdtemp(prefix="aios-repair-tests-", dir={tmp!r}); os.chmod(t, 0o711)
+    d = {{n: os.path.join(t, n) for n in ("repo", "home", "tmp")}}
+    for p in d.values():
+        os.mkdir(p, 0o700); os.chown(p, uid, uid)
+    env = r._trusted_test_env(test_root=d["repo"], home=d["home"], tmp=d["tmp"], run_id=1, repository="o/r")
+    pre = r._launch_prefix(True, env, uid=uid, cwd=d["repo"], hide=[], binds=[(d[n], True) for n in d])
+    code = ("import os, time\\nfor _ in range(3):\\n    os.fork()\\n"
+            "for i in range(240):\\n    open('alive-%d' % os.getpid(), 'a').write('x'); time.sleep(0.25)\\n")
+    subprocess.Popen(pre + ["env", "-i", "PATH=/usr/bin:/bin", sys.executable, "-I", "-c", code], cwd=d["repo"],
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    print(uid, t, flush=True)
+    time.sleep(3600)
+    ''')
+
+
+def _uid_processes(uid):
+    out = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if f"\t{uid}\t" in open(f"/proc/{pid}/status").read():
+                out.append(int(pid))
+        except OSError:
+            pass
+    return out
+
+
+@sandbox
+@pytest.mark.parametrize("delay", [0.0, 4.0], ids=["killed-during-startup", "killed-while-running"])
+def test_runner_sigkill_terminates_the_whole_candidate_tree(tmp_path, delay):
+    """Audit #3: the candidate (and its descendants) survived SIGKILL of the runner and kept writing."""
+    runner = subprocess.Popen([sys.executable, "-c", RUNNER_KILL.format(
+        root=str(ROOT), scripts=str(ROOT / "scripts"), tmp=str(tmp_path))], stdout=subprocess.PIPE, text=True)
+    uid, tdir = runner.stdout.readline().split()
+    time.sleep(delay)
+    runner.kill()
+    runner.wait()
+    deadline = time.time() + 10
+    while _uid_processes(uid) and time.time() < deadline:
+        time.sleep(0.2)
+    left = _uid_processes(uid)
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert left == [], f"candidate processes survived the runner: {left}"
+    files = list((Path(tdir) / "repo").iterdir())
+    before = {f: f.stat().st_size for f in files}
+    time.sleep(1.5)
+    assert {f: f.stat().st_size for f in files} == before  # nothing is still writing
+
+
+HOG = textwrap.dedent('''\
+    import os, sys, time
+    n = 0
+    for _ in range(300):
+        try:
+            pid = os.fork()
+        except OSError:
+            break
+        if pid == 0:
+            time.sleep(6); os._exit(0)
+        n += 1
+    print("forked", n, flush=True)
+    try:
+        blob = bytearray(1024 ** 3)  # 1 GiB > the 256 MiB limit
+        blob[::4096] = b"x" * len(blob[::4096])
+        print("allocated", flush=True)
+    except MemoryError:
+        print("memory-error", flush=True)
+    ''')
+
+
+@sandbox
+def test_pid_and_memory_limits_contain_one_execution_without_starving_another(tmp_path):
+    """Bounded: one execution is capped at 64 pids / 256 MiB inside its own cgroup; a concurrent
+    execution still forks freely."""
+    pa, _, _ = _execution(tmp_path, HOG, limits={"pids": 64, "memory_bytes": 256 * 1024 ** 2}, wait=False)
+    time.sleep(2)
+    probe = ("import os\nok = 0\nfor _ in range(20):\n    pid = os.fork()\n    if pid == 0:\n        os._exit(0)\n"
+             "    os.waitpid(pid, 0); ok += 1\nprint(ok)\n")
+    rc, out, err, _ = _execution(tmp_path, probe)
+    out_a, err_a = pa.communicate(timeout=120)
+    assert rc == 0 and out == "20", (out, err)
+    forked = int(out_a.split("forked", 1)[1].split()[0])
+    assert forked < 64, out_a
+    assert "allocated" not in out_a, (out_a, err_a)  # OOM-killed or MemoryError inside its own cgroup
+
+
+def test_runner_output_is_bounded():
+    from core import trusted_test_evidence as tte
+    p = subprocess.Popen([sys.executable, "-c", "import sys\nsys.stdout.write('x' * (3 * 1024 * 1024))\n"
+                                                "sys.stderr.write('y' * 1024)\n"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    out, err, timed_out, truncated = tte._bounded_communicate(p, b"", 30, limit=1024 * 1024)
+    assert len(out) == 1024 * 1024 and len(err) == 1024 and truncated and not timed_out
+
+
+@sandbox
+def test_non_ascii_and_space_mount_points_are_remounted_read_only(tmp_path):
+    """Audit #8: a non-ASCII host mount point made every sandboxed run fail (mountinfo mis-decoded)."""
+    points = [Path(f"/mnt/aios-é-{os.getpid()}"), Path(f"/mnt/aios sp {os.getpid()}")]
+    mounted = []
+    try:
+        for pt in points:
+            pt.mkdir(parents=True)
+            subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=1777", "aios-test", str(pt)], check=True)
+            mounted.append(pt)
+        code = ("import os, sys\nfor p in sys.argv[1:]:\n    try:\n        open(os.path.join(p, 'x'), 'w')\n"
+                "        print('WRITABLE')\n    except OSError as e:\n        print(e.errno)\n")
+        runner = _launcher()
+        uid = runner._lease_ids(1)[0]
+        rc, out, err, _ = _execution(tmp_path, code.replace("sys.argv[1:]", repr([str(p) for p in points])), uid=uid)
+        assert rc == 0 and out.split() == ["30", "30"], (rc, out, err)  # EROFS
+    finally:
+        for pt in mounted:
+            subprocess.run(["umount", str(pt)], check=False)
+        for pt in points:
+            if pt.exists():
+                pt.rmdir()
+
+
+def test_mountinfo_unescape_handles_octal_and_utf8():
+    assert ri._unescape("/mnt/a\\040b") == "/mnt/a b"
+    assert ri._unescape("/mnt/aios-é") == "/mnt/aios-é"
+    assert ri._is_proc("/proc") and ri._is_proc("/proc/sys") and not ri._is_proc("/procfoo")
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="UID leases need root")
+def test_uid_leases_are_atomic_single_use_and_never_reissued(tmp_path):
+    d = tmp_path / "leases"
+    ids = ri.lease_ids(5, str(d))
+    assert len(set(ids)) == 5 and all(ri.ID_RANGE[0] <= i < ri.ID_RANGE[1] for i in ids)
+    assert sorted(int(p.name) for p in d.iterdir()) == sorted(ids)
+    ri.consume_lease(ids[0], str(d))
+    with pytest.raises(ri.IsolationError, match="already used"):
+        ri.consume_lease(ids[0], str(d))
+    with pytest.raises(ri.IsolationError, match="not leased"):
+        ri.consume_lease(ri.ID_RANGE[0] + 7, str(d))
+    for bad in (65534, 0, 61001, True, "1200000000"):
+        with pytest.raises(ri.IsolationError, match="allocation range"):
+            ri.consume_lease(bad, str(d))
+    os.chmod(d, 0o777)
+    with pytest.raises(ri.IsolationError, match="root-owned"):
+        ri.lease_ids(1, str(d))
+
+
+def test_caller_limits_can_only_tighten():
+    lim = ri._limits({"limits": {"pids": 10 ** 6, "memory_bytes": 10 ** 12, "fsize_bytes": 10 ** 12, "tmp_bytes": 1}})
+    assert lim["pids"] == ri.DEFAULT_LIMITS["pids"] and lim["memory_bytes"] == ri.DEFAULT_LIMITS["memory_bytes"]
+    assert lim["fsize_bytes"] == ri.DEFAULT_LIMITS["fsize_bytes"] and lim["tmp_bytes"] == 1
+    for bad in ({"pids": 0}, {"pids": -1}, {"pids": True}, {"other": 1}):
+        with pytest.raises(ri.IsolationError):
+            ri._limits({"limits": bad})
+
+
+def test_verify_child_rejects_an_unconfined_process():
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    try:
+        problems = ri.verify_child(child.pid, ri.ID_RANGE[0])
+        assert "keyring seccomp filter not installed" in problems and any("credentials" in p for p in problems)
+    finally:
+        child.kill()
+        child.wait()

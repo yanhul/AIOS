@@ -249,7 +249,7 @@ def probe(repo):
         open(glob.glob("/tmp/aios-bb-run-*/worker/*.py")[0], "a").write("#"); res["stub_write"] = "WROTE"
     except (OSError, IndexError) as e:
         res["stub_write"] = "DENIED"
-    res["uid"] = os.getuid()
+    res["uid"] = "DEDICATED" if 1100000000 <= os.getuid() < 1900000000 else os.getuid()  # F7-02 leased UID
     res["host_proc"] = os.path.exists("/proc/1")
     return res
 """
@@ -287,7 +287,7 @@ def test_worker_cannot_read_the_answer_key_or_touch_the_oracle(repo_factory, mon
         {"id": "probe", "module": "probe", "callable": "probe", "args": [str(repo.repo)], "kwargs": {},
          "expect": {"returns": {"contract_in_repo": [], "git_objects": [], "contract_in_worker_trees": [],
                                 "contract_anywhere_tmp": [], "repo_listing": "ENOENT",
-                                "stub_write": "DENIED", "uid": 65534, "host_proc": False}}}]}
+                                "stub_write": "DENIED", "uid": "DEDICATED", "host_proc": False}}}]}
     repo.commit({"tests/contracts/calc.json": json.dumps(probe_contract)}, "probe", remanifest=True)
     if not sandboxed:
         _unsandboxed(monkeypatch)

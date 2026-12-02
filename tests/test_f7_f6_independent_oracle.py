@@ -30,6 +30,7 @@ from core import independent_oracle as io  # noqa: E402
 from core import trusted_test_evidence as tte  # noqa: E402
 from core.repair_reconcile import patch_digest  # noqa: E402
 from tests import f7_audit_support as sup  # noqa: E402
+from core.run_isolation import lease_ids  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not sup.sandbox_available(),
                                 reason="independent oracle requires Linux namespaces and root or passwordless sudo")
@@ -129,7 +130,8 @@ def _oracle(repo, files, timeout=60):
         scratch.mkdir(mode=0o711)
         return io.run_oracle({"python": sys.executable, "worker_dir": str(worker_dir), "base_tree_dir": str(base),
                               "candidate_tree_dir": str(cand), "scratch": str(scratch), "timeout": timeout,
-                              "run_nonce": "a" * 64, "tested": {"base_sha": repo.base, "patch_digest": "x"}})
+                              "run_nonce": "a" * 64, "tested": {"base_sha": repo.base, "patch_digest": "x"},
+                              "worker_uid": lease_ids(1)[0]})  # F7-02: a dedicated worker UID
     finally:
         for dirpath, dirnames, _ in os.walk(work):
             for d in dirnames:
@@ -235,8 +237,10 @@ def test_detached_children_die_with_the_worker_namespace(repo_factory):
     r = _oracle(repo_factory(), {"module.py": module}, timeout=30)
     assert time.time() - t0 < 25
     assert r["verdict"] == "PASS" and r["status"] == "COMPLETE", r  # late forged line never arrived
-    left = subprocess.run(["ps", "-u", str(io.WORKER_UID), "-o", "pid="], capture_output=True, text=True).stdout
-    assert left.strip() == "", f"worker-UID processes survived: {left}"
+    uids = sup.leased_since(t0)
+    assert uids, "the run used no dedicated worker UID"
+    left = sup.uid_processes(uids)
+    assert left == "", f"worker-UID processes survived: {left}"
 
 
 PROBE = r'''
@@ -380,14 +384,17 @@ def _signing_request(repo, files, tmp_path, *, run_nonce=None):
     base, cand = io.prepare_trees(str(repo.repo), repo.base, files, work)
     worker_dir = work / "worker"
     io.install_worker_files(worker_dir)
-    inv = io.run_worker(sys.executable, str(worker_dir), str(base), str(work), ["--collect-only"], 60)
-    runs = [{"nodeid": n, "run": io.run_worker(sys.executable, str(worker_dir), str(cand), str(work), [n], 60)}
+    from core.run_isolation import lease_ids
+    wuid = lease_ids(1)[0]  # F7-02: a dedicated worker UID
+    inv = io.run_worker(sys.executable, str(worker_dir), str(base), str(work), ["--collect-only"], 60, worker_uid=wuid)
+    runs = [{"nodeid": n, "run": io.run_worker(sys.executable, str(worker_dir), str(cand), str(work), [n], 60,
+                                               worker_uid=wuid)}
             for n in io.evaluate_worker(inv, None)["nodeids"]]
     raw = {"inventory_run": io.encode_run(inv),
            "test_runs": [{"nodeid": r["nodeid"], "run": io.encode_run(r["run"])} for r in runs]}
     tested = {"base_sha": repo.base,
               "patch_digest": patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])}
-    result = io.evaluate_pytest_runs({"run_nonce": run_nonce, "tested": tested, "worker_uid": io.WORKER_UID,
+    result = io.evaluate_pytest_runs({"run_nonce": run_nonce, "tested": tested, "worker_uid": wuid,
                                       "inventory_run": inv, "test_runs": runs})
     result["oracle"]["uid"] = sup.ORACLE_UID  # evaluated under the oracle UID in production
     sup.rm_work(work)

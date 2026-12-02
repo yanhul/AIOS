@@ -322,6 +322,60 @@ def install_oracle_plugin(directory) -> str:
     return path
 
 
+MAX_CANDIDATE_OUTPUT = 32 * 1024 * 1024  # per stream; F7-02: the runner never buffers unbounded output
+
+
+def _bounded_communicate(proc, stdin_bytes: bytes, timeout: float, limit: int = MAX_CANDIDATE_OUTPUT):
+    """Feed stdin, read stdout/stderr keeping at most ``limit`` bytes each (the rest is drained and
+    discarded), kill the process group on the deadline. Returns (out, err, timed_out, truncated)."""
+    import selectors
+    import signal
+    import threading
+    import time
+
+    def feed():
+        try:
+            proc.stdin.write(stdin_bytes)
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+    threading.Thread(target=feed, daemon=True).start()
+    bufs = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+    sel = selectors.DefaultSelector()
+    for f in bufs:
+        sel.register(f, selectors.EVENT_READ)
+    truncated = timed_out = False
+    deadline = time.monotonic() + timeout
+    while sel.get_map():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            deadline = float("inf")  # keep draining until the pipes close
+            continue
+        for key, _ in sel.select(timeout=min(left, 0.5)):
+            chunk = os.read(key.fileobj.fileno(), 1 << 16)
+            if not chunk:
+                sel.unregister(key.fileobj)
+                continue
+            buf = bufs[key.fileobj]
+            room = limit - len(buf)
+            if room > 0:
+                buf.extend(chunk[:room])
+            if len(chunk) > max(room, 0):
+                truncated = True
+    sel.close()
+    proc.wait()
+    return bytes(bufs[proc.stdout]), bytes(bufs[proc.stderr]), timed_out, truncated
+
+
 def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, env: Mapping[str, str],
                            oracle_dir, junit_path=None, extra_args: Sequence[str] = (),
                            timeout: float = 900) -> dict:
@@ -350,16 +404,7 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
     command = list(launch_prefix) + ["env", "-i", *env_args, *args]
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
-    timed_out = False
-    try:
-        out, err = proc.communicate(input=(nonce + "\n").encode("utf-8"), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
-        out, err = proc.communicate()
+    out, err, timed_out, truncated = _bounded_communicate(proc, (nonce + "\n").encode("utf-8"), timeout)
     stdout = out.decode("utf-8", "replace")
     stderr = err.decode("utf-8", "replace")
     junit = None
@@ -380,6 +425,7 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
                 if fd is not None:
                     os.close(fd)
     return {"returncode": None if timed_out else proc.returncode, "timed_out": timed_out,
+            "output_truncated": truncated,
             "stdout": stdout, "stderr": stderr, "records": parse_oracle_records(stderr, nonce),
             "junit_xml": junit}
 
