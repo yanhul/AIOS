@@ -1,0 +1,373 @@
+{
+ "runs": [
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_host_mode_policy.py"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 40,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "pytest",
+   "label": "host_mode_policy",
+   "log": "host_mode_policy.log",
+   "log_sha256": "2a07e46ae52c3b61806520e908979e6c5fc2b7a77f7012b65972de42d1e63c12",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_02_run_isolation.py",
+    "-k",
+    "concurrent_real_signing"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 2,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "pytest",
+   "label": "f3_concurrency",
+   "log": "f3_concurrency.log",
+   "log_sha256": "9069cce4bea903a97c3ee054b2126dda819d20c3f8f63832542d12de59670b09",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_02_run_isolation.py"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 48,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "pytest",
+   "label": "f702_tests",
+   "log": "f702_tests.log",
+   "log_sha256": "0413af4df0fb1210eb3690fec5167788170ad32910f0ec61495f60143224b73a",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_mutation_aggregation.py",
+    "tests/test_f7_evidence_integrity.py"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 53,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "pytest",
+   "label": "mutation_aggregation",
+   "log": "mutation_aggregation.log",
+   "log_sha256": "32a234ceec7adc2fa082c320bfbd61c75eb70bc9e33d7a1cb5ecd8822a220fc9",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_audit_inventory.py",
+    "tests/test_f7_audit_remediation.py",
+    "tests/test_f7_blackbox_oracle.py",
+    "tests/test_f7_case_inventory.py",
+    "tests/test_f7_downstream_seam.py",
+    "tests/test_f7_evidence_integrity.py",
+    "tests/test_f7_f6_independent_oracle.py",
+    "tests/test_f7_host_mode_policy.py",
+    "tests/test_f7_mutation_aggregation.py",
+    "tests/test_f7_rt01_self_attestation.py",
+    "tests/test_f7_runtime_audit.py",
+    "tests/test_f7_02_run_isolation.py",
+    "tests/test_f6_f7_trusted_test_evidence.py"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 470,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "pytest",
+   "label": "f7_all",
+   "log": "f7_all.log",
+   "log_sha256": "666bc95610360933062f7a2058100e7fb31d5ad295b9637c195f03d088f64fe4",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "scripts/build_test_inventory.py",
+    "--check"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": null,
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "command",
+   "label": "inventory_check",
+   "log": "inventory_check.log",
+   "log_sha256": "db725a18329bc27f5953900987dcb469d05605479bad270aba2742b576d6a151",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "scripts/test_audit_gate.py",
+    "--base",
+    "c82561eadefc8db6b7ab4bacb37d54ddb3c7d61c"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": null,
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "command",
+   "label": "test_audit_gate",
+   "log": "test_audit_gate.log",
+   "log_sha256": "a0f327f49c00e6a0e0f3b8dfde561328c5c73d063abdc56b381711591759a577",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "scripts/f7_runtime_mutation.py"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": null,
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "mutation",
+   "label": "mutation",
+   "log": "mutation.log",
+   "log_sha256": "8e644b9fdb19bd03f0b361e9523f6a6c701b5cae538d175f6a24e6fed31a4549",
+   "mutation": {
+    "control": {
+     "exit_code": 0,
+     "pytest_counts": {
+      "errors": 0,
+      "failed": 0,
+      "passed": 206,
+      "skipped": 0
+     },
+     "status": "CONTROL_PASS"
+    },
+    "counts": {
+     "expected": 60,
+     "invalid": 0,
+     "killed": 60,
+     "recorded": 60,
+     "survived": 0
+    },
+    "errors": [],
+    "runner": "scripts/f7_runtime_mutation.py",
+    "runner_exit_code": 0,
+    "status": "PASS",
+    "tools": {
+     "pytest": "pytest 9.1.1",
+     "python": "3.13.18 (/usr/local/bin/python3)"
+    }
+   },
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 1519,
+    "skipped": 24,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "pytest",
+   "label": "full_suite",
+   "log": "full_suite.log",
+   "log_sha256": "ce81b55f24bbf336ec1541a801cf32058bd433170ffb482c662d38aeef824315",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 0
+  }
+ ],
+ "schema": "aios.f7-evidence/v2"
+}

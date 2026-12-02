@@ -1,0 +1,47 @@
+{
+ "runs": [
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_host_mode_policy.py",
+    "tests/test_f7_02_run_isolation.py",
+    "tests/test_f7_mutation_aggregation.py"
+   ],
+   "commit": "8e303865540bc05155509febc70a0000c75a73bf",
+   "counts": {
+    "errors": 0,
+    "failed": 1,
+    "passed": 47,
+    "skipped": 72,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 65534,
+   "exit_code": 1,
+   "is_root": false,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "kind": "pytest",
+   "label": "nonroot_sandbox_tests",
+   "log": "nonroot_sandbox_tests.log",
+   "log_sha256": "c3bf117f7c067ea0cf2e05c76b50167cbdb38fe94c73b536b91eefdf30641f66",
+   "mutation": null,
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tools": {
+    "git": "git version 2.43.0",
+    "pytest": "pytest 9.1.1"
+   },
+   "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc",
+   "uid": 65534
+  }
+ ],
+ "schema": "aios.f7-evidence/v2"
+}

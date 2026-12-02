@@ -1,0 +1,733 @@
+AIOS-MUTATION-RESULT-BEGIN
+{
+ "aggregate_status": "FAIL",
+ "control": {
+  "exit_code": 1,
+  "pytest_counts": {
+   "errors": 0,
+   "failed": 2,
+   "passed": 204,
+   "skipped": 0
+  },
+  "status": "CONTROL_FAIL",
+  "tests": [
+   "tests/test_f7_02_run_isolation.py::test_cgroup_discovery_errors_are_unreadable_never_clean",
+   "tests/test_f7_02_run_isolation.py::test_concurrent_and_later_runs_are_isolated_from_each_other",
+   "tests/test_f7_02_run_isolation.py::test_helper_refuses_an_execution_whose_lease_is_missing_reused_or_foreign",
+   "tests/test_f7_02_run_isolation.py::test_ipc_objects_of_one_execution_are_invisible_to_a_concurrent_one",
+   "tests/test_f7_02_run_isolation.py::test_main_does_not_start_a_sandbox_when_the_sweep_is_not_clean",
+   "tests/test_f7_02_run_isolation.py::test_runner_never_follows_a_swapped_junit_link",
+   "tests/test_f7_02_run_isolation.py::test_runner_sigkill_terminates_the_whole_candidate_tree",
+   "tests/test_f7_02_run_isolation.py::test_supervised_sandbox_refuses_uids_not_consumed_by_this_run",
+   "tests/test_f7_02_run_isolation.py::test_supervised_workers_with_the_same_uid_have_no_keyring_channel",
+   "tests/test_f7_02_run_isolation.py::test_supervisor_itself_enforces_the_run_lease",
+   "tests/test_f7_02_run_isolation.py::test_supervisor_reports_a_worker_without_the_keyring_filter",
+   "tests/test_f7_02_run_isolation.py::test_sweep_never_touches_the_cgroup_of_a_concurrently_running_execution",
+   "tests/test_f7_02_run_isolation.py::test_sweep_without_a_provable_owner_blocks_new_sandboxes",
+   "tests/test_f7_02_run_isolation.py::test_uid_inventory_errors_refuse_allocation",
+   "tests/test_f7_02_run_isolation.py::test_uid_lease_lifecycle_rejects_every_unsafe_use",
+   "tests/test_f7_02_run_isolation.py::test_verify_child_rejects_an_unconfined_process",
+   "tests/test_f7_case_inventory.py",
+   "tests/test_f7_downstream_seam.py",
+   "tests/test_f7_evidence_integrity.py",
+   "tests/test_f7_f6_independent_oracle.py::test_genuine_run_is_signed_by_separate_uid_and_every_binding_verifies",
+   "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_a_foreign_host_command_and_it_never_runs",
+   "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy",
+   "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode",
+   "tests/test_f7_mutation_aggregation.py::test_absent_or_inconsistent_evidence_is_unknown",
+   "tests/test_f7_mutation_aggregation.py::test_evidence_records_the_structured_aggregate_not_the_last_summary",
+   "tests/test_f7_rt01_self_attestation.py",
+   "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown",
+   "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot",
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones",
+   "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit",
+   "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection",
+   "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks",
+   "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried",
+   "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+  ]
+ },
+ "counts": {
+  "expected": 60,
+  "invalid": 60,
+  "killed": 0,
+  "recorded": 60,
+  "survived": 0
+ },
+ "expected_mutants": [
+  "F7-RT-03 dynamic definitions not scanned",
+  "F7-RT-03 collection configuration not checked",
+  "F7-RT-03 local unittest inheritance not resolved",
+  "F7-RT-05 only real uid checked",
+  "F7-RT-06 leaked cgroups not detected",
+  "F7-RT-06 external residue ignored by cleanup",
+  "F7-RT-06 supervisor stays in the run cgroup (OOM target)",
+  "F7-RT-05 dead/exiting tasks counted as identity users",
+  "SEAM intercepts every rejection (not only F7-RT-01)",
+  "SEAM active in repair/publish environment",
+  "SEAM active outside pytest",
+  "SEAM usable outside tests/",
+  "SEAM outcomes not labelled DOWNSTREAM_TEST_ONLY",
+  "SEAM double install allowed",
+  "F7-03 inherited test methods silently omitted",
+  "F7-03 manifest cases not compared with the derivation",
+  "F7-03 manifest case status trusted",
+  "F7-03 verifier ignores UNKNOWN cases",
+  "F7-03 import-time values guessed as argname+index",
+  "F7-03 mutated module-level list trusted",
+  "F7-03 duplicate ids guessed",
+  "EVIDENCE log SHA256 not checked",
+  "EVIDENCE tree SHA not checked",
+  "EVIDENCE log header not compared with the manifest",
+  "EVIDENCE historical manifest accepted",
+  "F7-02 executions share UID 65534 again",
+  "F7-02 host /tmp, /var/tmp, /dev/shm, /run shared again",
+  "F7-02 runner checkout visible",
+  "F7-02 runner follows a swapped junit link",
+  "F7-02 supervisor does not verify the worker seccomp filter",
+  "F7-02 orchestrator reuses the shared worker UID",
+  "F1 sweep reports success although cleanup is not proven",
+  "F1 launcher ignores a dirty sweep",
+  "F1 sweeper ignores the owner lock (sweeps live runs)",
+  "F1 cgroup without owner deleted blindly",
+  "F2 helper does not consume the lease",
+  "F2 lease owner not checked",
+  "F2 lease expiry not checked",
+  "F2 sandbox_run does not check the run's lease",
+  "P1 IPC namespace shared again",
+  "P1 runner death not detected",
+  "P1 seccomp not verified from outside",
+  "R3 cgroup hierarchy listing errors swallowed",
+  "R3 existence check swallows errors",
+  "R3 unreadable process credentials skipped",
+  "R3 supervisor skips the lease check",
+  "R3 supervisor accepts a lease of another run",
+  "R4 supervisor skips the host-mode signer policy",
+  "R4 host policy ignores argv/env/identity mismatches",
+  "R4 host policy accepts a writable/foreign-owned path",
+  "R4 aggregate counts not compared with the mutant records",
+  "R4 runner exit status not compared with the aggregate",
+  "R4 duplicate/missing mutant ids accepted",
+  "R4 evidence parses mutation counts from the last pytest summary",
+  "F7-RT-01 self-asserted attestation accepted (seen by seam tests)",
+  "F7-RT-01 self-asserted attestation accepted",
+  "F7-02 keyring seccomp neither installed nor verified (supervisor + host-rootfs helper)",
+  "F7-02 host mounts left writable and the self-check removed",
+  "F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+  "F7-RT-04 tree preparation honours replace objects"
+ ],
+ "mutants": [
+  {
+   "exit_code": null,
+   "id": "F7-RT-03 dynamic definitions not scanned",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-03 collection configuration not checked",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-03 local unittest inheritance not resolved",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-05 only real uid checked",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-06 leaked cgroups not detected",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-06 external residue ignored by cleanup",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+    "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-06 supervisor stays in the run cgroup (OOM target)",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-05 dead/exiting tasks counted as identity users",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "SEAM intercepts every rejection (not only F7-RT-01)",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_downstream_seam.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "SEAM active in repair/publish environment",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_downstream_seam.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "SEAM active outside pytest",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_downstream_seam.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "SEAM usable outside tests/",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_downstream_seam.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "SEAM outcomes not labelled DOWNSTREAM_TEST_ONLY",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_downstream_seam.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "SEAM double install allowed",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_downstream_seam.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-03 inherited test methods silently omitted",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_case_inventory.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-03 manifest cases not compared with the derivation",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_case_inventory.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-03 manifest case status trusted",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_case_inventory.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-03 verifier ignores UNKNOWN cases",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_case_inventory.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-03 import-time values guessed as argname+index",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_case_inventory.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-03 mutated module-level list trusted",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_case_inventory.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-03 duplicate ids guessed",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_case_inventory.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "EVIDENCE log SHA256 not checked",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_evidence_integrity.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "EVIDENCE tree SHA not checked",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_evidence_integrity.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "EVIDENCE log header not compared with the manifest",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_evidence_integrity.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "EVIDENCE historical manifest accepted",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_evidence_integrity.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 executions share UID 65534 again",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_concurrent_and_later_runs_are_isolated_from_each_other"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 host /tmp, /var/tmp, /dev/shm, /run shared again",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_concurrent_and_later_runs_are_isolated_from_each_other"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 runner checkout visible",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_concurrent_and_later_runs_are_isolated_from_each_other"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 runner follows a swapped junit link",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_runner_never_follows_a_swapped_junit_link"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 supervisor does not verify the worker seccomp filter",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_supervisor_reports_a_worker_without_the_keyring_filter"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 orchestrator reuses the shared worker UID",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_f6_independent_oracle.py::test_genuine_run_is_signed_by_separate_uid_and_every_binding_verifies"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F1 sweep reports success although cleanup is not proven",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_sweep_without_a_provable_owner_blocks_new_sandboxes"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F1 launcher ignores a dirty sweep",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_main_does_not_start_a_sandbox_when_the_sweep_is_not_clean"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F1 sweeper ignores the owner lock (sweeps live runs)",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_sweep_never_touches_the_cgroup_of_a_concurrently_running_execution"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F1 cgroup without owner deleted blindly",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_sweep_without_a_provable_owner_blocks_new_sandboxes"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F2 helper does not consume the lease",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_helper_refuses_an_execution_whose_lease_is_missing_reused_or_foreign"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F2 lease owner not checked",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_uid_lease_lifecycle_rejects_every_unsafe_use"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F2 lease expiry not checked",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_uid_lease_lifecycle_rejects_every_unsafe_use"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F2 sandbox_run does not check the run's lease",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_supervised_sandbox_refuses_uids_not_consumed_by_this_run"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "P1 IPC namespace shared again",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_ipc_objects_of_one_execution_are_invisible_to_a_concurrent_one"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "P1 runner death not detected",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_runner_sigkill_terminates_the_whole_candidate_tree"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "P1 seccomp not verified from outside",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_verify_child_rejects_an_unconfined_process"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R3 cgroup hierarchy listing errors swallowed",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_cgroup_discovery_errors_are_unreadable_never_clean"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R3 existence check swallows errors",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_cgroup_discovery_errors_are_unreadable_never_clean"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R3 unreadable process credentials skipped",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_uid_inventory_errors_refuse_allocation"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R3 supervisor skips the lease check",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_supervisor_itself_enforces_the_run_lease"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R3 supervisor accepts a lease of another run",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_supervisor_itself_enforces_the_run_lease"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R4 supervisor skips the host-mode signer policy",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_a_foreign_host_command_and_it_never_runs",
+    "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R4 host policy ignores argv/env/identity mismatches",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R4 host policy accepts a writable/foreign-owned path",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R4 aggregate counts not compared with the mutant records",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_mutation_aggregation.py::test_absent_or_inconsistent_evidence_is_unknown"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R4 runner exit status not compared with the aggregate",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_mutation_aggregation.py::test_absent_or_inconsistent_evidence_is_unknown"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R4 duplicate/missing mutant ids accepted",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_mutation_aggregation.py::test_absent_or_inconsistent_evidence_is_unknown"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "R4 evidence parses mutation counts from the last pytest summary",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_mutation_aggregation.py::test_evidence_records_the_structured_aggregate_not_the_last_summary"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-01 self-asserted attestation accepted (seen by seam tests)",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_downstream_seam.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-01 self-asserted attestation accepted",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_rt01_self_attestation.py"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 keyring seccomp neither installed nor verified (supervisor + host-rootfs helper)",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_supervised_workers_with_the_same_uid_have_no_keyring_channel",
+    "tests/test_f7_02_run_isolation.py::test_concurrent_and_later_runs_are_isolated_from_each_other"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-02 host mounts left writable and the self-check removed",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_02_run_isolation.py::test_concurrent_and_later_runs_are_isolated_from_each_other"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+   ]
+  },
+  {
+   "exit_code": null,
+   "id": "F7-RT-04 tree preparation honours replace objects",
+   "pytest_counts": null,
+   "reason": "control did not pass",
+   "status": "NOT_RUN",
+   "tests": [
+    "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+   ]
+  }
+ ],
+ "schema": "aios.f7-mutation-result/v1",
+ "tools": {
+  "pytest": "pytest 9.1.1",
+  "python": "3.13.18 (/usr/local/bin/python3)"
+ }
+}
+AIOS-MUTATION-RESULT-END
+{"assessment": "FAIL", "errors": [], "counts": {"expected": 60, "recorded": 60, "killed": 0, "survived": 0, "invalid": 60}}
+RC=1

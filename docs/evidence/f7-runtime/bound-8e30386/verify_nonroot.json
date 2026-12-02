@@ -1,0 +1,13 @@
+{
+ "head": "8e303865540bc05155509febc70a0000c75a73bf",
+ "manifest": "/home/claude/yanhul/aios/docs/evidence/f7-runtime/bound-8e30386/nonroot/manifest.json",
+ "runs": [
+  {
+   "errors": [],
+   "label": "nonroot_sandbox_tests",
+   "result": "FAIL",
+   "verdict": "BOUND"
+  }
+ ],
+ "verdict": "BOUND"
+}

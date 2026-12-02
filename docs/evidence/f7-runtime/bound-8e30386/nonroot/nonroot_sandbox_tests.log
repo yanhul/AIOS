@@ -1,0 +1,63 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", "tests/test_f7_host_mode_policy.py", "tests/test_f7_02_run_isolation.py", "tests/test_f7_mutation_aggregation.py"], "commit": "8e303865540bc05155509febc70a0000c75a73bf", "cwd": ".", "euid": 65534, "is_root": false, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "kind": "pytest", "label": "nonroot_sandbox_tests", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tools": {"git": "git version 2.43.0", "pytest": "pytest 9.1.1"}, "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc", "uid": 65534}
+ssssssssssssssssss...sssssssssssssssssssss..F..ssssssss.sssss.s.ssssss.s [ 60%]
+s..s..ssssssssss................................                         [100%]
+=================================== FAILURES ===================================
+__________________ test_allocated_ids_are_unused_and_distinct __________________
+
+    def test_allocated_ids_are_unused_and_distinct():
+        used = ri._used_ids()
+>       ids = ri.lease_ids(8, owner=ri.secrets.token_hex(16))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_f7_02_run_isolation.py:256: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+count = 8, lease_dir = None, owner = 'd4155c86f6bccbb895c07b73ffdf4fdf'
+ttl = 3600.0
+
+    def lease_ids(count: int = 1, lease_dir: str | None = None, *, owner: str, ttl: float = LEASE_TTL) -> list[int]:
+        """Atomically lease ``count`` UIDs (also used as GIDs) to ``owner`` (a run token): unused by any
+        account, group, subordinate ID range or running process, and never leased before (``O_CREAT|O_EXCL``
+        in a root-owned registry, so concurrent allocators cannot obtain the same ID). Leases are never
+        released or reissued; they expire if not consumed within ``ttl`` seconds."""
+        if os.geteuid() != 0:
+>           raise IsolationError("UID leases require root")
+E           core.run_isolation.IsolationError: UID leases require root
+
+core/run_isolation.py:185: IsolationError
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_f7_host_mode_policy.py:79: creates root-owned policy fixtures in-process
+SKIPPED [17] tests/test_f7_host_mode_policy.py:89: creates root-owned policy fixtures in-process
+SKIPPED [1] tests/test_f7_host_mode_policy.py:158: supervisor needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_host_mode_policy.py:196: supervisor needs root/passwordless sudo
+SKIPPED [3] tests/test_f7_host_mode_policy.py:216: supervisor needs root/passwordless sudo
+SKIPPED [10] tests/test_f7_host_mode_policy.py:251: supervisor needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_host_mode_policy.py:267: supervisor needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_host_mode_policy.py:277: creates root-owned policy fixtures in-process
+SKIPPED [1] tests/test_f7_host_mode_policy.py:294: supervisor needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_host_mode_policy.py:307: supervisor needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_02_run_isolation.py:153: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:185: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:307: supervisor sandbox needs root/passwordless sudo
+SKIPPED [5] tests/test_f7_02_run_isolation.py:322: supervisor sandbox needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_02_run_isolation.py:343: supervisor sandbox needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_02_run_isolation.py:357: supervisor sandbox needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_02_run_isolation.py:457: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:474: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [2] tests/test_f7_02_run_isolation.py:513: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:557: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:582: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:613: UID leases and cgroups need root
+SKIPPED [1] tests/test_f7_02_run_isolation.py:644: UID leases and cgroups need root
+SKIPPED [1] tests/test_f7_02_run_isolation.py:659: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:697: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:705: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:715: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:740: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:749: OS namespace sandbox requires Linux passwordless sudo, unshare and setpriv
+SKIPPED [1] tests/test_f7_02_run_isolation.py:784: supervisor sandbox needs root/passwordless sudo
+SKIPPED [7] tests/test_f7_02_run_isolation.py:863: supervisor sandbox needs root/passwordless sudo
+SKIPPED [1] tests/test_f7_02_run_isolation.py:893: supervisor sandbox needs root/passwordless sudo
+SKIPPED [2] tests/test_f7_02_run_isolation.py:908: supervisor sandbox needs root/passwordless sudo
+1 failed, 47 passed, 72 skipped in 2.17s
+AIOS-EVIDENCE-FOOTER {"exit_code": 1}

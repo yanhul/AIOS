@@ -1,0 +1,15 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "scripts/test_audit_gate.py", "--base", "c82561eadefc8db6b7ab4bacb37d54ddb3c7d61c"], "commit": "8e303865540bc05155509febc70a0000c75a73bf", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "kind": "command", "label": "test_audit_gate", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tools": {"git": "git version 2.43.0", "pytest": "pytest 9.1.1"}, "tree": "50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc", "uid": 0}
+TEST_AUDIT WARNING: tests/conftest.py: assertion-free test module
+TEST_AUDIT WARNING: tests/conftest.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/f7_audit_support.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_02_run_isolation.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_02_run_isolation.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_audit_remediation.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_audit_remediation.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_blackbox_oracle.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_blackbox_oracle.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_host_mode_policy.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_host_mode_policy.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_mutation_aggregation.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT: PASS (7 changed test file(s)); warnings=12
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

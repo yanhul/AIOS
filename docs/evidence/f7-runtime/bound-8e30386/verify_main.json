@@ -1,0 +1,61 @@
+{
+ "head": "8e303865540bc05155509febc70a0000c75a73bf",
+ "manifest": "/home/claude/yanhul/aios/docs/evidence/f7-runtime/bound-8e30386/manifest.json",
+ "runs": [
+  {
+   "errors": [],
+   "label": "host_mode_policy",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "f3_concurrency",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "f702_tests",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "mutation_aggregation",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "f7_all",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "inventory_check",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "test_audit_gate",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "mutation",
+   "result": "PASS",
+   "verdict": "BOUND"
+  },
+  {
+   "errors": [],
+   "label": "full_suite",
+   "result": "PASS",
+   "verdict": "BOUND"
+  }
+ ],
+ "verdict": "BOUND"
+}
