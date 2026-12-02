@@ -49,6 +49,24 @@ Linux x86_64, **root**; 24 skips). Results are bound only to the commits named t
   inside the same process (reproduced). The production verifier still raises the typed F7-RT-01 gate in a forged
   pytest context (reproduced).
 
+### 0.2 F7-03 case-level inventory and bound evidence (commit `56806e2`)
+
+* The verifier now derives every runtime node, including each parametrized case, from the trusted base git blobs
+  (`core/static_case_ids.py`, ast only, no import or execution). `INVENTORY.json` schema v2 must equal that
+  derivation field by field (source digest, case status, reason, node ids, per-case class, collection provenance,
+  case digest). Cases whose id is not fixed by source are UNKNOWN, never guessed, and make
+  `verify_test_attestation` and the signer refuse. `static_test_ids` now fails closed on test methods inherited
+  from a local class (they were silently omitted before).
+* At `56806e2`: 1421 runtime nodes = 1356 statically verified + 65 nodes in 12 tests that stay UNKNOWN; 0 invented,
+  0 hidden (cross-checked against `pytest --collect-only`, which is a cross-check, not a trust source).
+  **F7-03 remains FAIL/UNKNOWN while those 65 cases exist.**
+* Evidence: `docs/evidence/f7-runtime/bound-56806e2/manifest.json` (schema `aios.f7-evidence/v1`), checkable with
+  `python3 scripts/f7_evidence.py verify docs/evidence/f7-runtime/bound-56806e2/manifest.json`. Each log embeds its
+  label, commit, tree, clean flag, argv, Python, OS/kernel, UID and exit code. This proves integrity, not
+  authenticity: only an independent re-run authenticates a result. The `counts` of the `mutation`,
+  `collect_only`, `inventory_check` and `test_audit_gate` runs are not pytest test counts; read their logs.
+* `independent-verification-20261202/` stays as recorded and verifies as HISTORICAL_UNBOUND.
+
 ## 1. Executive verdict
 
 **BLOCK.**

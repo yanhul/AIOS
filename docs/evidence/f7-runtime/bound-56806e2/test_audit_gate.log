@@ -1,0 +1,9 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "scripts/test_audit_gate.py", "--base", "6cd6561567bbee43decdc0db3fb2516793fbbb97"], "commit": "56806e271787f50dca59c26fe3c02c27c507c9e2", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "test_audit_gate", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "8967e9e38ffe1be8a0cf8c48ffeec2939f3128e6", "uid": 0}
+TEST_AUDIT WARNING: tests/f7_audit_support.py: assertion-free test module
+TEST_AUDIT WARNING: tests/f7_audit_support.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_audit_inventory.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_case_inventory.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_case_inventory.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_evidence_integrity.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT: PASS (4 changed test file(s)); warnings=6
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

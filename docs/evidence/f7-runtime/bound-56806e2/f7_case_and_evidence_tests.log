@@ -1,0 +1,5 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfEs", "tests/test_f7_case_inventory.py", "tests/test_f7_evidence_integrity.py", "tests/test_f7_audit_inventory.py", "tests/test_f7_downstream_seam.py"], "commit": "56806e271787f50dca59c26fe3c02c27c507c9e2", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "f7_case_and_evidence_tests", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "8967e9e38ffe1be8a0cf8c48ffeec2939f3128e6", "uid": 0}
+........................................................................ [ 60%]
+...............................................                          [100%]
+119 passed in 58.20s
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}
