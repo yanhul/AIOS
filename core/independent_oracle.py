@@ -173,7 +173,7 @@ def sandbox_run(*, parent, uid: int, binds, argv_tail, stdin_bytes: bytes, max_s
             raise sid.IdentityRefusal(f"sandbox UID {uid!r} not leased to this run: {p.stderr.strip()[-200:]}")
     cfg = ws.build_config(run_token=ws.new_run_token(), uid=uid, stage_dir=_stage(parent), binds=binds,
                           argv_tail=argv_tail, timeout=timeout, limits=limits, stderr_max=MAX_WORKER_STDERR,
-                          rootfs=rootfs, cwd=cwd)
+                          rootfs=rootfs, cwd=cwd, lease_token=lease_token if rootfs == "sandbox" else None)
     return ws.run_sandboxed(cfg, stdin_bytes=stdin_bytes, max_stdout=max_stdout)
 
 

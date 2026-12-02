@@ -121,29 +121,42 @@ def install_keyring_seccomp(lib=None) -> None:
 
 
 def _used_ids() -> set[int]:
+    """Every UID/GID that is taken: accounts, groups, subordinate ranges, every credential slot of every
+    process. Only absence is tolerated (a missing optional file, a process that exited meanwhile); any
+    other error makes the inventory unknown and allocation is refused (never assume 'unused')."""
     used = set()
     for name in ("/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid"):
         try:
-            with open(name) as fh:
-                for line in fh:
-                    parts = line.strip().split(":")
-                    if name.endswith(("subuid", "subgid")) and len(parts) == 3 and parts[1].isdigit() \
-                            and parts[2].isdigit():
-                        start, count = int(parts[1]), int(parts[2])
-                        used.update(range(max(start, ID_RANGE[0]), min(start + count, ID_RANGE[1])))
-                    elif len(parts) >= 3 and parts[2].isdigit():
-                        used.add(int(parts[2]))
-        except OSError:
-            pass
-    for pid in os.listdir("/proc"):
-        if pid.isdigit():
-            try:
-                with open(f"/proc/{pid}/status") as fh:
-                    for line in fh:
-                        if line.startswith(("Uid:", "Gid:")):
-                            used.update(int(x) for x in line.split()[1:])
-            except OSError:
-                pass
+            fh = open(name)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise IsolationError(f"cannot read {name}: {exc}") from exc
+        with fh:
+            for line in fh:
+                parts = line.strip().split(":")
+                if name.endswith(("subuid", "subgid")) and len(parts) == 3 and parts[1].isdigit() \
+                        and parts[2].isdigit():
+                    start, count = int(parts[1]), int(parts[2])
+                    used.update(range(max(start, ID_RANGE[0]), min(start + count, ID_RANGE[1])))
+                elif len(parts) >= 3 and parts[2].isdigit():
+                    used.add(int(parts[2]))
+    try:
+        pids = [x for x in os.listdir("/proc") if x.isdigit()]
+    except OSError as exc:
+        raise IsolationError(f"cannot enumerate processes: {exc}") from exc
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/status") as fh:
+                lines = [ln for ln in fh if ln.startswith(("Uid:", "Gid:"))]
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # exited between listing and reading
+        except OSError as exc:
+            raise IsolationError(f"cannot read credentials of process {pid}: {exc}") from exc
+        if len(lines) != 2:
+            raise IsolationError(f"process {pid} credentials are unreadable")
+        for ln in lines:
+            used.update(int(x) for x in ln.split()[1:])
     return used
 
 
@@ -348,10 +361,18 @@ def make_cgroup(token: str, lim: dict) -> list[str]:
     return paths
 
 
+def _exists_dir(path: str) -> bool:
+    """True/False for a directory; any error other than absence propagates (never read as 'absent')."""
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
+
+
 def _cgroup_paths(token: str) -> list[str]:
     return [p for p in (os.path.join(CGROUP_ROOT, f"aios-run-{token}"),
                         os.path.join(CGROUP_ROOT, "pids", f"aios-run-{token}"),
-                        os.path.join(CGROUP_ROOT, "memory", f"aios-run-{token}")) if os.path.isdir(p)]
+                        os.path.join(CGROUP_ROOT, "memory", f"aios-run-{token}")) if _exists_dir(p)]
 
 
 def _empty_and_remove(path: str, deadline: float) -> str:
@@ -394,7 +415,10 @@ def _clean_token(token: str, *, blocking: bool) -> str:
         fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
         # No lock: fully cleaned already (no cgroup left), or a cgroup without a provable owner.
-        return "clean" if not _cgroup_paths(token) else "unverified"
+        try:
+            return "clean" if not _cgroup_paths(token) else "unverified"
+        except OSError:
+            return "unreadable"
     except OSError:
         return "unreadable"
     try:
@@ -403,13 +427,16 @@ def _clean_token(token: str, *, blocking: bool) -> str:
         except BlockingIOError:
             return "in_use"  # a live helper holds it: never touched
         deadline = time.monotonic() + 10
-        results = [_empty_and_remove(p, deadline) for p in _cgroup_paths(token)]
-        if "leaked" in results:
-            return "leaked"
-        if "unreadable" in results:
+        try:
+            results = [_empty_and_remove(p, deadline) for p in _cgroup_paths(token)]
+            if "leaked" in results:
+                return "leaked"
+            if "unreadable" in results:
+                return "unreadable"
+            if _cgroup_paths(token):
+                return "unverified"
+        except OSError:
             return "unreadable"
-        if _cgroup_paths(token):
-            return "unverified"
         os.unlink(lock)  # only after every controller directory is proven gone
         return "clean"
     finally:
@@ -429,16 +456,23 @@ def sweep_stale_cgroups() -> dict:
     owner). Only the first two are safe; anything else must stop new sandboxed runs (fail closed)."""
     out = {"removed": [], "in_use": [], "leaked": [], "unreadable": [], "unverified": []}
     tokens = set()
+    # Discovery: a controller hierarchy that is absent is fine; one that exists but cannot be listed
+    # means unknown residue, which is never reported as clean.
     for root in (CGROUP_ROOT, os.path.join(CGROUP_ROOT, "pids"), os.path.join(CGROUP_ROOT, "memory")):
         try:
             names = os.listdir(root)
-        except OSError:
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            out["unreadable"].append(f"{root}: {exc.strerror}")
             continue
         tokens.update(n[len("aios-run-"):] for n in names if n.startswith("aios-run-"))
     try:
-        tokens.update(os.listdir(LOCK_DIR) if os.path.isdir(LOCK_DIR) else [])
-    except OSError:
-        out["unreadable"].append(LOCK_DIR)
+        tokens.update(os.listdir(LOCK_DIR))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        out["unreadable"].append(f"{LOCK_DIR}: {exc.strerror}")
     for token in sorted(tokens):
         if not (16 <= len(token) <= 64 and set(token) <= _TOKEN_CHARS):
             out["unverified"].append(token)

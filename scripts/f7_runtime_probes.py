@@ -15,7 +15,17 @@ sys.path.insert(0, str(ROOT))
 from core import worker_sandbox as ws  # noqa: E402
 from core import sandbox_identity as si  # noqa: E402
 
-UID = 65534
+def _lease_once():
+    """F7-02: workers run only under a UID leased to and consumed by this probe run's token (root)."""
+    import secrets as _s
+    from core import run_isolation as _ri
+    token = _s.token_hex(16)
+    uid = _ri.lease_ids(1, owner=token)[0]
+    _ri.consume_lease(uid, token)
+    return uid, token
+
+
+UID, LEASE_TOKEN = _lease_once()
 
 
 def _worker_script(tmp: Path, body: str) -> Path:
@@ -30,7 +40,7 @@ def run_probe(body: str, timeout=10, limits=None, stdin=b"", max_stdout=1 << 20,
     tmp = Path(tempfile.mkdtemp(prefix="f7probe-"))
     stub = _worker_script(tmp, body)
     stage = tmp / "stage"; stage.mkdir()
-    cfg = ws.build_config(run_token=ws.new_run_token(), uid=UID, stage_dir=str(stage),
+    cfg = ws.build_config(run_token=ws.new_run_token(), uid=UID, lease_token=LEASE_TOKEN, stage_dir=str(stage),
                           binds=[[str(stub), ws.STUB_MOUNT], *extra_binds],
                           argv_tail=[ws.STUB_MOUNT + "/probe.py"], timeout=timeout, limits=limits)
     r = ws.run_sandboxed(cfg, stdin_bytes=stdin, max_stdout=max_stdout)
@@ -160,7 +170,7 @@ sys.stderr.write("E" * (4 * 1024 * 1024)); sys.stderr.flush()
     tmp = Path(tempfile.mkdtemp(prefix="f7probe-"))
     stub = _worker_script(tmp, body)
     stage = tmp / "stage"; stage.mkdir()
-    cfg = ws.build_config(run_token=ws.new_run_token(), uid=UID, stage_dir=str(stage),
+    cfg = ws.build_config(run_token=ws.new_run_token(), uid=UID, lease_token=LEASE_TOKEN, stage_dir=str(stage),
                           binds=[[str(stub), ws.STUB_MOUNT]], argv_tail=[ws.STUB_MOUNT + "/probe.py"],
                           timeout=10, stderr_max=64 * 1024)
     r = ws.run_sandboxed(cfg, stdin_bytes=b"", max_stdout=1024)
@@ -212,7 +222,7 @@ def _kill_supervisor_run(stage_parent):
     stub = _worker_script(tmp, body)
     stage = Path(tempfile.mkdtemp(prefix="stage-", dir=stage_parent))
     token = ws.new_run_token()
-    cfg = ws.build_config(run_token=token, uid=UID, stage_dir=str(stage), binds=[[str(stub), ws.STUB_MOUNT]],
+    cfg = ws.build_config(run_token=token, uid=UID, lease_token=LEASE_TOKEN, stage_dir=str(stage), binds=[[str(stub), ws.STUB_MOUNT]],
                           argv_tail=[ws.STUB_MOUNT + "/probe.py"], timeout=30)
     import threading
 
@@ -269,7 +279,7 @@ while True: time.sleep(0.1)
     stub = _worker_script(tmp, body)
     stage = tmp / "stage"; stage.mkdir()
     token = ws.new_run_token()
-    cfg = ws.build_config(run_token=token, uid=UID, stage_dir=str(stage), binds=[[str(stub), ws.STUB_MOUNT]],
+    cfg = ws.build_config(run_token=token, uid=UID, lease_token=LEASE_TOKEN, stage_dir=str(stage), binds=[[str(stub), ws.STUB_MOUNT]],
                           argv_tail=[ws.STUB_MOUNT + "/probe.py"], timeout=30)
     cmd = ws.supervisor_command(cfg)
     killer_done = {}

@@ -219,7 +219,7 @@ def test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks():
     os.chmod(stub / "probe.py", 0o644)
     stage = tempfile.mkdtemp(prefix="stage-", dir=w.path)
     token = ws.new_run_token()
-    cfg = ws.build_config(run_token=token, uid=io.WORKER_UID, stage_dir=stage, binds=[[str(stub), ws.STUB_MOUNT]],
+    cfg = ws.build_config(run_token=token, **__import__("tests.f7_audit_support", fromlist=["leased_kw"]).leased_kw(), stage_dir=stage, binds=[[str(stub), ws.STUB_MOUNT]],
                           argv_tail=[ws.STUB_MOUNT + "/probe.py"], timeout=30)
     cmd = ws.supervisor_command(cfg)
     # Wrapper kills the supervisor 1.5 s after start, as a crash/OOM-kill would.
@@ -256,7 +256,7 @@ def test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor():
     try:
         for _ in range(3):
             token = ws.new_run_token()
-            cfg = ws.build_config(run_token=token, uid=io.WORKER_UID, stage_dir=str(stage),
+            cfg = ws.build_config(run_token=token, **__import__("tests.f7_audit_support", fromlist=["leased_kw"]).leased_kw(), stage_dir=str(stage),
                                   binds=[[str(stub), ws.STUB_MOUNT]], argv_tail=[ws.STUB_MOUNT + "/probe.py"],
                                   timeout=10, limits={"memory_bytes": 8 * 1024 * 1024,
                                                       "address_space_bytes": 4 * 1024 ** 3})

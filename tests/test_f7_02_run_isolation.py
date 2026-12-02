@@ -807,3 +807,127 @@ def test_concurrent_runs_keep_their_own_worker_identity_in_signing_requests(repo
             assert results[i]["envelope"]["result"]["worker"]["uid"] == uids[i]
         for r in repos:
             r.cleanup()
+
+
+# --- round 3: discovery errors, allocator errors, supervisor-level lease, concurrent real signer ---
+
+def test_cgroup_discovery_errors_are_unreadable_never_clean(monkeypatch, tmp_path):
+    """F1: an existing controller hierarchy or lock directory that cannot be listed is reported, and a
+    cgroup path whose existence cannot be determined is never treated as absent."""
+    monkeypatch.setattr(ri, "LOCK_DIR", str(tmp_path / "locks"))
+    (tmp_path / "locks").mkdir()
+    real_listdir = os.listdir
+
+    def denied(path):
+        if str(path).startswith(ri.CGROUP_ROOT) or str(path) == ri.LOCK_DIR:
+            raise PermissionError(13, "Permission denied")
+        return real_listdir(path)
+    monkeypatch.setattr(ri.os, "listdir", denied)
+    res = ri.sweep_stale_cgroups()
+    assert res["unreadable"] and res["removed"] == [] and any(ri.CGROUP_ROOT in u for u in res["unreadable"])
+    monkeypatch.setattr(ri.os, "listdir", real_listdir)
+
+    def stat_denied(path, *a, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(ri.os, "stat", stat_denied)
+    assert ri._clean_token(ri.secrets.token_hex(16), blocking=False) == "unreadable"  # no lock, state unknown
+
+
+def test_uid_inventory_errors_refuse_allocation(monkeypatch):
+    """UID allocator: a process or account file it cannot read means the in-use set is unknown."""
+    import builtins
+    real_open = builtins.open
+
+    def flaky(path, *a, **k):
+        if str(path).startswith("/proc/") and str(path).endswith("/status") and str(path) != "/proc/self/status":
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(builtins, "open", flaky)
+    with pytest.raises(ri.IsolationError, match="cannot read credentials"):
+        ri._used_ids()
+    monkeypatch.setattr(builtins, "open", lambda p, *a, **k: (_ for _ in ()).throw(PermissionError(13, "x"))
+                        if str(p) == "/etc/passwd" else real_open(p, *a, **k))
+    with pytest.raises(ri.IsolationError, match="cannot read /etc/passwd"):
+        ri._used_ids()
+
+
+def _direct_supervisor(tmp_path, uid, token, rootfs="sandbox"):
+    """Bypass io.sandbox_run entirely: build a config and run the supervisor directly."""
+    from core import worker_sandbox as ws
+    stage = tempfile.mkdtemp(dir=str(tmp_path))
+    cfg = ws.build_config(run_token=ws.new_run_token(), uid=uid, stage_dir=stage, binds=[],
+                          argv_tail=["-c", "print('RAN')"], timeout=10, rootfs=rootfs, lease_token=token)
+    return ws.run_sandboxed(cfg, stdin_bytes=b"", max_stdout=99)
+
+
+@supervised
+@pytest.mark.parametrize("case", ["valid", "no-token", "shared-65534", "never-leased", "leased-not-consumed",
+                                  "other-run-token", "malformed-record"])
+def test_supervisor_itself_enforces_the_run_lease(tmp_path, case):
+    """F2: the supervisor (execution boundary) verifies the lease; going around sandbox_run does not help."""
+    from tests.f7_audit_support import lease_run
+    os.chmod(tmp_path, 0o755)
+    (uid,), token = lease_run(1)
+    (other_uid,), _ = lease_run(1)
+    fresh = ri.secrets.token_hex(16)
+    unconsumed = ri.lease_ids(1, owner=fresh)[0]
+    if case == "malformed-record":
+        bad_uid = ri.lease_ids(1, owner=fresh)[0]
+        Path(ri.LEASE_DIR, f"{bad_uid}.used").write_text("{not json")
+    uid_, tok_ = {"valid": (uid, token), "no-token": (uid, None), "shared-65534": (65534, token),
+                  "never-leased": (ri.ID_RANGE[0] + 17, token), "leased-not-consumed": (unconsumed, fresh),
+                  "other-run-token": (other_uid, token),
+                  "malformed-record": (locals().get("bad_uid"), fresh)}[case]
+    r = _direct_supervisor(tmp_path, uid_, tok_)
+    if case == "valid":
+        assert r["isolated"] and r["channel"].decode().strip() == "RAN", r
+    else:
+        assert not r["isolated"] and r["channel"] == b"", r
+        assert any("lease" in x or "leased" in x or "consumed" in x for x in r["isolation_reasons"]), r
+
+
+@supervised
+def test_host_mode_rejects_a_worker_lease(tmp_path):
+    from tests.f7_audit_support import lease_run
+    os.chmod(tmp_path, 0o755)
+    (uid,), token = lease_run(1)
+    r = _direct_supervisor(tmp_path, uid, token, rootfs="host")
+    assert not r["isolated"] and any("host mode" in x for x in r["isolation_reasons"]), r
+
+
+@supervised
+def test_concurrent_real_signing_keeps_each_runs_identity():
+    """F3: two runs are SIGNED concurrently by the real signer process (completion order reversed,
+    repeated); each attestation binds exactly its own worker UID and both verify."""
+    import threading
+    from core import trusted_test_evidence as tte
+    from tests import f7_audit_support as sup
+    for round_ in range(2):
+        repos = [sup.Repo(), sup.Repo()]
+        reqs = [sup.signing_request(r, {"calc.py": sup.FIXED}) for r in repos]
+        replies, delays = {}, ([0.7, 0.0] if round_ == 0 else [0.0, 0.7])
+
+        def sign(i):
+            time.sleep(delays[i])
+            replies[i] = sup.sign(reqs[i][0], reqs[i][2])
+        ts = [threading.Thread(target=sign, args=(i,)) for i in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        try:
+            uids = [reqs[i][0]["identities"]["worker_uid"] for i in range(2)]
+            assert uids[0] != uids[1]
+            for i in range(2):
+                st = replies[i]["attestation"]["statement"]
+                assert st["environment"]["worker_uid"] == uids[i], (i, st["environment"])
+                assert st["run_id"] == 5 and st["base_sha"] == repos[i].base
+                with pytest.raises(tte.TestEvidenceUnknown, match=r"\(F7-RT-01\)|not independently attested"):
+                    tte.verify_test_attestation({"attestation": replies[i]["attestation"]}, repository="o/r",
+                                                run_id=5, base_sha=repos[i].base,
+                                                patch_digest=reqs[i][0]["envelope"]["result"]["tested"]["patch_digest"],
+                                                trusted_repo=str(repos[i].repo), keyring=reqs[i][1])
+        finally:
+            for r, (_, _, work) in zip(repos, reqs):
+                sup.rm_work(work)
+                r.cleanup()

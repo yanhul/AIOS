@@ -181,6 +181,12 @@ def lease_run(count: int = 1):
     return uids, token
 
 
+def leased_kw() -> dict:
+    """``uid``/``lease_token`` keyword arguments for a worker of a fresh run (direct build_config use)."""
+    (uid,), token = lease_run(1)
+    return {"uid": uid, "lease_token": token}
+
+
 def raw_blackbox(repo, files, timeout=30, work=None, run_identity=None):
     """``run_identity``: (worker_uid, lease_token) of the run; a fresh one is leased when omitted."""
     """Run sandboxed black-box workers for the repo's contracts. Returns (contracts, raw runs, work)."""

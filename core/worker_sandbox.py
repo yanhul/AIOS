@@ -95,7 +95,8 @@ def runtime_binds(python: str | None = None) -> list[list[str]]:
 def build_config(*, run_token: str, uid: int, stage_dir: str, binds: Sequence[Sequence[str]],
                  argv_tail: Sequence[str], timeout: float, python: str | None = None,
                  limits: Mapping[str, int] | None = None, stderr_max: int = 1024 * 1024,
-                 rootfs: str = "sandbox", cwd: str = "/", env: Mapping[str, str] | None = None) -> dict:
+                 rootfs: str = "sandbox", cwd: str = "/", env: Mapping[str, str] | None = None,
+                 lease_token: str | None = None) -> dict:
     """Supervisor configuration. ``binds``: extra read-only [host_path, sandbox_path] pairs."""
     exe = os.path.realpath(python or sys.executable)
     lim = dict(DEFAULT_LIMITS)
@@ -115,6 +116,7 @@ def build_config(*, run_token: str, uid: int, stage_dir: str, binds: Sequence[Se
         "env": {**base_env, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **(env or {})},
         "timeout": float(timeout), "limits": lim, "stderr_max": int(stderr_max), "rootfs": rootfs, "cwd": cwd,
+        "lease_token": lease_token,
     }
 
 

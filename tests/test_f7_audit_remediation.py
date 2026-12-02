@@ -414,7 +414,7 @@ def test_sandbox_fails_closed_when_isolation_cannot_be_established(tmp_path):
     cand, stub, marker = _stub_dirs(tmp_path)
     stage = tmp_path / "stage"
     stage.mkdir()
-    good = ws.build_config(run_token=ws.new_run_token(), uid=io.WORKER_UID, stage_dir=str(stage),
+    good = ws.build_config(run_token=ws.new_run_token(), **__import__("tests.f7_audit_support", fromlist=["leased_kw"]).leased_kw(), stage_dir=str(stage),
                            binds=[[str(cand), ws.CANDIDATE_MOUNT], [str(stub), ws.STUB_MOUNT]],
                            argv_tail=[ws.STUB_MOUNT + "/w.py"], timeout=10)
     # 1) a required mount cannot be made (missing bind source)

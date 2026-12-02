@@ -86,9 +86,38 @@ _LIMIT_KEYS = {"memory_bytes", "pids", "nofile", "fsize_bytes", "cpu_seconds", "
                "scratch_inodes", "address_space_bytes", "cpu_quota_percent"}
 
 
+# F7-02: the supervisor is the execution boundary for worker/oracle processes. It verifies, itself, that the
+# worker UID was consumed by this run's lease token in the root-owned registry of core/run_isolation.py
+# (kept stdlib-only and import-free: the same rules are re-implemented here, not imported).
+LEASE_DIR = "/var/lib/aios/uid-leases"
+LEASE_ID_RANGE = (1_100_000_000, 1_900_000_000)
+
+
+def check_lease(uid, gid, token, lease_dir=LEASE_DIR):
+    if not isinstance(token, str) or not 16 <= len(token) <= 64 or set(token) - set("0123456789abcdef"):
+        raise SandboxError("worker launch without a valid run lease token")
+    if uid != gid or not LEASE_ID_RANGE[0] <= uid < LEASE_ID_RANGE[1]:
+        raise SandboxError(f"worker UID {uid} is not a leased per-run identity")
+    st = os.lstat(lease_dir)
+    import stat as _stat
+    if not _stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        raise SandboxError("UID lease registry is not a root-owned, non-writable directory")
+    try:
+        fd = os.open(os.path.join(lease_dir, f"{uid}.used"), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        raise SandboxError(f"worker UID {uid} was not consumed by any run") from exc
+    try:
+        with os.fdopen(fd) as fh:
+            rec = json.loads(fh.read(4096))
+    except ValueError as exc:
+        raise SandboxError(f"worker UID {uid} lease record is malformed") from exc
+    if not isinstance(rec, dict) or rec.get("owner") != token:
+        raise SandboxError(f"worker UID {uid} was consumed by another run")
+
+
 def validate_config(cfg):
     req = {"run_token", "worker_uid", "worker_gid", "stage_dir", "ro_binds", "argv", "env", "timeout",
-           "limits", "stderr_max", "rootfs", "cwd"}
+           "limits", "stderr_max", "rootfs", "cwd", "lease_token"}
     if not isinstance(cfg, dict) or set(cfg) != req:
         raise SandboxError("supervisor config schema mismatch")
     if not isinstance(cfg["run_token"], str) or not cfg["run_token"].isalnum() or not 8 <= len(cfg["run_token"]) <= 64:
@@ -405,6 +434,11 @@ def supervise(cfg):
     cg = Cgroups(cfg["run_token"], cfg["limits"])
     pid = None
     try:
+        status["phase"] = "lease"
+        if cfg["rootfs"] == "sandbox":
+            check_lease(cfg["worker_uid"], cfg["worker_gid"], cfg["lease_token"])
+        elif cfg["lease_token"] is not None:
+            raise SandboxError("host mode (signer key-custody identity) takes no worker lease")
         status["phase"] = "cgroup"
         cg.create()
         cg.join(os.getpid())
