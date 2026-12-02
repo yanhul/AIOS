@@ -1,0 +1,8 @@
+>           with pytest.raises(tool["RollbackIncomplete"], match="b.py: restore failed") as exc:
+FAILED tests/test_f7_downstream_seam.py::test_every_mutation_anchor_matches_the_current_tree_exactly_once
+FAILED tests/test_f7_downstream_seam.py::test_mutation_rollback_restores_exact_bytes_and_mode
+FAILED tests/test_f7_downstream_seam.py::test_mutation_rollback_runs_for_base_exceptions
+FAILED tests/test_f7_downstream_seam.py::test_mutation_rollback_failure_restores_the_rest_and_is_loud
+FAILED tests/test_f7_downstream_seam.py::test_mutation_rollback_never_overwrites_a_concurrent_edit
+FAILED tests/test_f7_downstream_seam.py::test_mutation_apply_and_rollback_are_repeatable
+6 failed, 28 passed in 3.55s

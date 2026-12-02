@@ -1,0 +1,12 @@
+test_context_heuristics_are_not_a_security_boundary | rc=0 | 1 passed in 0.20s
+test_forged_pytest_context_cannot_make_the_production_verifier_pass | rc=0 | 1 passed in 0.28s
+test_seam_intercepts_only_the_typed_gate_not_its_message_text | rc=0 | 1 passed in 0.05s
+test_malformed_evidence_is_rejected_through_the_seam | rc=0 | 4 passed in 0.55s
+test_seam_is_reverted_when_the_test_body_raises | rc=0 | 1 passed in 0.04s
+test_mutation_apply_rolls_back_when_a_later_anchor_is_missing | rc=0 | 1 passed in 0.04s
+test_every_mutation_anchor_matches_the_current_tree_exactly_once | rc=0 | 1 passed in 0.05s
+test_mutation_rollback_restores_exact_bytes_and_mode | rc=0 | 1 passed in 0.04s
+test_mutation_rollback_runs_for_base_exceptions | rc=0 | 1 passed in 0.03s
+test_mutation_rollback_failure_restores_the_rest_and_is_loud | rc=0 | 1 passed in 0.03s
+test_mutation_rollback_never_overwrites_a_concurrent_edit | rc=0 | 1 passed in 0.03s
+test_mutation_apply_and_rollback_are_repeatable | rc=0 | 1 passed in 0.04s

@@ -1,0 +1,99 @@
+{
+ "artifact_status": "BOUND_TO_LISTED_COMMITS_ONLY",
+ "note": "Produced by an independent verification session on 2026-12-02. Each result is bound to the commit/tree listed with it. This file is committed in a LATER docs-only commit; it is not evidence for that later commit's own tree.",
+ "environment": {
+  "python": "3.13.18",
+  "os": "Ubuntu 24.04.5 LTS",
+  "kernel": "6.18.44-fc-v1098",
+  "arch": "x86_64",
+  "user": "root (uid 0)",
+  "pytest": "9.1.1",
+  "cryptography": "50.0.1",
+  "pyyaml": "6.0.3",
+  "container": "managed cloud container (ephemeral)",
+  "caveat": "runs as root; 24 tests skip (non-root UID, Windows, kicad-cli, HARNESS_GATEWAY_CLI, OS-isolation e2e not provisioned)"
+ },
+ "runs": [
+  {
+   "commit": "2faa46686aaf2cd414a5c8202f99bfab161d4d2c",
+   "tree": "cd46af525936388dd9728d5154c52a9ef81373db",
+   "checkout": "clean detached worktree at /home/user/aios-wt-head",
+   "command": "python3 -m pytest -q -p no:cacheprovider -rfEs",
+   "exit_code": 1,
+   "counts": {
+    "passed": 1303,
+    "failed": 15,
+    "skipped": 24,
+    "warnings": 1
+   },
+   "stdout_stderr": "full_suite_2faa466.log",
+   "stdout_stderr_sha256": "600efebf6b8412515bf3416a7343fd734438ba8db1a53ecd2d5deb204ce214d7",
+   "failures": "10 in tests/test_f7_downstream_seam.py (AttributeError: seam.SEAM_GATE removed); 5 inventory tests (2 new tests not in INVENTORY.json)"
+  },
+  {
+   "commit": "2faa46686aaf2cd414a5c8202f99bfab161d4d2c",
+   "command": "python3 scripts/f7_runtime_mutation.py",
+   "exit_code": 1,
+   "result": "CONTROL_FAIL (10 failed, 38 passed)",
+   "output": "mutation_2faa466.json",
+   "output_sha256": "8ea7fc6070ba43b397c6ff52b6eadaf2bb940a27fc12c5fd57fef6cfddfedef3"
+  },
+  {
+   "commit": "2faa46686aaf2cd414a5c8202f99bfab161d4d2c",
+   "command": "python3 scripts/build_test_inventory.py --check",
+   "exit_code": 1,
+   "result": "DRIFT"
+  },
+  {
+   "commit": "2faa46686aaf2cd414a5c8202f99bfab161d4d2c",
+   "command": "python3 scripts/test_audit_gate.py tests/test_f7_downstream_seam.py tests/downstream_seam.py",
+   "exit_code": 1,
+   "result": "BLOCKED: tests/downstream_seam.py missing AIOS-BASELINE/COVERAGE-GAP/REGRESSION (pre-existing at a1c677e)"
+  },
+  {
+   "commit": "917df136f6ea9d89fc205d6ed763f4b3a681b02e",
+   "tree": "c4ceab1b88aa86b5eb77639e9f8b591b8d387d3b",
+   "checkout": "/home/user/AIOS, clean working tree before and after",
+   "command": "python3 -m pytest -q -p no:cacheprovider -rfEs",
+   "exit_code": 0,
+   "counts": {
+    "passed": 1331,
+    "failed": 0,
+    "skipped": 24,
+    "warnings": 1
+   },
+   "stdout_stderr": "full_suite_917df13.log",
+   "stdout_stderr_sha256": "2593bd868c556d80340fe7c0667eb1cdd1104ba8f9b61e400385e336d8d934d5"
+  },
+  {
+   "commit": "917df136f6ea9d89fc205d6ed763f4b3a681b02e",
+   "command": "python3 scripts/f7_runtime_mutation.py",
+   "exit_code": 0,
+   "result": "CONTROL_PASS + 18/18 KILLED; working tree clean afterwards",
+   "output": "mutation_917df13.json",
+   "output_sha256": "90d59b375780f2cd41cf4a3ffcd8cd87290a804f4209fc579ba1d5e37e9a7bcc"
+  },
+  {
+   "commit": "917df136f6ea9d89fc205d6ed763f4b3a681b02e",
+   "command": "python3 scripts/build_test_inventory.py --check",
+   "exit_code": 0,
+   "output": "inventory_check_917df13.log",
+   "output_sha256": "063dc55897c02b2d3381d25850e5b4c7fac876572ce81d0946b2f188394c0511"
+  },
+  {
+   "commit": "917df136f6ea9d89fc205d6ed763f4b3a681b02e",
+   "command": "python3 scripts/test_audit_gate.py --base a1c677e7246067374eac16daf9c52ccdf47e7c75",
+   "exit_code": 0,
+   "result": "PASS (2 changed test files), 5 warnings",
+   "output": "test_audit_gate_917df13.log",
+   "output_sha256": "fc3fa989f63a979f4869e88e40ca56de0b88d91a016955fd33076879085c7b09"
+  }
+ ],
+ "invalidated_runs": "Two earlier full-suite runs from worktrees under a 0700 root-only directory (48 signer/sandbox failures: the dedicated signer UID could not read the code) and one run aborted because the working tree was modified mid-run are NOT recorded as evidence.",
+ "not_evidence_for": [
+  "F7-01 PASS",
+  "F7-05 key custody",
+  "any commit other than those listed",
+  "non-root, Windows, macOS or other kernels"
+ ]
+}

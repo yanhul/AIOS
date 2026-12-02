@@ -1,0 +1,184 @@
+[
+ {
+  "mutant": "<unmutated control>",
+  "tests": [
+   "tests/test_f7_downstream_seam.py",
+   "tests/test_f7_rt01_self_attestation.py",
+   "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown",
+   "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot",
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones",
+   "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit",
+   "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection",
+   "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks",
+   "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried",
+   "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+  ],
+  "exit_code": 0,
+  "summary": "61 passed in 4.65s",
+  "result": "CONTROL_PASS"
+ },
+ {
+  "mutant": "F7-RT-03 dynamic definitions not scanned",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection"
+  ],
+  "exit_code": 1,
+  "summary": "7 failed, 2 passed in 3.92s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-03 collection configuration not checked",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown"
+  ],
+  "exit_code": 1,
+  "summary": "6 failed in 4.13s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-03 local unittest inheritance not resolved",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried"
+  ],
+  "exit_code": 1,
+  "summary": "1 failed in 0.06s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-05 only real uid checked",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot"
+  ],
+  "exit_code": 1,
+  "summary": "2 failed, 1 passed in 0.09s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-06 leaked cgroups not detected",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+  ],
+  "exit_code": 1,
+  "summary": "1 failed in 1.91s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-06 external residue ignored by cleanup",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+   "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks"
+  ],
+  "exit_code": 1,
+  "summary": "2 failed in 1.92s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-06 supervisor stays in the run cgroup (OOM target)",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+  ],
+  "exit_code": 1,
+  "summary": "1 failed in 0.15s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-05 dead/exiting tasks counted as identity users",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"
+  ],
+  "exit_code": 1,
+  "summary": "1 failed in 0.07s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "SEAM intercepts every rejection (not only F7-RT-01)",
+  "tests": [
+   "tests/test_f7_downstream_seam.py"
+  ],
+  "exit_code": 1,
+  "summary": "15 failed, 19 passed in 1.87s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "SEAM active in repair/publish environment",
+  "tests": [
+   "tests/test_f7_downstream_seam.py"
+  ],
+  "exit_code": 1,
+  "summary": "2 failed, 32 passed in 2.11s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "SEAM active outside pytest",
+  "tests": [
+   "tests/test_f7_downstream_seam.py"
+  ],
+  "exit_code": 1,
+  "summary": "3 failed, 31 passed in 2.37s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "SEAM usable outside tests/",
+  "tests": [
+   "tests/test_f7_downstream_seam.py"
+  ],
+  "exit_code": 1,
+  "summary": "2 failed, 32 passed in 2.08s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "SEAM outcomes not labelled DOWNSTREAM_TEST_ONLY",
+  "tests": [
+   "tests/test_f7_downstream_seam.py"
+  ],
+  "exit_code": 1,
+  "summary": "2 failed, 32 passed in 1.90s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "SEAM double install allowed",
+  "tests": [
+   "tests/test_f7_downstream_seam.py"
+  ],
+  "exit_code": 1,
+  "summary": "2 failed, 32 passed in 2.11s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-01 self-asserted attestation accepted (seen by seam tests)",
+  "tests": [
+   "tests/test_f7_downstream_seam.py"
+  ],
+  "exit_code": 1,
+  "summary": "5 failed, 29 passed in 2.20s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-01 self-asserted attestation accepted",
+  "tests": [
+   "tests/test_f7_rt01_self_attestation.py"
+  ],
+  "exit_code": 1,
+  "summary": "3 failed in 0.24s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-04 all replace-object protections removed (verifier+signer+trees)",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+  ],
+  "exit_code": 1,
+  "summary": "1 failed in 0.11s",
+  "result": "KILLED"
+ },
+ {
+  "mutant": "F7-RT-04 tree preparation honours replace objects",
+  "tests": [
+   "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit"
+  ],
+  "exit_code": 1,
+  "summary": "1 failed in 0.14s",
+  "result": "KILLED"
+ }
+]

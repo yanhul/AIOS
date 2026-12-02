@@ -33,6 +33,22 @@ were committed through the GitHub contents API; no local checkout/runtime was av
 mutation runner. The new test results must therefore remain UNKNOWN until CI or a controlled local run verifies
 the exact branch head. No F7 blocker is closed by these changes.
 
+### 0.1 Independent verification, 2026-12-02 (supersedes the "NOT RUN" note above for the listed commits only)
+
+Evidence: `docs/evidence/f7-runtime/independent-verification-20261202/manifest.json` (Python 3.13.18, Ubuntu 24.04.5,
+Linux x86_64, **root**; 24 skips). Results are bound only to the commits named there.
+
+* `2faa466` (tree `cd46af5`): full suite **exit 1 — 15 failed**, 1303 passed, 24 skipped. 10 seam tests still
+  referenced the removed `SEAM_GATE`; 2 new tests were missing from `INVENTORY.json` (inventory `--check` DRIFT,
+  5 inventory tests fail closed). Mutation runner: CONTROL_FAIL. Its anchors for the seam/F7-RT-01 mutants were
+  stale, which would have turned 3 mutants into NOT_RUN counted as success.
+* `917df13` (tree `c4ceab1`): fixes the above. Mutation rollback is now bytes-based, attempts every file, reports
+  failures (`RollbackIncomplete`) and never overwrites a concurrent edit. Full suite **exit 0 — 1331 passed**,
+  24 skipped. Mutation runner 18/18 KILLED. Inventory OK. Test-audit gate PASS.
+* Unchanged verdicts: F7-01 BLOCKED (no independent trust anchor), F7-05 BLOCKED. The seam context checks are forgeable
+  inside the same process (reproduced). The production verifier still raises the typed F7-RT-01 gate in a forged
+  pytest context (reproduced).
+
 ## 1. Executive verdict
 
 **BLOCK.**

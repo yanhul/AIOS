@@ -1,0 +1,451 @@
+........................................................................ [  5%]
+........................................................................ [ 10%]
+........................................................................ [ 16%]
+..............................ss..................s..................... [ 21%]
+........................................................................ [ 26%]
+........................................................................ [ 32%]
+........................................................................ [ 37%]
+........................................................................ [ 42%]
+........................................................................ [ 48%]
+...........................................................F............ [ 53%]
+.FF..F.................................................................. [ 59%]
+...................................FFFFFFFFFF........................... [ 64%]
+...........................................F............................ [ 69%]
+...s....s..........ss...............................s................... [ 75%]
+........................................................................ [ 80%]
+........................................................................ [ 85%]
+........................................ssssssssssssssss................ [ 91%]
+........................................................................ [ 96%]
+..............................................                           [100%]
+=================================== FAILURES ===================================
+____________ test_real_repository_inventory_accounts_for_every_test ____________
+
+tree = {'scripts/test_audit_gate.py': b'#!/usr/bin/env python3\n"""AIOS test authoring gate.\n\nRead-only by default. It chec...n      "kwargs": {},\n      "module": "core.mutation"\n    }\n  ],\n  "schema": "aios.blackbox-contract/v1"\n}\n', ...}
+
+    def test_real_repository_inventory_accounts_for_every_test(tree):
+>       inv = bc.load_tree(tree)["inventory"]
+              ^^^^^^^^^^^^^^^^^^
+
+tests/test_f7_audit_inventory.py:34: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+core/blackbox_contract.py:494: in load_tree
+    inventory = verify_inventory(manifest, static_ids, cases)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+manifest = {'contract_digest': '62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11', 'inventory_digest': 'd10be8793...4fca887b79d8ab3ec1a8b6da7999f924702d8f0de2f2ee72', 'schema': 'aios.test-inventory/v1', 'standalone_contracts': [], ...}
+static_ids = ['tests/test_absorbed_capabilities.py::test_absorbed_capability_implementations_conform', 'tests/test_absorbed_primiti...ns_to_aios_reconciliation', 'tests/test_absorbed_primitives.py::test_worker_lifecycle_is_monotonic_and_resumable', ...]
+cases = [{'args': [{'a': [1.5, 'x', None, True], 'b': 1, 'c': {'z': 0.0}}], 'callable': 'canonical_json', 'expect': {'returns'...yproject.toml'], 'callable': 'is_protected_test_path', 'expect': {'returns': True}, 'id': 'f6-protected-04', ...}, ...]
+
+    def verify_inventory(manifest, static_ids: list[str], cases: list[dict]) -> dict:
+        """Check the committed manifest against the independently derived inventory and contracts."""
+        if not isinstance(manifest, dict) or set(manifest) != {"schema", "inventory_digest", "contract_digest",
+                                                              "standalone_contracts", "tests"} \
+                or manifest["schema"] != INVENTORY_SCHEMA or not isinstance(manifest["tests"], list) \
+                or not isinstance(manifest["standalone_contracts"], list):
+            raise ContractError("test inventory manifest schema mismatch")
+        case_ids = {c["case_id"] for c in cases}
+        if manifest["contract_digest"] != contract_digest(cases):
+            raise ContractError("test inventory manifest is bound to other contracts")
+        entries, seen = {}, set()
+        for entry in manifest["tests"]:
+            if not isinstance(entry, dict) or set(entry) != {"id", "class", "security_critical", "contracts",
+                                                             "justification"}:
+                raise ContractError("test inventory entry schema mismatch")
+            tid, cls = entry["id"], entry["class"]
+            if not isinstance(tid, str) or tid in entries:
+                raise ContractError(f"test inventory entry duplicated or malformed: {tid!r}")
+            if cls not in TEST_CLASSES or not isinstance(entry["security_critical"], bool) \
+                    or not isinstance(entry["contracts"], list) or not isinstance(entry["justification"], str) \
+                    or not entry["justification"].strip():
+                raise ContractError(f"test inventory entry {tid} is not explicitly classified and justified")
+            if cls == "SECURITY_CRITICAL" and not entry["security_critical"]:
+                raise ContractError(f"test inventory entry {tid}: SECURITY_CRITICAL must be security_critical")
+            if cls == "BLACK_BOX_CONVERTIBLE":
+                if not entry["contracts"] or not set(entry["contracts"]) <= case_ids \
+                        or len(set(entry["contracts"])) != len(entry["contracts"]):
+                    raise ContractError(f"test inventory entry {tid} references missing or duplicated contracts")
+                seen.update(entry["contracts"])
+            elif entry["contracts"]:
+                raise ContractError(f"test inventory entry {tid} is not converted but references contracts")
+            entries[tid] = entry
+        if set(entries) != set(static_ids):
+            missing, extra = sorted(set(static_ids) - set(entries)), sorted(set(entries) - set(static_ids))
+>           raise ContractError(f"test inventory does not account for exactly the base tests "
+                                f"(unaccounted: {missing[:5]}{'...' if len(missing) > 5 else ''}, "
+                                f"not in base: {extra[:5]}{'...' if len(extra) > 5 else ''})")
+E           core.blackbox_contract.ContractError: test inventory does not account for exactly the base tests (unaccounted: ['tests/test_f7_downstream_seam.py::test_context_heuristics_are_not_a_security_boundary', 'tests/test_f7_downstream_seam.py::test_mutation_apply_rolls_back_when_a_later_anchor_is_missing'], not in base: [])
+
+core/blackbox_contract.py:445: ContractError
+_ test_inventory_attacks_are_unknown[_orphan_contract-no inventory entry accounts] _
+
+tree = {'scripts/test_audit_gate.py': b'#!/usr/bin/env python3\n"""AIOS test authoring gate.\n\nRead-only by default. It chec...n      "kwargs": {},\n      "module": "core.mutation"\n    }\n  ],\n  "schema": "aios.blackbox-contract/v1"\n}\n', ...}
+attack = <function _orphan_contract at 0x7f141e6722a0>
+match = 'no inventory entry accounts'
+
+    @pytest.mark.parametrize("attack,match", [
+        (_drop_contract, "missing or duplicated contracts|other contracts"),
+        (_duplicate_contract, "other contracts"),  # a copied file has new case ids: digest mismatch
+        (_duplicate_case_in_file, "duplicated"),
+        (_replace_contract, "other contracts"),
+        (_add_untracked_test, "unaccounted"),
+        (_add_method_test, "unaccounted"),
+        (_remove_from_inventory, "unaccounted"),
+        (_partial_inventory, "unaccounted"),
+        (_duplicate_inventory_entry, "duplicated"),
+        (_unclassified, "explicitly classified"),
+        (_unjustified, "explicitly classified"),
+        (_reclassify_security_as_converted, "missing or duplicated contracts"),
+        (_orphan_contract, "no inventory entry accounts"),
+        (_stale_digest, "independently derived inventory"),
+        (_no_manifest, "no test inventory manifest"),
+    ], ids=lambda x: getattr(x, "__name__", None))
+    def test_inventory_attacks_are_unknown(tree, attack, match):
+>       with pytest.raises(bc.ContractError, match=match):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'no inventory entry accounts'
+E         Actual message: "test inventory does not account for exactly the base tests (unaccounted: ['tests/test_f7_downstream_seam.py::test_context_heuristics_are_not_a_security_boundary', 'tests/test_f7_downstream_seam.py::test_mutation_apply_rolls_back_when_a_later_anchor_is_missing'], not in base: [])"
+
+tests/test_f7_audit_inventory.py:183: AssertionError
+_ test_inventory_attacks_are_unknown[_stale_digest-independently derived inventory] _
+
+tree = {'scripts/test_audit_gate.py': b'#!/usr/bin/env python3\n"""AIOS test authoring gate.\n\nRead-only by default. It chec...n      "kwargs": {},\n      "module": "core.mutation"\n    }\n  ],\n  "schema": "aios.blackbox-contract/v1"\n}\n', ...}
+attack = <function _stale_digest at 0x7f141e672340>
+match = 'independently derived inventory'
+
+    @pytest.mark.parametrize("attack,match", [
+        (_drop_contract, "missing or duplicated contracts|other contracts"),
+        (_duplicate_contract, "other contracts"),  # a copied file has new case ids: digest mismatch
+        (_duplicate_case_in_file, "duplicated"),
+        (_replace_contract, "other contracts"),
+        (_add_untracked_test, "unaccounted"),
+        (_add_method_test, "unaccounted"),
+        (_remove_from_inventory, "unaccounted"),
+        (_partial_inventory, "unaccounted"),
+        (_duplicate_inventory_entry, "duplicated"),
+        (_unclassified, "explicitly classified"),
+        (_unjustified, "explicitly classified"),
+        (_reclassify_security_as_converted, "missing or duplicated contracts"),
+        (_orphan_contract, "no inventory entry accounts"),
+        (_stale_digest, "independently derived inventory"),
+        (_no_manifest, "no test inventory manifest"),
+    ], ids=lambda x: getattr(x, "__name__", None))
+    def test_inventory_attacks_are_unknown(tree, attack, match):
+>       with pytest.raises(bc.ContractError, match=match):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'independently derived inventory'
+E         Actual message: "test inventory does not account for exactly the base tests (unaccounted: ['tests/test_f7_downstream_seam.py::test_context_heuristics_are_not_a_security_boundary', 'tests/test_f7_downstream_seam.py::test_mutation_apply_rolls_back_when_a_later_anchor_is_missing'], not in base: [])"
+
+tests/test_f7_audit_inventory.py:183: AssertionError
+___________ test_real_contracts_are_genuine_and_detect_a_regression ____________
+
+tree = {'scripts/test_audit_gate.py': b'#!/usr/bin/env python3\n"""AIOS test authoring gate.\n\nRead-only by default. It chec...n      "kwargs": {},\n      "module": "core.mutation"\n    }\n  ],\n  "schema": "aios.blackbox-contract/v1"\n}\n', ...}
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-39/test_real_contracts_are_genuin0')
+
+    def test_real_contracts_are_genuine_and_detect_a_regression(tree, tmp_path):
+        """Run the REAL contracts black-box against this tree in the sandbox; then against a deliberately
+        broken implementation (negative control) they must FAIL."""
+        from tests import f7_audit_support as sup
+        if not (os.geteuid() == 0 and sup.sandbox_available()):
+            pytest.skip("sandboxed oracle needs root: UNKNOWN")
+        repo = _snapshot_repo(tmp_path)
+        good = sup.oracle_in_process(repo, {})
+>       assert good["inventory"] == [c["case_id"] for c in bc.load_from_git(str(repo.repo), repo.base)["cases"]]
+                                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_f7_audit_inventory.py:205: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+core/blackbox_contract.py:524: in load_from_git
+    out = load_tree(files)
+          ^^^^^^^^^^^^^^^^
+core/blackbox_contract.py:494: in load_tree
+    inventory = verify_inventory(manifest, static_ids, cases)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+manifest = {'contract_digest': '62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11', 'inventory_digest': 'd10be8793...4fca887b79d8ab3ec1a8b6da7999f924702d8f0de2f2ee72', 'schema': 'aios.test-inventory/v1', 'standalone_contracts': [], ...}
+static_ids = ['tests/test_absorbed_capabilities.py::test_absorbed_capability_implementations_conform', 'tests/test_absorbed_primiti...ns_to_aios_reconciliation', 'tests/test_absorbed_primitives.py::test_worker_lifecycle_is_monotonic_and_resumable', ...]
+cases = [{'args': [{'a': [1.5, 'x', None, True], 'b': 1, 'c': {'z': 0.0}}], 'callable': 'canonical_json', 'expect': {'returns'...yproject.toml'], 'callable': 'is_protected_test_path', 'expect': {'returns': True}, 'id': 'f6-protected-04', ...}, ...]
+
+    def verify_inventory(manifest, static_ids: list[str], cases: list[dict]) -> dict:
+        """Check the committed manifest against the independently derived inventory and contracts."""
+        if not isinstance(manifest, dict) or set(manifest) != {"schema", "inventory_digest", "contract_digest",
+                                                              "standalone_contracts", "tests"} \
+                or manifest["schema"] != INVENTORY_SCHEMA or not isinstance(manifest["tests"], list) \
+                or not isinstance(manifest["standalone_contracts"], list):
+            raise ContractError("test inventory manifest schema mismatch")
+        case_ids = {c["case_id"] for c in cases}
+        if manifest["contract_digest"] != contract_digest(cases):
+            raise ContractError("test inventory manifest is bound to other contracts")
+        entries, seen = {}, set()
+        for entry in manifest["tests"]:
+            if not isinstance(entry, dict) or set(entry) != {"id", "class", "security_critical", "contracts",
+                                                             "justification"}:
+                raise ContractError("test inventory entry schema mismatch")
+            tid, cls = entry["id"], entry["class"]
+            if not isinstance(tid, str) or tid in entries:
+                raise ContractError(f"test inventory entry duplicated or malformed: {tid!r}")
+            if cls not in TEST_CLASSES or not isinstance(entry["security_critical"], bool) \
+                    or not isinstance(entry["contracts"], list) or not isinstance(entry["justification"], str) \
+                    or not entry["justification"].strip():
+                raise ContractError(f"test inventory entry {tid} is not explicitly classified and justified")
+            if cls == "SECURITY_CRITICAL" and not entry["security_critical"]:
+                raise ContractError(f"test inventory entry {tid}: SECURITY_CRITICAL must be security_critical")
+            if cls == "BLACK_BOX_CONVERTIBLE":
+                if not entry["contracts"] or not set(entry["contracts"]) <= case_ids \
+                        or len(set(entry["contracts"])) != len(entry["contracts"]):
+                    raise ContractError(f"test inventory entry {tid} references missing or duplicated contracts")
+                seen.update(entry["contracts"])
+            elif entry["contracts"]:
+                raise ContractError(f"test inventory entry {tid} is not converted but references contracts")
+            entries[tid] = entry
+        if set(entries) != set(static_ids):
+            missing, extra = sorted(set(static_ids) - set(entries)), sorted(set(entries) - set(static_ids))
+>           raise ContractError(f"test inventory does not account for exactly the base tests "
+                                f"(unaccounted: {missing[:5]}{'...' if len(missing) > 5 else ''}, "
+                                f"not in base: {extra[:5]}{'...' if len(extra) > 5 else ''})")
+E           core.blackbox_contract.ContractError: test inventory does not account for exactly the base tests (unaccounted: ['tests/test_f7_downstream_seam.py::test_context_heuristics_are_not_a_security_boundary', 'tests/test_f7_downstream_seam.py::test_mutation_apply_rolls_back_when_a_later_anchor_is_missing'], not in base: [])
+
+core/blackbox_contract.py:445: ContractError
+_____ test_invalid_signed_bindings_are_rejected_before_the_seam[base-tree] _____
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141fb05da0>, runner=TestRunnerSigner(key_id='ed25519:71b366c...19e096a51aa7dfe851e8d458df75168e6e8b9fc60a010ee425738325eec57719c41bdbfe88dc97231d6f50c750df0c64182ff33d497f99aae04'}})
+downstream_test_only_attestation = [], name = 'base-tree'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+__ test_invalid_signed_bindings_are_rejected_before_the_seam[case-inventory] ___
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141c10a270>, runner=TestRunnerSigner(key_id='ed25519:44097d0...f36abc30d86d56b9f7beb8701449b66636175125787ae33573c984e79b1c9cd9f010673a6d6316cf4c93932c330292f30fc37ff29b173978a0d'}})
+downstream_test_only_attestation = [], name = 'case-inventory'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+__ test_invalid_signed_bindings_are_rejected_before_the_seam[contract-digest] __
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141c10b460>, runner=TestRunnerSigner(key_id='ed25519:af0c193...ed87f63fd26275e282b9761b5bc2485380634b39514c77665b9023dd0550290dcdb1c95d78d82ab0f46207e083ec833ea80f157770868b1600f'}})
+downstream_test_only_attestation = [], name = 'contract-digest'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+__ test_invalid_signed_bindings_are_rejected_before_the_seam[expired-window] ___
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141fa26820>, runner=TestRunnerSigner(key_id='ed25519:4608ee9...9af8c0f0e7c4b817d18d5a89f7d1cb969e03dd6d99571e2cdcdd470dad7df3346ac013546925eaad84629dcfb8ac25904a6f2ed6cc447053a00'}})
+downstream_test_only_attestation = [], name = 'expired-window'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+___ test_invalid_signed_bindings_are_rejected_before_the_seam[not-sandboxed] ___
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141c10a2e0>, runner=TestRunnerSigner(key_id='ed25519:bbb44b6...190cc217adcb1aad23d2e087ec4698845bec535d81a992c490049837fbae6c7b69ad3eb4fbaf27d62a0ba35e3fb270c51a96c494db1b80d9d05'}})
+downstream_test_only_attestation = [], name = 'not-sandboxed'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+__ test_invalid_signed_bindings_are_rejected_before_the_seam[oracle-identity] __
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141c10a6d0>, runner=TestRunnerSigner(key_id='ed25519:a5a75ea...6f80fe34bfc551977b6627874b23a4076e569d39584addc6abd27494dae9cf08361a04089aaea9fe33a853d035bc0f432358fad0774e7a64c07'}})
+downstream_test_only_attestation = [], name = 'oracle-identity'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+_ test_invalid_signed_bindings_are_rejected_before_the_seam[protected-config] __
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141e3920b0>, runner=TestRunnerSigner(key_id='ed25519:887e4d8...fdff155026e4ca38dae08ff47e7e2a9e15ca3fe3e8e3e084deb4496eecf65d0e0232f1d55c00479a96ddfa71bdae7c814cdc1446925e4bcb70b'}})
+downstream_test_only_attestation = [], name = 'protected-config'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+___ test_invalid_signed_bindings_are_rejected_before_the_seam[runner-claim] ____
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141e393000>, runner=TestRunnerSigner(key_id='ed25519:4ea9078...1f01477e504d01590d15dcbf65fc1db40d33a4aede27917a356339fba945fab48d30fc8e6fe51d963bcfc0ab1fe3889b59ec22668d0d649070e'}})
+downstream_test_only_attestation = [], name = 'runner-claim'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+__ test_invalid_signed_bindings_are_rejected_before_the_seam[test-inventory] ___
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141e392c80>, runner=TestRunnerSigner(key_id='ed25519:c174262...65d58111cc2b9d187a72248f4c29883e057a7c74b941ca446d81730a0b6d03efcac7cd75a551fa9f987647c36c8b9ad76ccbe70854bd1551108'}})
+downstream_test_only_attestation = [], name = 'test-inventory'
+
+    @pytest.mark.parametrize("name", sorted(STATEMENT_TAMPER))
+    def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_test_only_attestation, name):
+        fields, match = STATEMENT_TAMPER[name]
+        with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+            tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
+>       assert seam.SEAM_GATE not in str(exc.value)
+               ^^^^^^^^^^^^^^
+E       AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:89: AttributeError
+_ test_invalid_call_bindings_signature_key_and_observations_are_rejected_before_the_seam _
+
+case = namespace(repo=<tests.f7_audit_support.Repo object at 0x7f141c8dd6a0>, runner=TestRunnerSigner(key_id='ed25519:5cb3b5d...a899780ac9c4e2e3c77ed2227f276d216c79012f6465ed321229a083c1caa4333f168b6d4d983f33a04620419c1ae38bc0ca31b7708d2c08509'}})
+downstream_test_only_attestation = []
+
+    def test_invalid_call_bindings_signature_key_and_observations_are_rejected_before_the_seam(
+            case, downstream_test_only_attestation):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        bad = copy.deepcopy(GOOD)
+        bad[0]["value"] = -1
+        tampered = copy.deepcopy(case.att)
+        tampered["attestation"]["statement"]["patch_digest"] = "9" * 64
+        stranger = tte.TestRunnerSigner(Ed25519PrivateKey.generate())
+        foreign_key, failing = _statement(case.repo, stranger, GOOD), _statement(case.repo, case.runner, bad)
+        other_base = case.repo.commit({"calc.py": "def add(a, b):\n    return a + b\n"})  # after: statements bind the old base
+        attempts = [
+            (case.att, {"base_sha": other_base}, "base_sha binding"),
+            (case.att, {"patch_digest": "9" * 64}, "patch_digest binding"),
+            (case.att, {"repository": "x/y"}, "repository binding"),
+            (case.att, {"run_id": 6}, "run_id binding"),
+            (case.att, {"now": time.time() + 7 * 3600}, "expired"),
+            (case.att, {"trusted_repo": None}, "no trusted repository"),
+            (tampered, {}, "signature is invalid"),
+            (foreign_key, {}, "not registered"),
+            (failing, {}, "not PASS"),
+        ]
+        for att, over, match in attempts:
+            with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
+                tte.verify_test_attestation(att, **{**case.kw, **over})
+>           assert seam.SEAM_GATE not in str(exc.value), match
+                   ^^^^^^^^^^^^^^
+E           AttributeError: module 'tests.downstream_seam' has no attribute 'SEAM_GATE'
+
+tests/test_f7_downstream_seam.py:117: AttributeError
+______________ test_runtime_collection_matches_inventory_base_ids ______________
+
+    def test_runtime_collection_matches_inventory_base_ids():
+        """Every runtime node maps to an inventory entry and vice versa (parametrization expands one entry)."""
+        inv = {e["id"] for e in json.loads((ROOT / bc.INVENTORY_PATH).read_text())["tests"]}
+        p = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
+                           cwd=ROOT, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        assert p.returncode == 0, p.stdout[-2000:]
+        import re
+        runtime = {re.sub(r"\[.*\]$", "", line.strip()) for line in p.stdout.splitlines() if "::" in line}
+        live = {t for t in inv if "[SHADOWED@" not in t}
+>       assert runtime - inv == set()
+E       AssertionError: assert {'tests/test_...r_is_missing'} == set()
+E         
+E         Extra items in the left set:
+E         'tests/test_f7_downstream_seam.py::test_context_heuristics_are_not_a_security_boundary'
+E         'tests/test_f7_downstream_seam.py::test_mutation_apply_rolls_back_when_a_later_anchor_is_missing'
+E         Use -v to get more diff
+
+tests/test_f7_runtime_audit.py:102: AssertionError
+=============================== warnings summary ===============================
+tests/test_kicad_adapter.py:271
+  /home/user/aios-wt-head/tests/test_kicad_adapter.py:271: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.integration
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_f7_audit_inventory.py::test_real_repository_inventory_accounts_for_every_test
+FAILED tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_orphan_contract-no inventory entry accounts]
+FAILED tests/test_f7_audit_inventory.py::test_inventory_attacks_are_unknown[_stale_digest-independently derived inventory]
+FAILED tests/test_f7_audit_inventory.py::test_real_contracts_are_genuine_and_detect_a_regression
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[base-tree]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[case-inventory]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[contract-digest]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[expired-window]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[not-sandboxed]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[oracle-identity]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[protected-config]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[runner-claim]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_signed_bindings_are_rejected_before_the_seam[test-inventory]
+FAILED tests/test_f7_downstream_seam.py::test_invalid_call_bindings_signature_key_and_observations_are_rejected_before_the_seam
+FAILED tests/test_f7_runtime_audit.py::test_runtime_collection_matches_inventory_base_ids
+SKIPPED [1] tests/test_audit_f05_f06_closure.py:177: Windows Job Object containment
+SKIPPED [1] tests/test_audit_f05_f06_closure.py:190: Windows Job Object containment
+SKIPPED [1] tests/test_audit_f05_f06_closure.py:321: runs where dir_fd isolation is natively unavailable (e.g. Windows)
+SKIPPED [1] tests/test_gateway_effect_adapter.py:178: HARNESS_GATEWAY_CLI is only configured in cross-repository CI
+SKIPPED [1] tests/test_gateway_effect_adapter.py:316: HARNESS_GATEWAY_CLI is only configured in cross-repository CI
+SKIPPED [2] tests/test_gateway_effect_adapter.py:766: HARNESS_GATEWAY_CLI is only configured in cross-repository CI
+SKIPPED [1] tests/test_kicad_adapter.py:281: kicad-cli is not installed; real CLI is exercised by its dedicated workflow
+SKIPPED [1] tests/test_minimind_key_isolation.py:143: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:149: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:158: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:166: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:180: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:189: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:216: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:227: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:250: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:260: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:273: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:297: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:340: OS isolation e2e not provisioned (agent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:354: OS isolation e2e not provisioned (agent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:379: OS isolation e2e not provisioned (root role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:390: OS isolation e2e not provisioned (root role): UNKNOWN
+15 failed, 1303 passed, 24 skipped, 1 warning in 223.39s (0:03:43)
+
+real	3m43.897s
+user	1m35.840s
+sys	0m25.408s
+rc=1

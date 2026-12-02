@@ -1,0 +1,6 @@
+TEST_AUDIT WARNING: tests/downstream_seam.py: assertion-free test module
+TEST_AUDIT WARNING: tests/downstream_seam.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/downstream_seam.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_downstream_seam.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_downstream_seam.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT: PASS (2 changed test file(s)); warnings=5

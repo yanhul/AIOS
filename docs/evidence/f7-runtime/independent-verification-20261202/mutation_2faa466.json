@@ -1,0 +1,21 @@
+[
+ {
+  "mutant": "<unmutated control>",
+  "tests": [
+   "tests/test_f7_downstream_seam.py",
+   "tests/test_f7_rt01_self_attestation.py",
+   "tests/test_f7_runtime_audit.py::test_collection_changing_configuration_makes_inventory_unknown",
+   "tests/test_f7_runtime_audit.py::test_external_residue_blocks_the_next_run",
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_covers_every_credential_slot",
+   "tests/test_f7_runtime_audit.py::test_identity_dedication_ignores_dead_tasks_but_not_live_ones",
+   "tests/test_f7_runtime_audit.py::test_replace_ref_cannot_substitute_the_base_commit",
+   "tests/test_f7_runtime_audit.py::test_static_inventory_fails_closed_on_dynamic_collection",
+   "tests/test_f7_runtime_audit.py::test_supervisor_sigkill_leaks_cgroup_which_is_reported_and_blocks",
+   "tests/test_f7_runtime_audit.py::test_unittest_subclass_through_local_alias_is_inventoried",
+   "tests/test_f7_runtime_audit.py::test_worker_memory_exhaustion_cannot_oom_kill_the_supervisor"
+  ],
+  "exit_code": 1,
+  "summary": "10 failed, 38 passed in 5.34s",
+  "result": "CONTROL_FAIL"
+ }
+]
