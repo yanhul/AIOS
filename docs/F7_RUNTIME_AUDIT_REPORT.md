@@ -67,6 +67,47 @@ Linux x86_64, **root**; 24 skips). Results are bound only to the commits named t
   `collect_only`, `inventory_check` and `test_audit_gate` runs are not pytest test counts; read their logs.
 * `independent-verification-20261202/` stays as recorded and verifies as HISTORICAL_UNBOUND.
 
+### 0.3 F7-02 cross-run isolation, F7-03 closure, evidence authenticity (commit `bcfb923`)
+
+Evidence: `docs/evidence/f7-runtime/bound-bcfb923/manifest.json` (verify with `scripts/f7_evidence.py verify`).
+Environment: Python 3.13.18, Ubuntu 24.04.5, Linux 6.18 x86_64, **root**. Integrity only (see below).
+
+**F7-02 findings (reproduced on `c66c405`, runs `baseline_c66c405_*`).**
+* Host-rootfs trusted-test sandbox (`scripts/ci_repair_run_trusted_tests.py`): every execution ran as the shared
+  UID 65534 with the host filesystem visible (`unshare --mount-proc` gives a mount namespace but no private
+  `/tmp`). Run B read run A's `0600` secret, modified it while A ran, planted a `conftest.py` into A's tree, read
+  the runner checkout, and planted data in `/tmp`, `/var/tmp`, `/dev/shm`, `/run/lock` and the per-UID user
+  keyring that a later run C read.
+* Supervisor sandbox (`core/sandbox_supervisor.py`, pivot_root): filesystem isolated, but the per-UID user
+  keyring was a cross-run channel (`isolated: true` reported) and per-UID `RLIMIT_NPROC` let run A starve a
+  concurrent run B (0/20 forks).
+
+**Fix (smallest demonstrated boundary).** Dedicated, otherwise unused UID/GID per execution; a private mount
+namespace with private tmpfs over `/tmp`, `/var/tmp`, `/dev/shm`, `/run`, only the execution's own directories
+writable, runner checkout/workspace/temp hidden, every other mount read-only and verified from mountinfo
+(fail closed); new session keyring; seccomp denying `add_key`/`request_key`/`keyctl` (supervisor verifies
+`Seccomp: 2` from `/proc`); dedicated worker UID per run in the supervisor path; junit read with
+`O_NOFOLLOW`. A unique directory alone was not sufficient (same UID traversed it); a unique UID alone was not
+sufficient (world-writable host dirs and `/tmp` remained shared). `tests/test_f7_02_run_isolation.py`: 11
+passed, 0 skipped here; it skips without root/passwordless sudo, which is NOT a pass.
+
+**F7-03.** 12 tests (65 nodes) got literal `ids` (no value or body change; all 65 still pass), one imported
+skip mark is spelled as `pytest.mark.skipif(*sandbox.args, **sandbox.kwargs)`, one ids callable identical to
+pytest's default was removed (node ids unchanged), float `+`/`-`/`*` became derivable. At `bcfb923`:
+1434 runtime nodes = 1434 statically verified, 0 UNKNOWN; 2 shadowed definitions are never collected and are
+accounted as `NOT_COLLECTED_SHADOWED`.
+
+**Evidence authenticity (Part C): NOT ESTABLISHED.** `f7_evidence.py` proves integrity and consistency, not
+that a run happened. Anyone able to run code here (including this auditor, as root) can fabricate a consistent
+log + manifest. An independent runner would need: a runner identity the repository cannot assume (e.g. a
+GitHub-hosted runner's OIDC token with `job_workflow_ref`/`job_workflow_sha` pinned to a protected ref, or a
+separately administered host); a signature by a key the job and the candidate cannot read (Sigstore keyless via
+OIDC + transparency log, or an HSM-held key on the independent host); a receipt binding commit SHA, tree SHA,
+argv, environment digest, runner image digest, exit code and log digests; and candidate code executing only
+inside the isolated sandbox so it cannot rewrite the log before it is digested and signed. None of this exists
+or can be enabled from this session (workflows are disabled; no push). Until it exists, every result here is
+re-runnable evidence, not authenticated evidence. F7-01/F7-05 remain BLOCKED.
+
 ## 1. Executive verdict
 
 **BLOCK.**

@@ -1,0 +1,16 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "/home/user/ev-bcfb923/path2_repro.py", "/home/user/aios-evb"], "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "bcfb923_path2_keyring_shared_uid", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37", "uid": 0}
+{
+ "A_plant": {
+  "isolated": true,
+  "out": "{\"uid\": 65534, \"keyring_add\": false, \"file:/tmp\": \"WRITTEN\", \"file:/var/tmp\": \"FileNotFoundError\", \"file:/dev/shm\": \"FileNotFoundError\", \"file:/scratch\": \"WRITTEN\", \"host_tmp_visible\": true}",
+  "rc": 0,
+  "reasons": []
+ },
+ "B_read": {
+  "isolated": true,
+  "out": "{\"uid\": 65534, \"keyring_read\": \"ABSENT\", \"scratch_listing\": []}",
+  "rc": 0,
+  "reasons": []
+ }
+}
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

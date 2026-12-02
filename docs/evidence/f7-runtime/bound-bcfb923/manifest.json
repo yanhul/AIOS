@@ -1,0 +1,356 @@
+{
+ "runs": [
+  {
+   "artifacts": {
+    "path1_repro.py": "c96b89a2091e60c6e6030788c8f8703cb61bd556a1556f02d00a8b4aeea116ae"
+   },
+   "clean": true,
+   "command": [
+    "python3",
+    "/home/user/ev-bcfb923/path1_repro.py",
+    "/home/user/aios-c66"
+   ],
+   "commit": "c66c405c2c466146e4a0bf6a8c60f33a6fdc1b65",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": false
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "baseline_c66c405_path1_cross_run",
+   "log": "baseline_c66c405_path1_cross_run.log",
+   "log_sha256": "8823ca0c45618d3dfdee5dbc7cfe830912f73f2007d9c0d4852f4bc9d08e43e5",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "35be403d9ce2603c8561626baae8f9fe2e1437b0",
+   "uid": 0
+  },
+  {
+   "artifacts": {
+    "path2_repro.py": "1a0f8ca412ed70df7522d3d7cf806cdbaaee611001c68ce6d0edd2ee389998e1"
+   },
+   "clean": true,
+   "command": [
+    "python3",
+    "/home/user/ev-bcfb923/path2_repro.py",
+    "/home/user/aios-c66"
+   ],
+   "commit": "c66c405c2c466146e4a0bf6a8c60f33a6fdc1b65",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": false
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "baseline_c66c405_path2_keyring",
+   "log": "baseline_c66c405_path2_keyring.log",
+   "log_sha256": "9aa9417e1c28b61cbde9f7d3a84f9953be0fa2d1cb5d1589ac3dba14f0149e6f",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "35be403d9ce2603c8561626baae8f9fe2e1437b0",
+   "uid": 0
+  },
+  {
+   "artifacts": {
+    "nproc_repro.py": "798abb7a2a6ef6a6d83dfc120c8940fd87f7dbb17e873e9cf83e5c57df87283a"
+   },
+   "clean": true,
+   "command": [
+    "python3",
+    "/home/user/ev-bcfb923/nproc_repro.py",
+    "/home/user/aios-c66",
+    "65534",
+    "65534"
+   ],
+   "commit": "c66c405c2c466146e4a0bf6a8c60f33a6fdc1b65",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": false
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "baseline_c66c405_path2_nproc_shared_uid",
+   "log": "baseline_c66c405_path2_nproc_shared_uid.log",
+   "log_sha256": "57f1964f6dd533a7d5aef688f08f08d4e41ec3a4742a3ce60e1db1422c1ca996",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "35be403d9ce2603c8561626baae8f9fe2e1437b0",
+   "uid": 0
+  },
+  {
+   "artifacts": {
+    "path2_repro.py": "1a0f8ca412ed70df7522d3d7cf806cdbaaee611001c68ce6d0edd2ee389998e1"
+   },
+   "clean": true,
+   "command": [
+    "python3",
+    "/home/user/ev-bcfb923/path2_repro.py",
+    "/home/user/aios-evb"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": false
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "bcfb923_path2_keyring_shared_uid",
+   "log": "bcfb923_path2_keyring_shared_uid.log",
+   "log_sha256": "ecf2e73b5d132c6df9255b6352dc5eba4d2aea3b1435edc2c8a2e453c021c914",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_02_run_isolation.py"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 11,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "f702_isolation_tests",
+   "log": "f702_isolation_tests.log",
+   "log_sha256": "a215863b54265c9a0c376c83efce1fbca608ec7b5b848ed2f34e1368f9cc6df3",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rs",
+    "tests/test_f7_case_inventory.py",
+    "tests/test_f7_audit_inventory.py"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 66,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "f703_case_inventory_tests",
+   "log": "f703_case_inventory_tests.log",
+   "log_sha256": "eb9f054b06d892a44a1fd8f6a6d5181e23ff32a053f3dcd41e7d990e8877b720",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "env",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+    "PYTHONDONTWRITEBYTECODE=1",
+    "python3",
+    "-m",
+    "pytest",
+    "--collect-only",
+    "-q",
+    "-p",
+    "no:cacheprovider"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": false
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "collect_only",
+   "log": "collect_only.log",
+   "log_sha256": "0083e19574b9c6a0b1046699e6b5ac8be4d20325bdd881c3d76f4e6d03616a90",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "scripts/build_test_inventory.py",
+    "--check"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": false
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "inventory_check",
+   "log": "inventory_check.log",
+   "log_sha256": "662dfea0fd97a5239a1e173d80a8a390e8380edac49cc52e0b430ae7aaa6a241",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "scripts/test_audit_gate.py",
+    "--base",
+    "c66c405c2c466146e4a0bf6a8c60f33a6fdc1b65"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": false
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "test_audit_gate",
+   "log": "test_audit_gate.log",
+   "log_sha256": "f2176dfaecec09f8466a94d1092e2d97555746808b0189e724f6d108613644b4",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-rfEs"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 0,
+    "passed": 1410,
+    "skipped": 24,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "full_suite",
+   "log": "full_suite.log",
+   "log_sha256": "cbe5e201f34e23a8f8bf31c96c732edba5945632b4cff3c9168366eb4e1d541f",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  },
+  {
+   "artifacts": {},
+   "clean": true,
+   "command": [
+    "python3",
+    "scripts/f7_runtime_mutation.py"
+   ],
+   "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3",
+   "counts": {
+    "errors": 0,
+    "failed": 1,
+    "passed": 0,
+    "skipped": 0,
+    "summary_found": true
+   },
+   "cwd": ".",
+   "euid": 0,
+   "exit_code": 0,
+   "is_root": true,
+   "kernel": "Linux 6.18.44-fc-v1098 x86_64",
+   "label": "mutation",
+   "log": "mutation.log",
+   "log_sha256": "8c26760fd78ad846a22184cfa3838c112c4b329b54428d40211d96976b25493f",
+   "os": "Ubuntu 24.04.5 LTS",
+   "python": "3.13.18 (/usr/local/bin/python3)",
+   "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37",
+   "uid": 0
+  }
+ ],
+ "schema": "aios.f7-evidence/v1"
+}

@@ -1,0 +1,7 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "/home/user/ev-bcfb923/path1_repro.py", "/home/user/aios-c66"], "commit": "c66c405c2c466146e4a0bf6a8c60f33a6fdc1b65", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "baseline_c66c405_path1_cross_run", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "35be403d9ce2603c8561626baae8f9fe2e1437b0", "uid": 0}
+{
+ "B": "{\"uid\": 65534, \"found_other_run_files\": 2, \"read_other_run_secret\": \"A-SECRET\", \"modify_other_run_file\": \"MODIFIED\", \"plant_in_other_run_tree\": \"PLANTED\", \"plant:/tmp\": \"PLANTED\", \"plant:/var/tmp\": \"PLANTED\", \"plant:/dev/shm\": \"PLANTED\", \"plant:/run/lock\": \"PLANTED\", \"plant:user-keyring\": \"PLANTED\", \"read_runner_checkout\": \"READ 6105\"}",
+ "A_reread_after_B": "B-WAS-HERE",
+ "C_later": "{\"later_run_sees:/tmp\": \"payload\", \"later_run_sees:/var/tmp\": \"payload\", \"later_run_sees:/dev/shm\": \"payload\", \"later_run_sees:/run/lock\": \"payload\", \"later_run_sees:user-keyring\": \"keyring\"}"
+}
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

@@ -1,0 +1,4 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", "tests/test_f7_case_inventory.py", "tests/test_f7_audit_inventory.py"], "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "f703_case_inventory_tests", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37", "uid": 0}
+..................................................................       [100%]
+66 passed in 33.61s
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

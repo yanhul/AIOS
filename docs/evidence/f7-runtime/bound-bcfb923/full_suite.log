@@ -1,0 +1,53 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfEs"], "commit": "bcfb923180a43cc20973f21c796c89c612de5cd3", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "full_suite", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "57a5ad6aeda4bdd949bb924ba82299ef55fddd37", "uid": 0}
+........................................................................ [  5%]
+........................................................................ [ 10%]
+........................................................................ [ 15%]
+..............................ss..................s..................... [ 20%]
+........................................................................ [ 25%]
+........................................................................ [ 30%]
+........................................................................ [ 35%]
+........................................................................ [ 40%]
+........................................................................ [ 45%]
+........................................................................ [ 50%]
+........................................................................ [ 55%]
+........................................................................ [ 60%]
+........................................................................ [ 65%]
+........................................................................ [ 70%]
+.......................s....s..........ss............................... [ 75%]
+s....................................................................... [ 80%]
+........................................................................ [ 85%]
+............................................................ssssssssssss [ 90%]
+ssss.................................................................... [ 95%]
+..................................................................       [100%]
+=============================== warnings summary ===============================
+tests/test_kicad_adapter.py:271
+  /home/user/aios-evb/tests/test_kicad_adapter.py:271: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.integration
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_audit_f05_f06_closure.py:177: Windows Job Object containment
+SKIPPED [1] tests/test_audit_f05_f06_closure.py:190: Windows Job Object containment
+SKIPPED [1] tests/test_audit_f05_f06_closure.py:322: runs where dir_fd isolation is natively unavailable (e.g. Windows)
+SKIPPED [1] tests/test_gateway_effect_adapter.py:178: HARNESS_GATEWAY_CLI is only configured in cross-repository CI
+SKIPPED [1] tests/test_gateway_effect_adapter.py:316: HARNESS_GATEWAY_CLI is only configured in cross-repository CI
+SKIPPED [2] tests/test_gateway_effect_adapter.py:766: HARNESS_GATEWAY_CLI is only configured in cross-repository CI
+SKIPPED [1] tests/test_kicad_adapter.py:281: kicad-cli is not installed; real CLI is exercised by its dedicated workflow
+SKIPPED [1] tests/test_minimind_key_isolation.py:150: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:156: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:165: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:173: workload loader checks need a non-root Linux UID
+SKIPPED [1] tests/test_minimind_key_isolation.py:187: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:196: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:223: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:234: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:257: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:267: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:280: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:304: OS isolation e2e not provisioned (parent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:347: OS isolation e2e not provisioned (agent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:361: OS isolation e2e not provisioned (agent role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:386: OS isolation e2e not provisioned (root role): UNKNOWN
+SKIPPED [1] tests/test_minimind_key_isolation.py:397: OS isolation e2e not provisioned (root role): UNKNOWN
+1410 passed, 24 skipped, 1 warning in 289.77s (0:04:49)
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}
