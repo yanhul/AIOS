@@ -29,6 +29,16 @@ CONTRACT = {"schema": "aios.blackbox-contract/v1", "cases": [
     {"id": "add", "module": "calc", "callable": "add", "args": [2, 3], "kwargs": {}, "expect": {"returns": 5}}]}
 HOST_PROBE = r'''
 import os
+
+def _leased_uid():
+    """(uid, token): a fresh UID leased to and consumed by a new run token (F7-02)."""
+    import secrets as _s
+    from core import run_isolation as ri
+    token = _s.token_hex(16)
+    uid = ri.lease_ids(1, owner=token)[0]
+    ri.consume_lease(uid, token)
+    return uid, token
+
 def probe(paths):
     return {p: os.path.exists(p) for p in paths}
 '''
@@ -118,7 +128,8 @@ def f01(mode, top):
         return vulnerable, {"oracle_probe": res, "oracle_holds_session_mac_key": holds_session_key}
     work = Path(tempfile.mkdtemp(prefix="aios-repro-"))
     try:
-        run = io.sandbox_run(parent=str(work), uid=ORACLE_UID, binds=io.ORACLE_BINDS + [[str(top), "/probe"]],
+        ouid, otok = _leased_uid()
+        run = io.sandbox_run(parent=str(work), uid=ouid, lease_token=otok, binds=io.ORACLE_BINDS + [[str(top), "/probe"]],
                              argv_tail=["/probe/probe.py", str(kp), str(state)], stdin_bytes=b"",
                              max_stdout=65536, timeout=30, limits=io.ORACLE_LIMITS)
     finally:
@@ -151,7 +162,7 @@ def f02(mode, top):
         io.install_worker_files(wd)
         req = {"python": sys.executable, "worker_dir": str(wd), "candidate_tree_dir": str(cand), "timeout": 30,
                "run_nonce": "a" * 64, "repo": str(repo), "tested": {"base_sha": base, "patch_digest": "x"},
-               "worker_uid": __import__("core.run_isolation", fromlist=["lease_ids"]).lease_ids(1)[0]}
+               **dict(zip(("worker_uid", "lease_token"), _leased_uid()))}
         if mode == "vulnerable":
             scratch = work / "scratch"
             scratch.mkdir(mode=0o711)

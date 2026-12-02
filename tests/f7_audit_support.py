@@ -169,21 +169,32 @@ def uid_processes(uids) -> str:
     return "\n".join(x for x in lines if x)
 
 
-LAST_WORKER_UID = None
+def lease_run(count: int = 1):
+    """Fresh UIDs leased to and consumed by a new run token (F7-02), as the orchestrator does.
+    Returns (uids, token). Each call is an independent run identity: no shared mutable state."""
+    import secrets as _secrets
+    from core import run_isolation as ri
+    token = _secrets.token_hex(16)
+    uids = ri.lease_ids(count, owner=token)
+    for uid in uids:
+        ri.consume_lease(uid, token)
+    return uids, token
 
 
-def raw_blackbox(repo, files, timeout=30, work=None):
+def raw_blackbox(repo, files, timeout=30, work=None, run_identity=None):
+    """``run_identity``: (worker_uid, lease_token) of the run; a fresh one is leased when omitted."""
     """Run sandboxed black-box workers for the repo's contracts. Returns (contracts, raw runs, work)."""
     work = work or work_dir()
     _, cand = io.prepare_trees(str(repo.repo), repo.base, files, work)
     worker_dir = work / "worker"
     io.install_worker_files(worker_dir)
     contracts = bc.load_from_git(str(repo.repo), repo.base)
-    from core.run_isolation import lease_ids
-    global LAST_WORKER_UID
-    LAST_WORKER_UID = lease_ids(1)[0]  # F7-02: a dedicated worker UID per run
+    if run_identity is None:
+        (wuid,), token = lease_run(1)
+    else:
+        wuid, token = run_identity
     req = {"candidate_tree_dir": str(cand), "worker_dir": str(worker_dir), "scratch": str(work),
-           "timeout": timeout, "worker_uid": LAST_WORKER_UID}
+           "timeout": timeout, "worker_uid": wuid, "lease_token": token}
     raw = [{"case_id": c["case_id"], "run": io.run_blackbox_case(req, c)} for c in contracts["cases"]]
     return contracts, raw, work
 
@@ -198,7 +209,7 @@ def oracle_in_process(repo, files, timeout=30, run_nonce="a" * 64):
         return io.run_blackbox_oracle({
             "worker_dir": str(worker_dir), "candidate_tree_dir": str(cand), "scratch": str(work),
             "timeout": timeout, "run_nonce": run_nonce, "repo": str(repo.repo),
-            "worker_uid": __import__("core.run_isolation", fromlist=["lease_ids"]).lease_ids(1)[0],
+            **dict(zip(("worker_uid", "lease_token"), (lambda u, t: (u[0], t))(*lease_run(1)))),
             "tested": {"base_sha": repo.base, "patch_digest": patch_of(files)}})
     finally:
         rm_work(work)
@@ -238,13 +249,14 @@ def signing_request(repo, files, result_mutator=None, raw_mutator=None):
     prop = repo.proposal(files)
     kp, state, keyring, _ = keys(repo.top)
     run_nonce = os.urandom(32).hex()
-    contracts, raw, work = raw_blackbox(repo, files)
+    (wuid,), token = lease_run(1)  # this request's own run identity (no module-level state)
+    contracts, raw, work = raw_blackbox(repo, files, run_identity=(wuid, token))
     try:
         encoded = [{"case_id": r["case_id"], "run": io.encode_run(r["run"])} for r in raw]
         decoded = [{"case_id": e["case_id"], "run": io.decode_run(e["run"])} for e in encoded]
         result = io.evaluate_blackbox_runs({"run_nonce": run_nonce, "tested": {"base_sha": repo.base,
                                                                                "patch_digest": patch_of(files)},
-                                            "worker_uid": LAST_WORKER_UID, "contracts": contracts,
+                                            "worker_uid": wuid, "contracts": contracts,
                                             "runs": decoded})
         result["oracle"]["uid"] = ORACLE_UID  # as in production: evaluated under the oracle UID
         if result_mutator:
@@ -254,7 +266,7 @@ def signing_request(repo, files, result_mutator=None, raw_mutator=None):
         req = {"run_nonce": run_nonce, "repository": "o/r", "run_id": 5, "base_sha": repo.base,
                "repo": str(repo.repo), "proposal_paths": [str(prop)], "key_path": str(kp), "state_dir": str(state),
                "key_custody": "TEST_ONLY", "now": None, "mode": "blackbox",
-               "identities": {**IDS.as_dict(), "worker_uid": LAST_WORKER_UID},
+               "identities": {**IDS.as_dict(), "worker_uid": wuid},
                "envelope": {"type": io.ENVELOPE_TYPE, "result": result}, "raw_runs": encoded}
         return req, keyring, work
     except BaseException:

@@ -30,7 +30,6 @@ from core import independent_oracle as io  # noqa: E402
 from core import trusted_test_evidence as tte  # noqa: E402
 from core.repair_reconcile import patch_digest  # noqa: E402
 from tests import f7_audit_support as sup  # noqa: E402
-from core.run_isolation import lease_ids  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not sup.sandbox_available(),
                                 reason="independent oracle requires Linux namespaces and root or passwordless sudo")
@@ -131,7 +130,8 @@ def _oracle(repo, files, timeout=60):
         return io.run_oracle({"python": sys.executable, "worker_dir": str(worker_dir), "base_tree_dir": str(base),
                               "candidate_tree_dir": str(cand), "scratch": str(scratch), "timeout": timeout,
                               "run_nonce": "a" * 64, "tested": {"base_sha": repo.base, "patch_digest": "x"},
-                              "worker_uid": lease_ids(1)[0]})  # F7-02: a dedicated worker UID
+                              **dict(zip(("worker_uid", "lease_token"), (lambda u, t: (u[0], t))(*sup.lease_run(1)))),
+                              })  # F7-02: a dedicated, consumed worker UID
     finally:
         for dirpath, dirnames, _ in os.walk(work):
             for d in dirnames:
@@ -385,10 +385,11 @@ def _signing_request(repo, files, tmp_path, *, run_nonce=None):
     worker_dir = work / "worker"
     io.install_worker_files(worker_dir)
     from core.run_isolation import lease_ids
-    wuid = lease_ids(1)[0]  # F7-02: a dedicated worker UID
-    inv = io.run_worker(sys.executable, str(worker_dir), str(base), str(work), ["--collect-only"], 60, worker_uid=wuid)
+    (wuid,), wtok = sup.lease_run(1)  # F7-02: a dedicated, consumed worker UID
+    inv = io.run_worker(sys.executable, str(worker_dir), str(base), str(work), ["--collect-only"], 60, worker_uid=wuid,
+                        lease_token=wtok)
     runs = [{"nodeid": n, "run": io.run_worker(sys.executable, str(worker_dir), str(cand), str(work), [n], 60,
-                                               worker_uid=wuid)}
+                                               worker_uid=wuid, lease_token=wtok)}
             for n in io.evaluate_worker(inv, None)["nodeids"]]
     raw = {"inventory_run": io.encode_run(inv),
            "test_runs": [{"nodeid": r["nodeid"], "run": io.encode_run(r["run"])} for r in runs]}
@@ -400,7 +401,7 @@ def _signing_request(repo, files, tmp_path, *, run_nonce=None):
     sup.rm_work(work)
     return {"run_nonce": run_nonce, "repository": "o/r", "run_id": 5, "base_sha": repo.base,
             "repo": str(repo.repo), "proposal_paths": [str(prop)], "key_path": str(kp), "state_dir": str(state),
-            "key_custody": "TEST_ONLY", "now": None, "identities": sup.IDS.as_dict(), "mode": "pytest",
+            "key_custody": "TEST_ONLY", "now": None, "identities": {**sup.IDS.as_dict(), "worker_uid": wuid}, "mode": "pytest",
             "envelope": {"type": io.ENVELOPE_TYPE, "result": result}, "raw_runs": raw}, keyring
 
 

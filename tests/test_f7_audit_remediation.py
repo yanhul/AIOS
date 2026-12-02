@@ -72,6 +72,7 @@ def _host_mode(monkeypatch):
     real = io.sandbox_run
 
     def vulnerable(*, parent, uid, binds, argv_tail, stdin_bytes, max_stdout, timeout, cwd="/", rootfs="sandbox",
+                   lease_token=None,
                    limits=None):
         mapping = {dst: src for src, dst in binds}
 
@@ -80,7 +81,7 @@ def _host_mode(monkeypatch):
                 if x == dst or x.startswith(dst + "/"):
                     return src + x[len(dst):]
             return x
-        return real(parent=parent, uid=uid, binds=[], argv_tail=[host(x) for x in argv_tail], stdin_bytes=stdin_bytes,
+        return real(parent=parent, uid=uid, lease_token=lease_token, binds=[], argv_tail=[host(x) for x in argv_tail], stdin_bytes=stdin_bytes,
                     max_stdout=max_stdout, timeout=timeout, cwd=host(cwd), rootfs="host", limits=limits)
     monkeypatch.setattr(io, "sandbox_run", vulnerable)
 
@@ -119,7 +120,8 @@ def _oracle_probe(top, kp, state, *, as_oracle=True):
         return json.loads(out.stdout)
     work = sup.work_dir("aios-bb-probe-")
     try:
-        run = io.sandbox_run(parent=str(work), uid=ORACLE_UID,
+        (ouid,), otok = sup.lease_run(1)  # F7-02: the oracle UID is leased per run
+        run = io.sandbox_run(parent=str(work), uid=ouid, lease_token=otok,
                              binds=io.ORACLE_BINDS + [[str(probe.parent), "/probe"]],
                              argv_tail=["/probe/oracle_probe.py", str(kp), str(state)], stdin_bytes=b"",
                              max_stdout=1 << 20, timeout=30, limits=io.ORACLE_LIMITS)
@@ -134,7 +136,7 @@ def test_oracle_identity_cannot_read_enumerate_or_replace_signer_material(repo_f
     kp, state, _, _ = sup.keys(repo.top)
     before = Path(kp).read_bytes()
     res = _oracle_probe(repo.top, kp, state)
-    assert res["uid"] == [ORACLE_UID] * 3 and res["groups"] == [], res
+    assert len(set(res["uid"])) == 1 and res["uid"][0] >= 1_100_000_000 and res["groups"] == [], res
     for k in ("read_key", "list_state", "list_signer_dir", "replace_key", "write_ledger", "trusted_code_write"):
         assert res[k] in DENIED, (k, res)
     assert not [k for k in res["env"] if "KEY" in k or "SECRET" in k or "TOKEN" in k], res["env"]
@@ -149,9 +151,9 @@ def test_no_secret_is_shared_with_the_oracle_and_no_mac_exists(repo_factory, mon
     seen = {}
     real_oracle, real_signer = io.spawn_oracle, io.spawn_signer
 
-    def oracle(parent, ids, request, timeout):
+    def oracle(parent, ids, request, timeout, **kw):
         seen["oracle"] = copy.deepcopy(request)
-        return real_oracle(parent, ids, request, timeout)
+        return real_oracle(parent, ids, request, timeout, **kw)
 
     def signer(parent, ids, request, timeout=300):
         seen.setdefault("signer", []).append(copy.deepcopy(request))
@@ -211,7 +213,8 @@ def test_correctly_signed_runner_claim_is_never_independently_attested_execution
         runs = [{"case_id": e["case_id"], "run": io.decode_run(e["run"])} for e in req["raw_runs"]]
         contracts = bc.load_from_git(str(repo.repo), repo.base)
         result = io.evaluate_blackbox_runs({"run_nonce": req["run_nonce"], "tested": req["envelope"]["result"]["tested"],
-                                            "worker_uid": io.WORKER_UID, "contracts": contracts, "runs": runs})
+                                            "worker_uid": req["identities"]["worker_uid"], "contracts": contracts,
+                                            "runs": runs})
         result["oracle"]["uid"] = ORACLE_UID
         req["envelope"]["result"] = result
         reply = sup.sign(req, work)
@@ -227,14 +230,19 @@ def test_oracle_started_under_another_uid_is_refused_by_the_signer(repo_factory,
     """UID changed between validation and execution: the launched oracle reports the UID it really
     ran as, and the signer accepts only the validated oracle UID."""
     real = io.sandbox_run
+    seen = {}
 
     def swap(**kw):
-        if any("oracle_main" in a for a in kw["argv_tail"]):  # the oracle launch (its UID is leased per run)
-            kw["uid"] = 61099
+        if any("oracle_main" in a for a in kw["argv_tail"]):
+            # The oracle is started under ANOTHER identity of this run (the worker's: leased and consumed by
+            # this run, so the launch boundary accepts it); only the signer's own check can catch it.
+            kw["uid"] = seen["worker"]
+        elif kw.get("rootfs", "sandbox") == "sandbox":  # a worker launch (not the host-mode signer)
+            seen.setdefault("worker", kw["uid"])
         return real(**kw)
     monkeypatch.setattr(io, "sandbox_run", swap)
     out, _, _ = sup.e2e(repo_factory(), {"calc.py": FIXED})
-    assert out["oracle"]["oracle"]["uid"] == 61099
+    assert out["oracle"]["oracle"]["uid"] == seen["worker"]
     assert "attestation" not in out and "not the trusted oracle" in out["unknown_reason"], out
 
 

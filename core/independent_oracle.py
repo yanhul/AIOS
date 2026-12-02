@@ -163,20 +163,28 @@ def _stage(parent) -> str:
 
 
 def sandbox_run(*, parent, uid: int, binds, argv_tail, stdin_bytes: bytes, max_stdout: int, timeout: float,
-                cwd: str = "/", rootfs: str = "sandbox", limits=None) -> dict:
+                cwd: str = "/", rootfs: str = "sandbox", limits=None, lease_token: str | None = None) -> dict:
+    if rootfs == "sandbox":
+        # F7-02 execution boundary for worker/oracle processes: the UID must have been consumed by THIS
+        # run's lease token (single-use leases; no caller-chosen, shared or reused UID). The signer (host
+        # mode) runs under the key-custody identity, validated separately by the signer itself.
+        p = _isolation_cli("--assert-consumed", str(uid), str(lease_token))
+        if p.returncode != 0:
+            raise sid.IdentityRefusal(f"sandbox UID {uid!r} not leased to this run: {p.stderr.strip()[-200:]}")
     cfg = ws.build_config(run_token=ws.new_run_token(), uid=uid, stage_dir=_stage(parent), binds=binds,
                           argv_tail=argv_tail, timeout=timeout, limits=limits, stderr_max=MAX_WORKER_STDERR,
                           rootfs=rootfs, cwd=cwd)
     return ws.run_sandboxed(cfg, stdin_bytes=stdin_bytes, max_stdout=max_stdout)
 
 
-def run_worker(python, worker_dir, tree, scratch, pytest_args, timeout, *, worker_uid: int) -> dict:
+def run_worker(python, worker_dir, tree, scratch, pytest_args, timeout, *, worker_uid: int, lease_token: str) -> dict:
     """One pytest-mode worker (candidate interpreter computes the verdict: CANDIDATE provenance)."""
     nonce = secrets.token_hex(32)
     run = sandbox_run(parent=scratch, uid=worker_uid, binds=[[tree, CAND], [worker_dir, STUB]],
                       argv_tail=[f"{STUB}/{WORKER_BOOTSTRAP}", CAND, "--", "-q", "-p", REPORTER_MODULE,
                                  "-p", "no:cacheprovider", "--rootdir", CAND, *pytest_args],
-                      stdin_bytes=(nonce + "\n").encode(), max_stdout=MAX_CHANNEL_BYTES, timeout=timeout, cwd=CAND)
+                      stdin_bytes=(nonce + "\n").encode(), max_stdout=MAX_CHANNEL_BYTES, timeout=timeout, cwd=CAND,
+                      lease_token=lease_token)
     run["nonce"] = nonce
     return run
 
@@ -188,7 +196,7 @@ def run_blackbox_case(request: Mapping, case: Mapping) -> dict:
                       binds=[[request["candidate_tree_dir"], CAND], [request["worker_dir"], STUB]],
                       argv_tail=[f"{STUB}/{bc.WORKER_STUB}", CAND],
                       stdin_bytes=bc.worker_request(case, nonce), max_stdout=bc.MAX_RESPONSE_BYTES,
-                      timeout=float(request.get("timeout", 300)), cwd=CAND)
+                      timeout=float(request.get("timeout", 300)), cwd=CAND, lease_token=request["lease_token"])
     run["nonce"] = nonce
     return run
 
@@ -438,12 +446,12 @@ def run_oracle(request: Mapping) -> dict:
     """Run pytest-mode workers (sandboxed) and evaluate them in THIS process."""
     timeout = float(request.get("timeout", 300))
     args = (request["python"], request["worker_dir"])
-    uid = request["worker_uid"]
+    uid, tok = request["worker_uid"], request["lease_token"]
     inv_run = run_worker(*args, request["base_tree_dir"], request["scratch"], ["--collect-only"], timeout,
-                         worker_uid=uid)
+                         worker_uid=uid, lease_token=tok)
     inv = evaluate_worker(inv_run, None)
     runs = [{"nodeid": n, "run": run_worker(*args, request["candidate_tree_dir"], request["scratch"], [n], timeout,
-                                            worker_uid=uid)}
+                                            worker_uid=uid, lease_token=tok)}
             for n in inv.get("nodeids", [])]
     return evaluate_pytest_runs({**request, "inventory_run": inv_run, "test_runs": runs})
 
@@ -514,13 +522,13 @@ ORACLE_BINDS = [[os.path.join(TRUSTED_CODE_ROOT, "core"), TRUSTED_MOUNT + "/core
 _ENTRY = "import sys; sys.path.append({root!r}); from core.{module} import {func}; raise SystemExit({func}())"
 
 
-def spawn_oracle(parent, ids: sid.Identities, request: Mapping, timeout: float) -> dict:
+def spawn_oracle(parent, ids: sid.Identities, request: Mapping, timeout: float, *, lease_token: str) -> dict:
     """Oracle process: oracle UID, own sandbox, only the trusted ``core`` package mounted."""
     run = sandbox_run(parent=parent, uid=ids.oracle_uid, binds=ORACLE_BINDS,
                       argv_tail=["-c", _ENTRY.format(root=TRUSTED_MOUNT, module="independent_oracle",
                                                      func="oracle_main")],
                       stdin_bytes=json.dumps(request).encode("utf-8"), max_stdout=MAX_ORACLE_OUTPUT,
-                      timeout=timeout, limits=ORACLE_LIMITS)
+                      timeout=timeout, limits=ORACLE_LIMITS, lease_token=lease_token)
     if not run["isolated"] or run["returncode"] != 0:
         raise OracleError("oracle process failed or was not isolated: "
                           f"rc={run['returncode']} {run['isolation_reasons']}")
@@ -570,24 +578,31 @@ def _isolation_cli(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(prefix + [sys.executable, "-I", run_isolation.__file__, *args], capture_output=True, text=True)
 
 
-def _run_uids(worker_uid, oracle_uid) -> tuple[int, int]:
-    """(worker, oracle) UIDs for one run; IdentityRefusal (BLOCKED) for anything but fresh leases."""
+def _run_uids(worker_uid, oracle_uid, uid_lease_owner=None) -> tuple[int, int, str]:
+    """(worker, oracle, lease token) for one run. Fresh leases are taken for this run's token by default;
+    explicit UIDs are accepted only together with the token they were leased to (``uid_lease_owner``).
+    Each lease is consumed here, once (atomic). Anything else is IdentityRefusal (BLOCKED)."""
+    explicit = [u for u in (worker_uid, oracle_uid) if u is not None]
+    if explicit and uid_lease_owner is None:
+        raise sid.IdentityRefusal("explicit run UIDs require the lease owner token they were leased to")
+    token = uid_lease_owner or secrets.token_hex(16)
     missing = [u for u in (worker_uid, oracle_uid) if u is None]
     leased = []
     if missing:
-        p = _isolation_cli("--lease", str(len(missing)))
+        p = _isolation_cli("--lease", str(len(missing)), token)
         if p.returncode != 0:
             raise sid.IdentityRefusal(f"cannot lease run UIDs: {p.stderr.strip()[-200:]}")
         leased = json.loads(p.stdout)
     out = []
     for given in (worker_uid, oracle_uid):
         uid = leased.pop(0) if given is None else given
-        p = _isolation_cli("--consume", str(uid)) if isinstance(uid, int) and not isinstance(uid, bool) else None
+        ok = isinstance(uid, int) and not isinstance(uid, bool)
+        p = _isolation_cli("--consume", str(uid), token) if ok else None
         if p is None or p.returncode != 0:
             reason = p.stderr.strip()[-200:] if p is not None else f"UID {uid!r} is not an integer"
             raise sid.IdentityRefusal(f"run UID {uid!r} refused: {reason}")
         out.append(uid)
-    return out[0], out[1]
+    return out[0], out[1], token
 
 
 def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, base_sha: str,
@@ -595,6 +610,7 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
                                    signer_uid: int = DEFAULT_SIGNER_UID, oracle_uid: int | None = None,
                                    worker_uid: int | None = None, key_custody: str,
                                    timeout: float = 300, now: float | None = None, mode: str = "blackbox",
+                                   uid_lease_owner: str | None = None,
                                    blocker_dir: str | None = None, work_parent: str | None = None,
                                    _after_workers=None) -> dict:
     """Orchestrate workers, oracle and signer. Returns a dict with ``oracle``, ``cleanup`` and either
@@ -606,7 +622,7 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
     # default; an explicitly supplied UID is accepted only if it is an unused lease (single use). Same-UID
     # processes of concurrent runs share per-UID kernel state (RLIMIT_NPROC, keyrings, quotas).
     try:
-        worker_uid, oracle_uid = _run_uids(worker_uid, oracle_uid)
+        worker_uid, oracle_uid, lease_token = _run_uids(worker_uid, oracle_uid, uid_lease_owner)
     except sid.IdentityRefusal as exc:
         return {"oracle": None, "blocked_reason": str(exc), "cleanup": None,
                 "identities": {"oracle_uid": oracle_uid, "signer_uid": signer_uid, "worker_uid": worker_uid}}
@@ -646,7 +662,7 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
             except bc.ContractError as exc:
                 contracts, load_errors = {"cases": [], "digest": None}, [f"contracts could not be loaded: {exc}"]
             req = {"candidate_tree_dir": str(cand), "worker_dir": str(worker_dir), "scratch": str(work),
-                   "timeout": timeout, "worker_uid": worker_uid}
+                   "timeout": timeout, "worker_uid": worker_uid, "lease_token": lease_token}
             raw = [{"case_id": c["case_id"], "run": run_blackbox_case(req, c)} for c in contracts["cases"]]
             if _after_workers:
                 _after_workers(work)
@@ -654,17 +670,18 @@ def run_independent_attested_tests(*, repo: str, repository: str, run_id: int, b
             oracle_req = {**common, "contracts": contracts, "runs": encoded, "load_errors": load_errors}
         else:
             inv_run = run_worker(sys.executable, str(worker_dir), str(base), str(work), ["--collect-only"],
-                                 timeout, worker_uid=worker_uid)
+                                 timeout, worker_uid=worker_uid, lease_token=lease_token)
             inv = evaluate_worker(inv_run, None)  # only to learn which node ids to dispatch
             test_runs = [{"nodeid": n, "run": run_worker(sys.executable, str(worker_dir), str(cand), str(work),
-                                                         [n], timeout, worker_uid=worker_uid)}
+                                                         [n], timeout, worker_uid=worker_uid,
+                                                         lease_token=lease_token)}
                          for n in inv.get("nodeids", [])]
             if _after_workers:
                 _after_workers(work)
             encoded = [{"nodeid": r["nodeid"], "run": encode_run(r["run"])} for r in test_runs]
             oracle_req = {**common, "inventory_run": encode_run(inv_run), "test_runs": encoded}
         try:
-            envelope = spawn_oracle(work, ids, oracle_req, timeout=max(120.0, timeout))
+            envelope = spawn_oracle(work, ids, oracle_req, timeout=max(120.0, timeout), lease_token=lease_token)
         except OracleError as exc:
             out["unknown_reason"] = str(exc)
             return out

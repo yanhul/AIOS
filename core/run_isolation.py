@@ -27,6 +27,7 @@ gives each execution its own. Any failure exits non-zero before the argv runs: t
 from __future__ import annotations
 
 import ctypes
+import fcntl
 import json
 import os
 import secrets
@@ -44,6 +45,9 @@ SHARED_TMP = ("/tmp", "/var/tmp", "/dev/shm", "/run")
 ID_RANGE = (1_100_000_000, 1_900_000_000)
 EXIT_ISOLATION_FAILED = 125
 LEASE_DIR = "/var/lib/aios/uid-leases"  # root-owned, 0700; a leased UID is never handed out again
+LOCK_DIR = "/run/aios-cgroup-locks"     # root-owned, 0700; flock held by the live owner of a run cgroup
+LEASE_TTL = 3600.0
+_TOKEN_CHARS = set("0123456789abcdef")
 NAMESPACES = ("ipc", "mnt", "net", "pid", "uts")  # each must differ from the host's (verified)
 CGROUP_ROOT = "/sys/fs/cgroup"
 # Ceilings: a caller may request smaller limits, never larger ones (and never none).
@@ -153,12 +157,20 @@ def _lease_dir(path: str) -> str:
     return path
 
 
-def lease_ids(count: int = 1, lease_dir: str | None = None) -> list[int]:
-    """Atomically lease ``count`` UIDs (also used as GIDs): unused by any account, group, subordinate
-    ID range or running process, and never leased before (``O_CREAT|O_EXCL`` in a root-owned registry,
-    so concurrent allocators cannot obtain the same ID). Leases are never released."""
+def _token(owner) -> str:
+    if not isinstance(owner, str) or not 16 <= len(owner) <= 64 or not set(owner) <= _TOKEN_CHARS:
+        raise IsolationError("lease owner must be a 16..64-hex-digit run token")
+    return owner
+
+
+def lease_ids(count: int = 1, lease_dir: str | None = None, *, owner: str, ttl: float = LEASE_TTL) -> list[int]:
+    """Atomically lease ``count`` UIDs (also used as GIDs) to ``owner`` (a run token): unused by any
+    account, group, subordinate ID range or running process, and never leased before (``O_CREAT|O_EXCL``
+    in a root-owned registry, so concurrent allocators cannot obtain the same ID). Leases are never
+    released or reissued; they expire if not consumed within ``ttl`` seconds."""
     if os.geteuid() != 0:
         raise IsolationError("UID leases require root")
+    owner = _token(owner)
     d = _lease_dir(lease_dir or LEASE_DIR)
     used, out = _used_ids(), []
     for _ in range(10000):
@@ -172,29 +184,64 @@ def lease_ids(count: int = 1, lease_dir: str | None = None) -> list[int]:
         except FileExistsError:
             continue
         with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps({"pid": os.getpid(), "time": time.time()}))
+            fh.write(json.dumps({"owner": owner, "expires": time.time() + float(ttl), "pid": os.getpid()}))
         out.append(candidate)
     raise IsolationError("could not lease fresh UIDs")
 
 
-def consume_lease(uid: int, lease_dir: str | None = None) -> None:
-    """Accept an explicitly supplied UID only if it is a fresh lease, and only once."""
-    d = _lease_dir(lease_dir or LEASE_DIR)
+def _read_record(path: str) -> dict:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd) as fh:
+        rec = json.loads(fh.read(4096))
+    if not isinstance(rec, dict):
+        raise ValueError("malformed lease record")
+    return rec
+
+
+def _check_uid(uid) -> int:
     if not isinstance(uid, int) or isinstance(uid, bool) or not ID_RANGE[0] <= uid < ID_RANGE[1]:
         raise IsolationError(f"UID {uid!r} is not from the dedicated allocation range")
-    if not os.path.isfile(os.path.join(d, str(uid))):
-        raise IsolationError(f"UID {uid} was not leased by the allocator")
+    return uid
+
+
+def consume_lease(uid: int, owner: str, lease_dir: str | None = None) -> None:
+    """Single, atomic transition leased -> used, at the execution boundary. Refused unless ``uid`` is from
+    the allocation range, was leased to exactly ``owner``, has not expired and was never used."""
+    owner = _token(owner)
+    d = _lease_dir(lease_dir or LEASE_DIR)
+    _check_uid(uid)
     try:
-        os.close(os.open(os.path.join(d, f"{uid}.used"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        rec = _read_record(os.path.join(d, str(uid)))
+    except FileNotFoundError as exc:
+        raise IsolationError(f"UID {uid} was not leased by the allocator") from exc
+    except (OSError, ValueError) as exc:
+        raise IsolationError(f"UID {uid} lease record unreadable: {exc}") from exc
+    if rec.get("owner") != owner:
+        raise IsolationError(f"UID {uid} is leased to another run")
+    if not isinstance(rec.get("expires"), (int, float)) or time.time() > rec["expires"]:
+        raise IsolationError(f"UID {uid} lease has expired")
+    try:
+        fd = os.open(os.path.join(d, f"{uid}.used"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except FileExistsError as exc:
         raise IsolationError(f"UID {uid} was already used by another run") from exc
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps({"owner": owner, "time": time.time(), "pid": os.getpid()}))
     if uid in _used_ids():
         raise IsolationError(f"UID {uid} is in use")
 
 
-def allocate_ids(count: int = 1) -> list[int]:
-    """Backwards-compatible name: leases fresh UIDs (root only)."""
-    return lease_ids(count)
+def assert_consumed(uid: int, owner: str, lease_dir: str | None = None) -> None:
+    """For a boundary that launches several processes of one run (supervisor): the UID must have been
+    consumed by exactly this run's token."""
+    owner = _token(owner)
+    d = _lease_dir(lease_dir or LEASE_DIR)
+    _check_uid(uid)
+    try:
+        rec = _read_record(os.path.join(d, f"{uid}.used"))
+    except (OSError, ValueError) as exc:
+        raise IsolationError(f"UID {uid} was not consumed by this run: {exc}") from exc
+    if rec.get("owner") != owner:
+        raise IsolationError(f"UID {uid} was consumed by another run")
 
 
 def _unescape(field: str) -> str:
@@ -242,9 +289,30 @@ def _write(path, value):
         fh.write(str(value))
 
 
+_LOCK_FDS: list[int] = []
+
+
+def _lock_dir() -> str:
+    os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
+    st = os.lstat(LOCK_DIR)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o077:
+        raise IsolationError(f"{LOCK_DIR} must be a root-owned 0700 directory")
+    return LOCK_DIR
+
+
 def make_cgroup(token: str, lim: dict) -> list[str]:
-    """A run cgroup with pids and memory limits; the calling process joins it (descendants inherit)."""
+    """A run cgroup with pids and memory limits; the calling process joins it (descendants inherit).
+    Ownership: an exclusive flock on LOCK_DIR/<token> is taken BEFORE the cgroup exists and held for the
+    helper's lifetime (O_CLOEXEC: never inherited by the candidate). A sweeper may only touch a run
+    cgroup whose lock it can take, i.e. whose owner is dead."""
+    _token(token)
+    # read-only fd: flock works on it, and no file stays open for writing on a mount we remount read-only
+    fd = os.open(os.path.join(_lock_dir(), token), os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    _LOCK_FDS.append(fd)
     paths = []
+
     if os.path.exists(os.path.join(CGROUP_ROOT, "cgroup.controllers")):
         enabled = open(os.path.join(CGROUP_ROOT, "cgroup.subtree_control")).read().split()
         for ctrl in ("memory", "pids"):
@@ -280,50 +348,104 @@ def make_cgroup(token: str, lim: dict) -> list[str]:
     return paths
 
 
-def remove_cgroups(token: str) -> list[str]:
-    """Runner side, after the helper exited: kill leftovers and remove the run cgroup(s)."""
-    left = []
-    for path in (os.path.join(CGROUP_ROOT, f"aios-run-{token}"),
-                 os.path.join(CGROUP_ROOT, "pids", f"aios-run-{token}"),
-                 os.path.join(CGROUP_ROOT, "memory", f"aios-run-{token}")):
-        if not os.path.isdir(path):
-            continue
-        for _ in range(50):
+def _cgroup_paths(token: str) -> list[str]:
+    return [p for p in (os.path.join(CGROUP_ROOT, f"aios-run-{token}"),
+                        os.path.join(CGROUP_ROOT, "pids", f"aios-run-{token}"),
+                        os.path.join(CGROUP_ROOT, "memory", f"aios-run-{token}")) if os.path.isdir(p)]
+
+
+def _empty_and_remove(path: str, deadline: float) -> str:
+    """Kill every member, wait (bounded) until the kernel reports the cgroup empty, rmdir it.
+    'removed' (rmdir succeeded: the kernel only removes an EMPTY cgroup), 'gone' (already absent),
+    'leaked' (members remain at the deadline or rmdir refused) or 'unreadable'."""
+    try:
+        if os.path.exists(os.path.join(path, "cgroup.kill")):
+            _write(os.path.join(path, "cgroup.kill"), 1)
+        while True:
             try:
-                for pid in open(os.path.join(path, "cgroup.procs")).read().split():
-                    try:
-                        os.kill(int(pid), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                os.rmdir(path)
-                break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            left.append(path)
-    return left
+                members = open(os.path.join(path, "cgroup.procs")).read().split()
+            except FileNotFoundError:
+                return "gone"
+            for pid in members:
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if not members:
+                try:
+                    os.rmdir(path)
+                    return "removed"
+                except FileNotFoundError:
+                    return "gone"
+                except OSError:
+                    if time.monotonic() > deadline:
+                        return "leaked"
+            elif time.monotonic() > deadline:
+                return "leaked"
+            select.select([], [], [], 0.02)  # killed tasks are torn down asynchronously; bounded by deadline
+    except (OSError, ValueError):
+        return "unreadable"
+
+
+def _clean_token(token: str, *, blocking: bool) -> str:
+    """Owner-verified cleanup of one run cgroup: 'clean' | 'in_use' | 'leaked' | 'unreadable' | 'unverified'."""
+    lock = os.path.join(LOCK_DIR, token)
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        # No lock: fully cleaned already (no cgroup left), or a cgroup without a provable owner.
+        return "clean" if not _cgroup_paths(token) else "unverified"
+    except OSError:
+        return "unreadable"
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            return "in_use"  # a live helper holds it: never touched
+        deadline = time.monotonic() + 10
+        results = [_empty_and_remove(p, deadline) for p in _cgroup_paths(token)]
+        if "leaked" in results:
+            return "leaked"
+        if "unreadable" in results:
+            return "unreadable"
+        if _cgroup_paths(token):
+            return "unverified"
+        os.unlink(lock)  # only after every controller directory is proven gone
+        return "clean"
+    finally:
+        os.close(fd)
+
+
+def remove_cgroups(token: str) -> list[str]:
+    """Runner side, after its helper exited (lock released): returns [] only if cleanup is proven."""
+    _token(token)
+    state = _clean_token(token, blocking=True)
+    return [] if state == "clean" else [f"aios-run-{token}: {state}"]
 
 
 def sweep_stale_cgroups() -> dict:
-    """Crash recovery (runner killed before cleanup): remove EMPTY aios-run-* cgroups; report busy ones."""
-    removed, busy = [], []
-    roots = [CGROUP_ROOT, os.path.join(CGROUP_ROOT, "pids"), os.path.join(CGROUP_ROOT, "memory")]
-    for root in roots:
-        if not os.path.isdir(root):
+    """Crash recovery. Every aios-run-* cgroup is classified: 'removed' (owner dead, emptied, rmdir proven),
+    'in_use' (owner alive: untouched), 'leaked' (members survive), 'unreadable', 'unverified' (no provable
+    owner). Only the first two are safe; anything else must stop new sandboxed runs (fail closed)."""
+    out = {"removed": [], "in_use": [], "leaked": [], "unreadable": [], "unverified": []}
+    tokens = set()
+    for root in (CGROUP_ROOT, os.path.join(CGROUP_ROOT, "pids"), os.path.join(CGROUP_ROOT, "memory")):
+        try:
+            names = os.listdir(root)
+        except OSError:
             continue
-        for name in os.listdir(root):
-            path = os.path.join(root, name)
-            if not name.startswith("aios-run-") or not os.path.isdir(path):
-                continue
-            try:
-                if open(os.path.join(path, "cgroup.procs")).read().split():
-                    busy.append(path)
-                    continue
-                os.rmdir(path)
-                removed.append(path)
-            except OSError:
-                busy.append(path)
-    return {"removed": removed, "busy": busy}
+        tokens.update(n[len("aios-run-"):] for n in names if n.startswith("aios-run-"))
+    try:
+        tokens.update(os.listdir(LOCK_DIR) if os.path.isdir(LOCK_DIR) else [])
+    except OSError:
+        out["unreadable"].append(LOCK_DIR)
+    for token in sorted(tokens):
+        if not (16 <= len(token) <= 64 and set(token) <= _TOKEN_CHARS):
+            out["unverified"].append(token)
+            continue
+        state = _clean_token(token, blocking=False)
+        out["removed" if state == "clean" else state].append(token)
+    return out
 
 
 def _status(pid) -> dict:
@@ -449,9 +571,10 @@ def supervise(cfg: dict, argv: list[str]) -> int:
         raise IsolationError("isolation helper must be PID 1 of a new PID namespace")
     _check_namespaces(cfg)
     lim = _limits(cfg)
-    if not cfg.get("cgroup_token"):
-        raise IsolationError("no cgroup token")
-    make_cgroup(cfg["cgroup_token"], lim)
+    token = _token(cfg.get("cgroup_token"))
+    # F7-02: the execution boundary consumes the UID lease (atomic, single use, owner = this execution).
+    consume_lease(cfg["uid"], token)
+    make_cgroup(token, lim)
     isolate_mounts(cfg)
     ready_r, ready_w = os.pipe()
     go_r, go_w = os.pipe()
@@ -491,23 +614,24 @@ def supervise(cfg: dict, argv: list[str]) -> int:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["--remove-cgroup"] and len(argv) == 2 and argv[1].isalnum():
+    if argv[:1] == ["--remove-cgroup"] and len(argv) == 2:
         left = remove_cgroups(argv[1])
         print(json.dumps({"left": left}))
         return 0 if not left else EXIT_ISOLATION_FAILED
-    if argv[:1] == ["--consume"] and len(argv) == 2 and argv[1].isdigit():
+    if argv[:1] in (["--consume"], ["--assert-consumed"]) and len(argv) == 3 and argv[1].isdigit():
         try:
-            consume_lease(int(argv[1]))
+            (consume_lease if argv[0] == "--consume" else assert_consumed)(int(argv[1]), argv[2])
             return 0
         except (IsolationError, OSError) as exc:
             print(f"AIOS-ISOLATION-FAILED: {exc}", file=sys.stderr)
             return EXIT_ISOLATION_FAILED
     if argv[:1] == ["--sweep-cgroups"]:
-        print(json.dumps(sweep_stale_cgroups()))
-        return 0
+        res = sweep_stale_cgroups()
+        print(json.dumps(res, sort_keys=True))
+        return 0 if not (res["leaked"] or res["unreadable"] or res["unverified"]) else EXIT_ISOLATION_FAILED
     if argv[:1] == ["--lease"]:
         try:
-            print(json.dumps(lease_ids(int(argv[1]), argv[2] if len(argv) > 2 else None)))
+            print(json.dumps(lease_ids(int(argv[1]), owner=argv[2])))
             return 0
         except (IsolationError, OSError, ValueError, IndexError) as exc:
             print(f"AIOS-ISOLATION-FAILED: {exc}", file=sys.stderr)

@@ -261,6 +261,7 @@ def _unsandboxed(monkeypatch):
     real = io.sandbox_run
 
     def vulnerable(*, parent, uid, binds, argv_tail, stdin_bytes, max_stdout, timeout, cwd="/", rootfs="sandbox",
+                   lease_token=None,
                    limits=None):
         mapping = {dst: src for src, dst in binds}
 
@@ -269,7 +270,7 @@ def _unsandboxed(monkeypatch):
                 if x == dst or x.startswith(dst + "/"):
                     return src + x[len(dst):]
             return x
-        return real(parent=parent, uid=uid, binds=[], argv_tail=[host(x) for x in argv_tail],
+        return real(parent=parent, uid=uid, lease_token=lease_token, binds=[], argv_tail=[host(x) for x in argv_tail],
                     stdin_bytes=stdin_bytes, max_stdout=max_stdout, timeout=timeout, cwd=host(cwd), rootfs="host",
                     limits=limits)
     monkeypatch.setattr(io, "sandbox_run", vulnerable)

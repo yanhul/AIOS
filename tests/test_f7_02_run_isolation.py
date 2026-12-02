@@ -215,7 +215,7 @@ def test_leftovers_of_a_crashed_run_are_not_readable_by_a_later_run(tmp_path):
         res_y = _result(ry, _start(ry, ey))
         assert _passed(res_y)[0], _passed(res_y)[1]
         # Also from the host side under a different, unprivileged UID: the 0700 owner-only directory denies it.
-        other = ri.allocate_ids(1)[0]
+        other = ri.lease_ids(1, owner=ri.secrets.token_hex(16))[0]
         p = subprocess.run(["setpriv", f"--reuid={other}", f"--regid={other}", "--clear-groups", "cat",
                             str(leftover[0] / "tmp" / "crash-secret.txt")], capture_output=True)
         assert p.returncode != 0 and b"CRASH-SECRET" not in p.stdout
@@ -253,7 +253,7 @@ def test_hidden_runner_path_cannot_contain_a_sandbox_directory(tmp_path):
 
 def test_allocated_ids_are_unused_and_distinct():
     used = ri._used_ids()
-    ids = ri.allocate_ids(8)
+    ids = ri.lease_ids(8, owner=ri.secrets.token_hex(16))
     assert len(set(ids)) == 8 and not (set(ids) & used) and 65534 not in ids
     assert all(ri.ID_RANGE[0] <= i < ri.ID_RANGE[1] for i in ids)
 
@@ -296,24 +296,48 @@ def _supervisor_available():
 supervised = pytest.mark.skipif(not _supervisor_available(), reason="supervisor sandbox needs root/passwordless sudo")
 
 
-def _sandbox_run(uid, code, parent):
+def _sandbox_run(uid, code, parent, token):
     from core import independent_oracle as io
     r = io.sandbox_run(parent=parent, uid=uid, binds=[], argv_tail=["-c", code], stdin_bytes=b"",
-                       max_stdout=65536, timeout=30)
+                       max_stdout=65536, timeout=30, lease_token=token)
     assert r["isolated"], r
     return r["channel"].decode().strip()
 
 
 @supervised
 def test_supervised_workers_with_the_same_uid_have_no_keyring_channel(tmp_path):
+    """Two workers of ONE run share its leased UID; the keyring is still denied to both (seccomp)."""
+    from tests.f7_audit_support import lease_run
     os.chmod(tmp_path, 0o755)
+    (uid,), token = lease_run(1)
     plant = ("import ctypes, os\nl = ctypes.CDLL(None, use_errno=True)\n"
              "k = l.syscall(248, b'user', b'aios-p2', b'payload', 7, ctypes.c_long(-4))\n"
              "print(k, ctypes.get_errno())\n")
     read = ("import ctypes\nl = ctypes.CDLL(None, use_errno=True)\n"
             "print(l.syscall(249, b'user', b'aios-p2', None, 0), ctypes.get_errno())\n")
-    assert _sandbox_run(65534, plant, str(tmp_path)) == "-1 1"   # add_key: EPERM
-    assert _sandbox_run(65534, read, str(tmp_path)) == "-1 1"    # request_key: EPERM
+    assert _sandbox_run(uid, plant, str(tmp_path), token) == "-1 1"   # add_key: EPERM
+    assert _sandbox_run(uid, read, str(tmp_path), token) == "-1 1"    # request_key: EPERM
+
+
+@supervised
+@pytest.mark.parametrize("case", ["shared-65534", "never-leased", "leased-not-consumed", "other-run-token",
+                                  "token-of-nobody"])
+def test_supervised_sandbox_refuses_uids_not_consumed_by_this_run(tmp_path, case):
+    """F2: every worker/oracle launch checks that its UID was consumed by this run's lease token."""
+    from core import independent_oracle as io
+    from tests.f7_audit_support import lease_run
+    from core import sandbox_identity as sid
+    os.chmod(tmp_path, 0o755)
+    (uid,), token = lease_run(1)
+    other_uids, other_token = lease_run(1)
+    fresh_token = ri.secrets.token_hex(16)
+    unconsumed = ri.lease_ids(1, owner=fresh_token)[0]
+    uid_, tok_ = {"shared-65534": (65534, token), "never-leased": (ri.ID_RANGE[0] + 3, token),
+                  "leased-not-consumed": (unconsumed, fresh_token), "other-run-token": (other_uids[0], token),
+                  "token-of-nobody": (uid, None)}[case]
+    with pytest.raises(sid.IdentityRefusal, match="not leased to this run"):
+        io.sandbox_run(parent=str(tmp_path), uid=uid_, binds=[], argv_tail=["-c", "print('RAN')"],
+                       stdin_bytes=b"", max_stdout=99, timeout=10, lease_token=tok_)
 
 
 @supervised
@@ -335,16 +359,18 @@ def test_concurrent_supervised_runs_with_dedicated_uids_do_not_share_process_lim
     """Same-UID workers share RLIMIT_NPROC (run A starved run B: 0/20 forks); dedicated UIDs do not."""
     import threading
     os.chmod(tmp_path, 0o755)
-    ua, ub = ri.allocate_ids(2)
+    from tests.f7_audit_support import lease_run
+    (ua,), ta = lease_run(1)
+    (ub,), tb = lease_run(1)
     hog = ("import os, time\nn = 0\nfor _ in range(62):\n    try:\n        pid = os.fork()\n    except OSError:\n"
            "        break\n    if pid == 0:\n        time.sleep(8); os._exit(0)\n    n += 1\nprint(n); time.sleep(8)\n")
     probe = ("import os\nok = 0\nfor _ in range(20):\n    try:\n        pid = os.fork()\n    except OSError:\n"
              "        continue\n    if pid == 0:\n        os._exit(0)\n    os.waitpid(pid, 0); ok += 1\nprint(ok)\n")
     out = {}
-    t = threading.Thread(target=lambda: out.setdefault("a", _sandbox_run(ua, hog, str(tmp_path))))
+    t = threading.Thread(target=lambda: out.setdefault("a", _sandbox_run(ua, hog, str(tmp_path), ta)))
     t.start()
     time.sleep(3)
-    out["b"] = _sandbox_run(ub, probe, str(tmp_path))
+    out["b"] = _sandbox_run(ub, probe, str(tmp_path), tb)
     t.join()
     assert out["a"] == "62" and out["b"] == "20", out
 
@@ -373,21 +399,12 @@ def _remove_test_cgroups():
         runner._CGROUP_TOKENS.clear()
 
 
-@sandbox
-def test_stale_empty_cgroups_of_killed_runners_are_swept(tmp_path):
-    runner = _launcher()
-    stale = Path(ri.CGROUP_ROOT) / "pids" / "aios-run-stale0000test"
-    if not (Path(ri.CGROUP_ROOT) / "pids").is_dir():
-        stale = Path(ri.CGROUP_ROOT) / "aios-run-stale0000test"
-    stale.mkdir()
-    out = json.loads(runner._privileged_isolation("--sweep-cgroups").stdout)
-    assert str(stale) in out["removed"] and not stale.exists()
-
-
-def _execution(tmp_root, code, *, limits=None, drop_flag=None, wait=True, uid=None):
+def _execution(tmp_root, code, *, limits=None, drop_flag=None, wait=True, uid=None, token=None):
     """One sandboxed execution through the real launcher prefix (same layout/ownership as main())."""
     runner = _launcher()
-    uid = uid or runner._lease_ids(1)[0]
+    if uid is None:
+        token = ri.secrets.token_hex(16)
+        uid = runner._lease_ids([token])[0]
     t = Path(tempfile.mkdtemp(prefix="aios-repair-tests-", dir=tmp_root))
     os.chmod(t, 0o711)
     d = {n: t / n for n in ("repo", "home", "tmp")}
@@ -396,7 +413,7 @@ def _execution(tmp_root, code, *, limits=None, drop_flag=None, wait=True, uid=No
         os.chown(p, uid, uid)
     env = runner._trusted_test_env(test_root=d["repo"], home=d["home"], tmp=d["tmp"], run_id=1, repository="o/r")
     pre = runner._launch_prefix(True, env, uid=uid, cwd=d["repo"], hide=[], binds=[(d[n], True) for n in d],
-                                timeout=120, limits=limits)
+                                timeout=120, limits=limits, token=token)
     if drop_flag:
         pre.remove(drop_flag)
     proc = subprocess.Popen(pre + ["env", "-i", "PATH=/usr/bin:/bin", sys.executable, "-I", "-c", code],
@@ -464,13 +481,15 @@ RUNNER_KILL = textwrap.dedent('''\
     import os, subprocess, sys, tempfile, time
     sys.path[:0] = [{root!r}, {scripts!r}]
     import ci_repair_run_trusted_tests as r
-    uid = r._lease_ids(1)[0]
+    import secrets
+    tok = secrets.token_hex(16)
+    uid = r._lease_ids([tok])[0]
     t = tempfile.mkdtemp(prefix="aios-repair-tests-", dir={tmp!r}); os.chmod(t, 0o711)
     d = {{n: os.path.join(t, n) for n in ("repo", "home", "tmp")}}
     for p in d.values():
         os.mkdir(p, 0o700); os.chown(p, uid, uid)
     env = r._trusted_test_env(test_root=d["repo"], home=d["home"], tmp=d["tmp"], run_id=1, repository="o/r")
-    pre = r._launch_prefix(True, env, uid=uid, cwd=d["repo"], hide=[], binds=[(d[n], True) for n in d])
+    pre = r._launch_prefix(True, env, uid=uid, cwd=d["repo"], hide=[], binds=[(d[n], True) for n in d], token=tok)
     code = ("import os, time\\nfor _ in range(3):\\n    os.fork()\\n"
             "for i in range(240):\\n    open('alive-%d' % os.getpid(), 'a').write('x'); time.sleep(0.25)\\n")
     subprocess.Popen(pre + ["env", "-i", "PATH=/usr/bin:/bin", sys.executable, "-I", "-c", code], cwd=d["repo"],
@@ -572,9 +591,7 @@ def test_non_ascii_and_space_mount_points_are_remounted_read_only(tmp_path):
             mounted.append(pt)
         code = ("import os, sys\nfor p in sys.argv[1:]:\n    try:\n        open(os.path.join(p, 'x'), 'w')\n"
                 "        print('WRITABLE')\n    except OSError as e:\n        print(e.errno)\n")
-        runner = _launcher()
-        uid = runner._lease_ids(1)[0]
-        rc, out, err, _ = _execution(tmp_path, code.replace("sys.argv[1:]", repr([str(p) for p in points])), uid=uid)
+        rc, out, err, _ = _execution(tmp_path, code.replace("sys.argv[1:]", repr([str(p) for p in points])))
         assert rc == 0 and out.split() == ["30", "30"], (rc, out, err)  # EROFS
     finally:
         for pt in mounted:
@@ -590,23 +607,159 @@ def test_mountinfo_unescape_handles_octal_and_utf8():
     assert ri._is_proc("/proc") and ri._is_proc("/proc/sys") and not ri._is_proc("/procfoo")
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="UID leases need root")
-def test_uid_leases_are_atomic_single_use_and_never_reissued(tmp_path):
-    d = tmp_path / "leases"
-    ids = ri.lease_ids(5, str(d))
-    assert len(set(ids)) == 5 and all(ri.ID_RANGE[0] <= i < ri.ID_RANGE[1] for i in ids)
-    assert sorted(int(p.name) for p in d.iterdir()) == sorted(ids)
-    ri.consume_lease(ids[0], str(d))
+root_only = pytest.mark.skipif(os.geteuid() != 0, reason="UID leases and cgroups need root")
+
+
+@root_only
+def test_uid_lease_lifecycle_rejects_every_unsafe_use(tmp_path):
+    """F2: valid / none / expired / consumed / other run / arbitrary / restart-reuse."""
+    d = str(tmp_path / "leases")
+    me, other = ri.secrets.token_hex(16), ri.secrets.token_hex(16)
+    ids = ri.lease_ids(4, d, owner=me)
+    assert len(set(ids)) == 4 and all(ri.ID_RANGE[0] <= i < ri.ID_RANGE[1] for i in ids)
+    ri.consume_lease(ids[0], me, d)                                         # valid
+    ri.assert_consumed(ids[0], me, d)
     with pytest.raises(ri.IsolationError, match="already used"):
-        ri.consume_lease(ids[0], str(d))
+        ri.consume_lease(ids[0], me, d)                                     # consumed (also: restart + reuse)
+    with pytest.raises(ri.IsolationError, match="another run"):
+        ri.consume_lease(ids[1], other, d)                                  # lease of another run
+    with pytest.raises(ri.IsolationError, match="consumed by another run"):
+        ri.assert_consumed(ids[0], other, d)
     with pytest.raises(ri.IsolationError, match="not leased"):
-        ri.consume_lease(ri.ID_RANGE[0] + 7, str(d))
+        ri.consume_lease(ri.ID_RANGE[0] + 7, me, d)                         # no lease
     for bad in (65534, 0, 61001, True, "1200000000"):
         with pytest.raises(ri.IsolationError, match="allocation range"):
-            ri.consume_lease(bad, str(d))
+            ri.consume_lease(bad, me, d)                                    # arbitrary caller UID
+    expired = ri.lease_ids(1, d, owner=me, ttl=-1)[0]
+    with pytest.raises(ri.IsolationError, match="expired"):
+        ri.consume_lease(expired, me, d)                                    # expired
+    for bad_owner in (None, "x", "Z" * 32, 7):
+        with pytest.raises(ri.IsolationError, match="run token"):
+            ri.lease_ids(1, d, owner=bad_owner)
     os.chmod(d, 0o777)
     with pytest.raises(ri.IsolationError, match="root-owned"):
-        ri.lease_ids(1, str(d))
+        ri.lease_ids(1, d, owner=me)
+
+
+@root_only
+def test_two_processes_consuming_one_lease_concurrently_only_one_wins(tmp_path):
+    d = str(tmp_path / "leases")
+    me = ri.secrets.token_hex(16)
+    uid = ri.lease_ids(1, d, owner=me)[0]
+    code = ("import sys, time; sys.path.insert(0, {root!r}); from core import run_isolation as ri\n"
+            "t = float(sys.argv[1])\nwhile time.time() < t: pass\n"
+            "try:\n    ri.consume_lease({uid}, {me!r}, {d!r}); print('WON')\n"
+            "except ri.IsolationError as e:\n    print('LOST')\n").format(root=str(ROOT), uid=uid, me=me, d=d)
+    start = str(time.time() + 1.0)
+    procs = [subprocess.Popen([sys.executable, "-c", code, start], stdout=subprocess.PIPE, text=True) for _ in range(8)]
+    results = sorted(p.communicate(timeout=60)[0].strip() for p in procs)
+    assert results.count("WON") == 1 and results.count("LOST") == 7, results
+
+
+@sandbox
+def test_helper_refuses_an_execution_whose_lease_is_missing_reused_or_foreign(tmp_path):
+    """F2 at the execution boundary: the helper consumes the lease; a crash after consume never allows
+    a second launch with the same UID, and an unleased or foreign UID never runs."""
+    runner = _launcher()
+    tok = ri.secrets.token_hex(16)
+    uid = runner._lease_ids([tok])[0]
+    rc, out, _, _ = _execution(tmp_path, "print('RAN')", uid=uid, token=tok)
+    assert rc == 0 and out == "RAN"
+    rc, out, err, _ = _execution(tmp_path, "print('RAN')", uid=uid, token=tok)           # reuse after use/crash
+    assert rc == 125 and "RAN" not in out and "already used" in err, err
+    other = ri.secrets.token_hex(16)
+    uid2 = runner._lease_ids([other])[0]
+    rc, out, err, _ = _execution(tmp_path, "print('RAN')", uid=uid2, token=tok)          # foreign lease
+    assert rc == 125 and "RAN" not in out and "another run" in err, err
+    rc, out, err, _ = _execution(tmp_path, "print('RAN')", uid=ri.ID_RANGE[0] + 11, token=tok)  # no lease
+    assert rc == 125 and "RAN" not in out and "not leased" in err, err
+
+
+# --- F1: cgroup ownership, sweep and cleanup are fail-closed --------------------------------
+
+def _fake_cgroup(token, *, lock=True, member=None):
+    base = Path(ri.CGROUP_ROOT) / "pids" if (Path(ri.CGROUP_ROOT) / "pids").is_dir() else Path(ri.CGROUP_ROOT)
+    cg = base / f"aios-run-{token}"
+    cg.mkdir()
+    if lock:
+        Path(ri._lock_dir(), token).touch(mode=0o600)
+    if member is not None:
+        (cg / "cgroup.procs").write_text(str(member))
+    return cg
+
+
+def _sweep():
+    runner = _launcher()
+    p = runner._privileged_isolation("--sweep-cgroups")
+    return p.returncode, json.loads(p.stdout)
+
+
+@sandbox
+def test_sweep_removes_a_stale_cgroup_whose_owner_is_dead(tmp_path):
+    tok = ri.secrets.token_hex(16)
+    cg = _fake_cgroup(tok)
+    rc, res = _sweep()
+    assert rc == 0 and tok in res["removed"] and not cg.exists() and not Path(ri.LOCK_DIR, tok).exists()
+
+
+@sandbox
+def test_sweep_kills_members_of_an_ownerless_dead_runs_cgroup(tmp_path):
+    tok = ri.secrets.token_hex(16)
+    victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    cg = _fake_cgroup(tok, member=victim.pid)
+    rc, res = _sweep()
+    victim.wait(timeout=10)
+    assert rc == 0 and tok in res["removed"] and victim.returncode == -9 and not cg.exists()
+
+
+@sandbox
+def test_sweep_without_a_provable_owner_blocks_new_sandboxes(tmp_path):
+    tok = ri.secrets.token_hex(16)
+    cg = _fake_cgroup(tok, lock=False)
+    try:
+        rc, res = _sweep()
+        assert rc == 125 and tok in res["unverified"] and cg.exists()   # never deleted blindly
+        assert "not clean" in (_launcher()._sweep_problem() or "")
+    finally:
+        cg.rmdir()
+
+
+def test_leaked_or_unreadable_cleanup_is_reported_not_hidden(monkeypatch, tmp_path):
+    monkeypatch.setattr(ri, "LOCK_DIR", str(tmp_path / "locks"))
+    (tmp_path / "locks").mkdir()
+    tok = ri.secrets.token_hex(16)
+    (tmp_path / "locks" / tok).touch()
+    monkeypatch.setattr(ri, "_cgroup_paths", lambda t: ["/nonexistent/aios-run-" + t])
+    for state in ("leaked", "unreadable"):
+        monkeypatch.setattr(ri, "_empty_and_remove", lambda p, d, s=state: s)
+        assert ri._clean_token(tok, blocking=False) == state
+        assert ri.remove_cgroups(tok) == [f"aios-run-{tok}: {state}"]
+    assert (tmp_path / "locks" / tok).exists()  # the ownership record is kept until cleanup is proven
+
+
+@sandbox
+def test_sweep_never_touches_the_cgroup_of_a_concurrently_running_execution(tmp_path):
+    pa, _, _ = _execution(tmp_path, "import time\nprint('UP', flush=True)\ntime.sleep(5)\nprint('DONE')", wait=False)
+    assert pa.stdout.readline().strip() == "UP"
+    rc, res = _sweep()
+    out, err = pa.communicate(timeout=60)
+    assert rc == 0 and len(res["in_use"]) >= 1 and pa.returncode == 0 and out.strip() == "DONE", (res, err)
+
+
+@sandbox
+def test_main_does_not_start_a_sandbox_when_the_sweep_is_not_clean(tmp_path, monkeypatch):
+    runner = _launcher()
+    monkeypatch.setattr(runner, "_sweep_problem", lambda: "cgroup sweep is not clean (rc=125): {'leaked': ['x']}")
+    started = []
+    monkeypatch.setattr(runner.tte, "run_pytest_with_oracle", lambda *a, **k: started.append(1))
+    ra, env = _prepare(tmp_path, "run-blocked", "def test_x():\n    pass\n")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.chdir(ra)
+    assert runner.main() == 0
+    res = json.loads((ra / "repair-test-result.json").read_text())
+    assert started == [] and res["status"] == "UNKNOWN" and res["attestation"] is None
+    assert any("sandbox not started" in r for r in res["completion"]["unknown_reasons"]), res["completion"]
 
 
 def test_caller_limits_can_only_tighten():
@@ -626,3 +779,31 @@ def test_verify_child_rejects_an_unconfined_process():
     finally:
         child.kill()
         child.wait()
+
+
+@supervised
+def test_concurrent_runs_keep_their_own_worker_identity_in_signing_requests(repo_factory=None):
+    """F3: no module-level run identity. Concurrent requests (completion order reversed, repeated) each
+    carry, evaluate and declare exactly their own leased worker UID."""
+    import threading
+    from tests import f7_audit_support as sup
+    for _ in range(3):
+        repos = [sup.Repo(), sup.Repo()]
+        results, delays = {}, [0.8, 0.0]
+
+        def build(i):
+            time.sleep(delays[i])  # the first to start finishes last
+            req, _, work = sup.signing_request(repos[i], {"calc.py": sup.BUGGY + "\n"})
+            sup.rm_work(work)
+            results[i] = req
+        ts = [threading.Thread(target=build, args=(i,)) for i in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        uids = [results[i]["identities"]["worker_uid"] for i in range(2)]
+        assert uids[0] != uids[1] and all(u >= ri.ID_RANGE[0] for u in uids)
+        for i in range(2):
+            assert results[i]["envelope"]["result"]["worker"]["uid"] == uids[i]
+        for r in repos:
+            r.cleanup()
