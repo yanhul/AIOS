@@ -97,8 +97,11 @@ def test_absent_or_inconsistent_evidence_is_unknown(case):
         del d["mutants"][0]["pytest_counts"]
     elif case == "status-vs-raw":
         d["mutants"][0].update(exit_code=0, pytest_counts=PC(1, 0))  # raw says survived, status says KILLED
-    elif case == "counts-lie":
-        d["mutants"][1].update(exit_code=0, pytest_counts=PC(1, 0), status="SURVIVED")  # counts still 3 killed
+    elif case == "counts-lie":  # ONLY the counts lie: records, aggregate_status (FAIL) and exit status (1) agree
+        d["mutants"][1].update(exit_code=0, pytest_counts=PC(1, 0), status="SURVIVED")
+        _resync(d)
+        d["counts"] = {**d["counts"], "killed": 3, "survived": 0}
+        rc = 1
     elif case == "aggregate-lie":
         d["mutants"][1].update(exit_code=0, pytest_counts=PC(1, 0), status="SURVIVED")
         d["counts"] = MR.derive_counts(PLAN, d["mutants"])  # aggregate_status still PASS
