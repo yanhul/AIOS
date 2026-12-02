@@ -226,7 +226,8 @@ def validate_blackbox_result(envelope, run_nonce: str, contracts, *, base_sha, p
                         "test_inventory_digest", "inventory", "cases", "white_box", "status", "verdict", "reasons"})
     if r["verdict_provenance"] != tte.VERDICT_PROVENANCE_REQUIRED:
         raise SignerRefusal("black-box oracle result has the wrong verdict provenance")
-    if r["white_box"] != [] or contracts["inventory"]["unknown_tests"] != []:
+    if r["white_box"] != [] or contracts["inventory"]["unknown_tests"] != [] \
+            or contracts["inventory"].get("unknown_cases", [None]) != []:
         raise SignerRefusal("white-box or unconverted security-critical tests are present and UNKNOWN; "
                             "the run cannot be attested")
     if r["status"] != "COMPLETE" or r["reasons"] != [] or r["verdict"] not in ("PASS", "FAIL"):

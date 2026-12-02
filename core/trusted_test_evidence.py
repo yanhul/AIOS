@@ -619,6 +619,9 @@ def verify_test_attestation(test: object, *, repository: str, run_id: int, base_
     if contracts["inventory"]["unknown_tests"]:
         raise TestEvidenceUnknown(f"{len(contracts['inventory']['unknown_tests'])} base test(s) are white-box or "
                                   "security-critical without a black-box contract: UNKNOWN")
+    if contracts["inventory"].get("unknown_cases", [None]):  # F7-03: absent field = not derived = UNKNOWN
+        raise TestEvidenceUnknown(f"{len(contracts['inventory'].get('unknown_cases') or [])} base test(s) have "
+                                  "runtime cases the verifier cannot inventory statically (F7-03): UNKNOWN")
     try:
         verdicts = bc.reevaluate(contracts, st["blackbox_evidence"])
     except (bc.ContractError, AttributeError, KeyError, TypeError) as exc:

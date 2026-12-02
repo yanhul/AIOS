@@ -140,10 +140,10 @@ def remediated(attack: str, source: str) -> dict:
                                                              "args": [], "kwargs": {}, "expect": {"returns": 2}}]}
         (repo / "tests" / "contracts" / "module.json").write_text(json.dumps(contract))
         cases = bc.validate_contract_document("tests/contracts/module.json", contract)
-        (repo / bc.INVENTORY_PATH).write_text(json.dumps({  # explicit (empty) white-box inventory
+        (repo / bc.INVENTORY_PATH).write_text(json.dumps(bc.with_case_inventory({  # explicit (empty) inventory
             "schema": bc.INVENTORY_SCHEMA, "inventory_digest": bc.test_inventory_digest([]),
             "contract_digest": bc.contract_digest(cases), "standalone_contracts": [c["case_id"] for c in cases],
-            "tests": []}))
+            "tests": []}, {})))
         _git(repo, "add", ".")
         _git(repo, "commit", "-qm", "base")
         base = _git(repo, "rev-parse", "HEAD")

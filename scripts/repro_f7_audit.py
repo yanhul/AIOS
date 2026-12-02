@@ -50,10 +50,10 @@ def _repo(top: Path, files: dict, manifest: bool) -> tuple[Path, str]:
         cases = []
         for p in sorted(p for p in files if p.startswith("tests/contracts/")):
             cases += bc.validate_contract_document(p, json.loads(files[p]))
-        files[bc.INVENTORY_PATH] = json.dumps({
+        files[bc.INVENTORY_PATH] = json.dumps(bc.with_case_inventory({
             "schema": bc.INVENTORY_SCHEMA, "inventory_digest": bc.test_inventory_digest([]),
             "contract_digest": bc.contract_digest(cases), "standalone_contracts": [c["case_id"] for c in cases],
-            "tests": []})
+            "tests": []}, {k: v.encode() for k, v in files.items()}))
     for rel, content in files.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(content)

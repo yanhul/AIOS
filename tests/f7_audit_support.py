@@ -66,10 +66,11 @@ def manifest_for(files: dict[str, str], *, classes: dict[str, tuple] | None = No
         covered.update(contracts)
         tests.append({"id": tid, "class": cls, "security_critical": crit, "contracts": contracts,
                       "justification": why})
-    return {"schema": bc.INVENTORY_SCHEMA, "inventory_digest": bc.test_inventory_digest(ids),
-            "contract_digest": bc.contract_digest(cases),
-            "standalone_contracts": sorted(c["case_id"] for c in cases if c["case_id"] not in covered),
-            "tests": tests}
+    return bc.with_case_inventory(
+        {"schema": bc.INVENTORY_SCHEMA, "inventory_digest": bc.test_inventory_digest(ids),
+         "contract_digest": bc.contract_digest(cases),
+         "standalone_contracts": sorted(c["case_id"] for c in cases if c["case_id"] not in covered),
+         "tests": tests}, {k: v.encode() for k, v in files.items()})
 
 
 class Repo:

@@ -5,8 +5,8 @@
 # AIOS-REGRESSION: F7-AUDIT-03 (synthetic fixtures presented as coverage of the AIOS suite).
 # AIOS-OWNER: security/F7-AUDIT remediation (PR #184 independent audit of e1c4f4b)
 # AIOS-BASELINE: e1c4f4b has no tests/contracts/ and no inventory: load_from_git(e1c4f4b) is UNKNOWN.
-# AIOS-COVERAGE-GAP: static inventory does not expand parametrization ids or dynamically generated
-#                    tests; the pytest cross-check below bounds that gap for this tree.
+# AIOS-COVERAGE-GAP: base ids only here; per-case accounting (parametrization) is covered by
+#                    tests/test_f7_case_inventory.py, where non-derivable cases stay UNKNOWN.
 import copy
 import json
 import os

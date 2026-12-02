@@ -90,10 +90,11 @@ def build(files: dict[str, bytes]) -> dict:
     ids = sorted(t for p in files if bc.is_white_box_test_path(p) for t in bc.static_test_ids(p, files[p]))
     tests = [classify(t) for t in ids]
     covered = {c for t in tests for c in t["contracts"]}
-    return {"schema": bc.INVENTORY_SCHEMA, "inventory_digest": bc.test_inventory_digest(ids),
-            "contract_digest": bc.contract_digest(cases),
-            "standalone_contracts": sorted(c["case_id"] for c in cases if c["case_id"] not in covered),
-            "tests": tests}
+    return bc.with_case_inventory(
+        {"schema": bc.INVENTORY_SCHEMA, "inventory_digest": bc.test_inventory_digest(ids),
+         "contract_digest": bc.contract_digest(cases),
+         "standalone_contracts": sorted(c["case_id"] for c in cases if c["case_id"] not in covered),
+         "tests": tests}, files)
 
 
 def render(manifest: dict) -> str:

@@ -204,7 +204,7 @@ def is_white_box_test_path(path: str) -> bool:
 # manifest bound to other contracts are all ContractError (UNKNOWN).
 
 INVENTORY_PATH = CONTRACT_DIR + "INVENTORY.json"
-INVENTORY_SCHEMA = "aios.test-inventory/v1"
+INVENTORY_SCHEMA = "aios.test-inventory/v2"
 TEST_CLASSES = ("BLACK_BOX_CONVERTIBLE", "WHITE_BOX_NOT_CONVERTIBLE", "SECURITY_CRITICAL",
                 "NOT_REQUIRED_WITH_JUSTIFICATION")
 MAX_TEST_SOURCE_BYTES = 4 * 1024 * 1024
@@ -384,7 +384,19 @@ def static_test_ids(path: str, source: bytes) -> list[str]:
                     "(possible unittest.TestCase)")
         return False
 
+    def defines_tests(cls, seen=()):
+        if cls.name in seen:
+            return True
+        if any(isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) and i.name.startswith("test") for i in cls.body):
+            return True
+        return any(defines_tests(module_classes[b], seen + (cls.name,))
+                   for b in (_base_name(x) for x in cls.bases) if b in module_classes)
+
     def walk_class(node, prefix):
+        for b in node.bases:  # F7-03: pytest also collects test methods inherited from a local class
+            if _base_name(b) in module_classes and module_classes[_base_name(b)] is not node \
+                    and defines_tests(module_classes[_base_name(b)]):
+                dynamic(f"class {node.name} inherits test methods from {_base_name(b)}")
         scan_scope(node.body, f"class {node.name}")
         for item in node.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test"):
@@ -404,14 +416,102 @@ def static_test_ids(path: str, source: bytes) -> list[str]:
     return [tid if last[tid] == line else f"{tid}[SHADOWED@L{line}]" for tid, line in found]
 
 
+# --- case-level inventory (F7-03) ----------------------------------------------
+#
+# Every runtime node, including each parametrized case, is derived by the verifier from the base
+# commit's git blobs (core.static_case_ids; ast only). The manifest must repeat exactly that: per test
+# the source digest, the case status, the reason for UNKNOWN and every case with its classification.
+# A manifest is never a source of cases; UNKNOWN cases are returned so callers can refuse them.
+
+CASE_STATUSES = ("STATIC_VERIFIED", "UNKNOWN", "NOT_COLLECTED_SHADOWED")
+COLLECTION_METHOD = "STATIC_AST_FROM_TRUSTED_BASE_GIT_BLOBS"
+
+
+def _pytest_config_present(files: Mapping[str, bytes]) -> list[str]:
+    out = []
+    for path in sorted(p for p in files if p in _PYTEST_CONFIG_FILES):
+        text = files[path].decode("utf-8", "replace")
+        if path in ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml") or "[pytest]" in text \
+                or "[tool:pytest]" in text or "[tool.pytest" in text:
+            out.append(path)
+    return out
+
+
+def collection_config_digest(files: Mapping[str, bytes]) -> str:
+    """Digest of every file that can change pytest collection (conftests, root pytest config)."""
+    entries = sorted([p, hashlib.sha256(files[p]).hexdigest()] for p in files if is_collection_config_path(p))
+    return hashlib.sha256(canonical_json({"collection_config": entries}).encode("utf-8")).hexdigest()
+
+
+def derive_case_inventory(files: Mapping[str, bytes], static_ids: list[str]) -> dict:
+    """Verifier-owned case inventory: {"tests": {id: {...}}, "collection": {...}, "digest": ...}."""
+    import ast
+    from . import static_case_ids as sc
+    config = _pytest_config_present(files)
+    param_conftests = []
+    for path in sorted(p for p in files if p.rsplit("/", 1)[-1] == "conftest.py"):
+        try:
+            if sc.has_param_fixture(ast.parse(files[path], filename=path)):
+                param_conftests.append(path.rsplit("/", 1)[0] + "/" if "/" in path else "")
+        except (SyntaxError, ValueError):
+            param_conftests.append(path.rsplit("/", 1)[0] + "/" if "/" in path else "")
+    by_path: dict = {}
+    for tid in static_ids:
+        by_path.setdefault(tid.split("::", 1)[0], []).append(tid)
+    tests = {}
+    for path, ids in sorted(by_path.items()):
+        scope = None
+        if config:
+            scope = f"pytest configuration {config} can change id generation"
+        elif any(path.startswith(d) for d in param_conftests):
+            scope = "a conftest above this file defines a parametrized fixture"
+        derived = sc.static_test_cases(path, files[path], ids, scope_reason=scope)
+        source_sha256 = hashlib.sha256(files[path]).hexdigest()
+        for tid in ids:
+            status, reason, case_ids = derived[tid]
+            tests[tid] = {"source_sha256": source_sha256, "case_status": status, "unknown_reason": reason,
+                          "cases": [{"case_id": c, "node_id": sc.node_id(tid, c)} for c in case_ids]}
+    nodes = sorted(c["node_id"] for t in tests.values() for c in t["cases"])
+    if len(set(nodes)) != len(nodes):
+        raise ContractError("derived case inventory has duplicate node ids")
+    unknown = sorted([tid, t["unknown_reason"]] for tid, t in tests.items() if t["case_status"] == "UNKNOWN")
+    collection = {"method": COLLECTION_METHOD, "algorithm": sc.CASE_ALGORITHM, "executes_code": False,
+                  "collection_config_digest": collection_config_digest(files)}
+    digest = hashlib.sha256(canonical_json({"schema": INVENTORY_SCHEMA, "collection": collection, "nodes": nodes,
+                                            "unknown": unknown}).encode("utf-8")).hexdigest()
+    return {"tests": tests, "collection": collection, "digest": digest, "nodes": nodes,
+            "unknown": [t for t, _ in unknown]}
+
+
+def with_case_inventory(manifest: Mapping, files: Mapping[str, bytes]) -> dict:
+    """Builder helper: add the case fields to a manifest. The verifier never trusts what this writes;
+    it recomputes every field with ``derive_case_inventory`` and requires equality."""
+    out = dict(manifest)
+    ids = [e["id"] for e in out["tests"]]
+    derived = derive_case_inventory(files, sorted(ids))
+    tests = []
+    for e in out["tests"]:
+        d = derived["tests"][e["id"]]
+        tests.append({**e, "source_sha256": d["source_sha256"], "case_status": d["case_status"],
+                      "unknown_reason": d["unknown_reason"],
+                      "cases": [{**c, "class": e["class"]} for c in d["cases"]]})
+    out.update({"schema": INVENTORY_SCHEMA, "tests": tests, "collection": derived["collection"],
+                "case_inventory_digest": derived["digest"]})
+    return out
+
+
 def test_inventory_digest(ids) -> str:
     return hashlib.sha256(canonical_json({"schema": INVENTORY_SCHEMA, "tests": sorted(ids)}).encode("utf-8")).hexdigest()
 
 
-def verify_inventory(manifest, static_ids: list[str], cases: list[dict]) -> dict:
-    """Check the committed manifest against the independently derived inventory and contracts."""
+def verify_inventory(manifest, static_ids: list[str], cases: list[dict], derived: Mapping | None = None) -> dict:
+    """Check the committed manifest against the independently derived inventory, case inventory and
+    contracts. ``derived`` is ``derive_case_inventory`` of the same trusted blobs (required)."""
+    if derived is None:
+        raise ContractError("case inventory was not derived by the verifier")
     if not isinstance(manifest, dict) or set(manifest) != {"schema", "inventory_digest", "contract_digest",
-                                                          "standalone_contracts", "tests"} \
+                                                          "standalone_contracts", "tests", "collection",
+                                                          "case_inventory_digest"} \
             or manifest["schema"] != INVENTORY_SCHEMA or not isinstance(manifest["tests"], list) \
             or not isinstance(manifest["standalone_contracts"], list):
         raise ContractError("test inventory manifest schema mismatch")
@@ -421,7 +521,8 @@ def verify_inventory(manifest, static_ids: list[str], cases: list[dict]) -> dict
     entries, seen = {}, set()
     for entry in manifest["tests"]:
         if not isinstance(entry, dict) or set(entry) != {"id", "class", "security_critical", "contracts",
-                                                         "justification"}:
+                                                         "justification", "source_sha256", "case_status",
+                                                         "unknown_reason", "cases"}:
             raise ContractError("test inventory entry schema mismatch")
         tid, cls = entry["id"], entry["class"]
         if not isinstance(tid, str) or tid in entries:
@@ -453,12 +554,44 @@ def verify_inventory(manifest, static_ids: list[str], cases: list[dict]) -> dict
     digest = test_inventory_digest(static_ids)
     if manifest["inventory_digest"] != digest:
         raise ContractError("test inventory digest does not match the independently derived inventory")
+    # F7-03: every case field must equal the verifier's own derivation from the trusted blobs.
+    if manifest["collection"] != derived["collection"]:
+        raise ContractError("test inventory collection provenance differs from the verifier's derivation")
+    seen_nodes = set()
+    for tid, entry in entries.items():
+        d = derived["tests"].get(tid)
+        if d is None:
+            raise ContractError(f"test inventory entry {tid} has no derived cases")
+        if entry["source_sha256"] != d["source_sha256"]:
+            raise ContractError(f"test inventory entry {tid} is bound to another source")
+        if entry["case_status"] not in CASE_STATUSES or entry["case_status"] != d["case_status"] \
+                or entry["unknown_reason"] != d["unknown_reason"]:
+            raise ContractError(f"test inventory entry {tid} case status differs from the verifier's derivation")
+        if not isinstance(entry["cases"], list) or any(
+                not isinstance(c, dict) or set(c) != {"case_id", "node_id", "class"} for c in entry["cases"]):
+            raise ContractError(f"test inventory entry {tid} case schema mismatch")
+        if any(c["class"] != entry["class"] for c in entry["cases"]):
+            raise ContractError(f"test inventory entry {tid}: a case is classified differently from its test")
+        got = [{"case_id": c["case_id"], "node_id": c["node_id"]} for c in entry["cases"]]
+        if got != d["cases"]:
+            raise ContractError(f"test inventory entry {tid} cases differ from the verifier's derivation")
+        for c in got:
+            if c["node_id"] in seen_nodes:
+                raise ContractError(f"test inventory node id duplicated: {c['node_id']}")
+            seen_nodes.add(c["node_id"])
+    if sorted(seen_nodes) != derived["nodes"]:
+        raise ContractError("test inventory nodes differ from the verifier's derivation")
+    if manifest["case_inventory_digest"] != derived["digest"]:
+        raise ContractError("case inventory digest does not match the independently derived case inventory")
     unknown = sorted(t for t, e in entries.items() if e["class"] in ("WHITE_BOX_NOT_CONVERTIBLE", "SECURITY_CRITICAL"))
     counts = {c: sum(1 for e in entries.values() if e["class"] == c) for c in TEST_CLASSES}
     counts["security_critical"] = sum(1 for e in entries.values() if e["security_critical"])
     counts["security_critical_unconverted"] = sum(
         1 for e in entries.values() if e["security_critical"] and e["class"] != "BLACK_BOX_CONVERTIBLE")
+    counts["runtime_nodes_static_verified"] = len(derived["nodes"])
+    counts["tests_with_unknown_cases"] = len(derived["unknown"])
     return {"digest": digest, "count": len(static_ids), "counts": counts, "unknown_tests": unknown,
+            "unknown_cases": list(derived["unknown"]), "case_inventory_digest": derived["digest"],
             "manifest_sha256": hashlib.sha256(canonical_json(manifest).encode("utf-8")).hexdigest()}
 
 
@@ -491,7 +624,7 @@ def load_tree(files: Mapping[str, bytes]) -> dict:
     if INVENTORY_PATH not in files:
         raise ContractError("base commit has no test inventory manifest; tests are unaccounted")
     manifest = strict_loads(files[INVENTORY_PATH], max_bytes=16 * MAX_CONTRACT_BYTES)
-    inventory = verify_inventory(manifest, static_ids, cases)
+    inventory = verify_inventory(manifest, static_ids, cases, derive_case_inventory(files, static_ids))
     return {"cases": cases, "digest": contract_digest(cases), "white_box": white_box, "inventory": inventory}
 
 

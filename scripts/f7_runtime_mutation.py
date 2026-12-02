@@ -10,6 +10,10 @@ T = "tests/test_f7_runtime_audit.py"
 T01 = "tests/test_f7_rt01_self_attestation.py"
 TS = "tests/test_f7_downstream_seam.py"
 SEAM = "tests/downstream_seam.py"
+TC = "tests/test_f7_case_inventory.py"
+SCI = "core/static_case_ids.py"
+TE = "tests/test_f7_evidence_integrity.py"
+EVT = "scripts/f7_evidence.py"
 MUTANTS = [
     # NOTE: removing only the --no-replace-objects flag is an EQUIVALENT mutant (the env var
     # GIT_NO_REPLACE_OBJECTS=1 gives the same protection); the protections are mutated together below.
@@ -56,6 +60,34 @@ MUTANTS = [
      '    request.node.user_properties.append(("evidence_class", DOWNSTREAM_TEST_ONLY))', "    pass", [TS]),
     ("SEAM double install allowed", SEAM,
      '    if getattr(real, "__aios_downstream_seam__", False):', "    if False:", [TS]),
+    ("F7-03 inherited test methods silently omitted", "core/blackbox_contract.py",
+     '                dynamic(f"class {node.name} inherits test methods from {_base_name(b)}")',
+     "                pass", [TC]),
+    ("F7-03 manifest cases not compared with the derivation", "core/blackbox_contract.py",
+     '        if got != d["cases"]:', "        if False:", [TC]),
+    ("F7-03 manifest case status trusted", "core/blackbox_contract.py",
+     '        if entry["case_status"] not in CASE_STATUSES or entry["case_status"] != d["case_status"] \\\n'
+     '                or entry["unknown_reason"] != d["unknown_reason"]:',
+     '        if entry["case_status"] not in CASE_STATUSES:', [TC]),
+    ("F7-03 verifier ignores UNKNOWN cases", "core/trusted_test_evidence.py",
+     '    if contracts["inventory"].get("unknown_cases", [None]):', "    if False:", [TC]),
+    ("F7-03 import-time values guessed as argname+index", SCI,
+     "    if isinstance(value, _Opaque):\n        raise CaseUnknown(",
+     "    if isinstance(value, _Opaque):\n        return f\"{argname}{idx}\"\n        raise CaseUnknown(", [TC]),
+    ("F7-03 mutated module-level list trusted", SCI,
+     '        if isinstance(value, list) and u["mutated"]:', "        if False:", [TC]),
+    ("F7-03 duplicate ids guessed", SCI,
+     '    if len(set(out)) != len(out):\n        raise CaseUnknown("duplicate parameter ids',
+     '    if False:\n        raise CaseUnknown("duplicate parameter ids', [TC]),
+    ("EVIDENCE log SHA256 not checked", EVT,
+     '            or sha256_file(log) != r["log_sha256"]:', "            or False:", [TE]),
+    ("EVIDENCE tree SHA not checked", EVT,
+     '    if _git(repo, "rev-parse", r["commit"] + "^{tree}").strip() != r["tree"]:', "    if False:", [TE]),
+    ("EVIDENCE log header not compared with the manifest", EVT,
+     "        if header.get(k) != r[k]:", "        if False:", [TE]),
+    ("EVIDENCE historical manifest accepted", EVT,
+     '    if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:',
+     "    if not isinstance(manifest, dict):", [TE]),
     ("F7-RT-01 self-asserted attestation accepted (seen by seam tests)", "core/trusted_test_evidence.py",
      "    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
      "    return dict(st)\n    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
