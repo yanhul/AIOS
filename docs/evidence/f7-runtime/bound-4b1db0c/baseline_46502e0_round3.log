@@ -1,0 +1,23 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "/home/user/ev-out-4b1/round3_repro.py", "/home/user/base-465"], "commit": "46502e0981dfa82cdbdd88dda9c4dec164ff2bf0", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "baseline_46502e0_round3", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "7c5c20dc45bcdd72f3768ac366678a846c709520", "uid": 0}
+{
+ "F1_listdir_denied": {
+  "result": {
+   "removed": [],
+   "in_use": [],
+   "leaked": [],
+   "unreadable": [],
+   "unverified": []
+  },
+  "reported_as_clean": true
+ },
+ "F1_stat_denied_no_lock": "clean",
+ "UIDINV_proc_denied": {
+  "outcome": "returned 80 ids silently (in-use set incomplete)"
+ },
+ "F2_supervisor_direct_65534_no_lease": {
+  "isolated": true,
+  "channel": "RAN",
+  "reasons": []
+ }
+}
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

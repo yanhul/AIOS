@@ -882,8 +882,12 @@ def test_supervisor_itself_enforces_the_run_lease(tmp_path, case):
     if case == "valid":
         assert r["isolated"] and r["channel"].decode().strip() == "RAN", r
     else:
+        expected = {"no-token": "without a valid run lease token", "shared-65534": "not a leased per-run identity",
+                    "never-leased": "was not consumed by any run", "leased-not-consumed": "was not consumed by any run",
+                    "other-run-token": "was consumed by another run", "malformed-record": "lease record is malformed"}
         assert not r["isolated"] and r["channel"] == b"", r
-        assert any("lease" in x or "leased" in x or "consumed" in x for x in r["isolation_reasons"]), r
+        assert any(x == "lease: worker launch without a valid run lease token" if case == "no-token"
+                   else (x.startswith("lease: ") and expected[case] in x) for x in r["isolation_reasons"]), r
 
 
 @supervised

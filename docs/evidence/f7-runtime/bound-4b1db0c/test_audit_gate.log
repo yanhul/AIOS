@@ -1,0 +1,11 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "scripts/test_audit_gate.py", "--base", "46502e0981dfa82cdbdd88dda9c4dec164ff2bf0"], "commit": "4b1db0cbfb0ec7c004d5e6528a43bcd8c68e9df9", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "test_audit_gate", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "aa14889f0b33405be36ca8bad3ab7a07099420de", "uid": 0}
+TEST_AUDIT WARNING: tests/f7_audit_support.py: assertion-free test module
+TEST_AUDIT WARNING: tests/f7_audit_support.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_02_run_isolation.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_02_run_isolation.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_audit_remediation.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_audit_remediation.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT WARNING: tests/test_f7_runtime_audit.py: source-inspection token present; verify it protects an independent contract
+TEST_AUDIT WARNING: tests/test_f7_runtime_audit.py: implementation-coupling token present; verify owner-boundary necessity
+TEST_AUDIT: PASS (4 changed test file(s)); warnings=8
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

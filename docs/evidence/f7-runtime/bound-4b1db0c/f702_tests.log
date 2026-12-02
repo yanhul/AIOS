@@ -1,0 +1,4 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", "tests/test_f7_02_run_isolation.py"], "commit": "4b1db0cbfb0ec7c004d5e6528a43bcd8c68e9df9", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "f702_tests", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "aa14889f0b33405be36ca8bad3ab7a07099420de", "uid": 0}
+...............................................                          [100%]
+47 passed in 59.26s
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

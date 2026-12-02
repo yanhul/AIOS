@@ -1,0 +1,31 @@
+AIOS-EVIDENCE-HEADER {"clean": true, "command": ["python3", "/home/user/ev-out-4b1/round3_repro.py", "/home/user/ev-4b1"], "commit": "4b1db0cbfb0ec7c004d5e6528a43bcd8c68e9df9", "cwd": ".", "euid": 0, "is_root": true, "kernel": "Linux 6.18.44-fc-v1098 x86_64", "label": "fixed_4b1db0c_round3", "os": "Ubuntu 24.04.5 LTS", "python": "3.13.18 (/usr/local/bin/python3)", "tree": "aa14889f0b33405be36ca8bad3ab7a07099420de", "uid": 0}
+{
+ "F1_listdir_denied": {
+  "result": {
+   "removed": [],
+   "in_use": [],
+   "leaked": [],
+   "unreadable": [
+    "/sys/fs/cgroup: Permission denied",
+    "/sys/fs/cgroup/pids: Permission denied",
+    "/sys/fs/cgroup/memory: Permission denied"
+   ],
+   "unverified": []
+  },
+  "reported_as_clean": false
+ },
+ "F1_stat_denied_no_lock": "unreadable",
+ "UIDINV_proc_denied": {
+  "outcome": "refused: cannot read credentials of process 1: [Errno 13] Permission denied"
+ },
+ "F2_supervisor_direct_65534_no_lease": {
+  "isolated": false,
+  "channel": "",
+  "reasons": [
+   "lease: worker launch without a valid run lease token",
+   "sandbox isolation was not established and verified",
+   "sandbox cgroup was not removed"
+  ]
+ }
+}
+AIOS-EVIDENCE-FOOTER {"exit_code": 0}

@@ -88,3 +88,30 @@ sudo python3 docs/evidence/f7-runtime/bound-0b3ef1c/f1f2_repro.py <checkout-of-0
 python3 scripts/f7_evidence.py verify docs/evidence/f7-runtime/bound-0b3ef1c/manifest.json
 ```
 Do not run mutation and the full suite concurrently (shared cgroups, locks and lease registry).
+
+---
+
+# Round 3 (scope requested after review of 0b3ef1c)
+
+Code commit `4b1db0cbfb0ec7c004d5e6528a43bcd8c68e9df9` (tree `aa14889f0b33405be36ca8bad3ab7a07099420de`), parent `46502e0`.
+Same environment (root, Linux 6.18 x86_64, Python 3.13.18, pytest 9.1.1). Evidence: `docs/evidence/f7-runtime/bound-4b1db0c` (manifest SHA256 0bf2bc025cec7abacff0e022fe06b665e5d37f9ef56c9b4571151707b9f7bd7f, BOUND).
+
+| Item | Root cause at 46502e0 | Change | Reproducer 46502e0 -> 4b1db0c |
+|---|---|---|---|
+| F1 discovery | `sweep_stale_cgroups` skipped unlistable cgroup hierarchies (`except OSError: continue`); `_cgroup_paths` used `os.path.isdir`, which answers False on errors | Only ENOENT means absent; listing errors -> `unreadable`; existence checks via stat; any error in `_clean_token` -> `unreadable` | listdir denied: reported clean -> unreadable; stat denied without lock: clean -> unreadable |
+| F2 supervisor | lease verified only in the `io.sandbox_run` wrapper; the supervisor ran any UID | `sandbox_supervisor.check_lease` (stdlib, own implementation): token format, allocation range, uid == gid, root-owned registry, O_NOFOLLOW, owner == `lease_token`, malformed -> refuse; host mode refuses a worker lease | supervisor run directly as 65534 without lease: ran ("RAN") -> refused ("lease: ...") |
+| UID allocator | `_used_ids` ignored every OSError (account files, /proc) | Only absence tolerated (missing file, exited process); anything else -> IsolationError, no lease | /proc status unreadable: 80 ids returned silently -> refused |
+| F3 | request-level test only | `test_concurrent_real_signing_keeps_each_runs_identity`: two runs signed concurrently by the real signer, completion order reversed, repeated; each attestation binds its own worker UID; verifier still UNKNOWN (F7-RT-01) | new test (F3 code fix was already in 0b3ef1c) |
+
+Bound results at 4b1db0c: f702 tests 47 passed / 0 skipped; inventory OK; audit gate PASS; mutation CONTROL_PASS + 53/53
+KILLED (5 new R3 mutants); full suite 1446 passed, 0 failed, 24 skipped (environment skips, not passes).
+
+Post-evidence finding (fixed in the following commit, not covered by the bound evidence): the supervisor-lease test only
+checked that a rejection reason contained "lease"; with the lease branch removed, the host-mode branch still rejected
+token-bearing requests, so the mutant was killed by only 2 of 7 cases. The assertion now requires each case's exact
+reason; the same mutant now fails 7 of 7 cases (manual run).
+
+Residuals: the signer still uses one shared key-custody identity (F7-05, BLOCKED); an ownerless cgroup blocks all new
+sandboxes until an operator clears it; non-root NOT RUN; F7-03 (Phase 3) NOT RUN.
+Verdicts unchanged: F7-01 BLOCKED, F7-02 NOT VERIFIED, F7-03 FAIL/NOT RUN, F7-04 VERIFIED, F7-05 BLOCKED, F7-06 UNKNOWN.
+Evidence integrity is not evidence authenticity.
