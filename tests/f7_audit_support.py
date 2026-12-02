@@ -106,8 +106,8 @@ class Repo:
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True,
                               text=True).stdout.strip()
 
-    def proposal(self, files, name="p1.json"):
-        body = {"schema": 2, "run_id": 5, "repository": "o/r", "base_sha": self.base, "attempt": 1,
+    def proposal(self, files, name="p1.json", run_id=5):
+        body = {"schema": 2, "run_id": run_id, "repository": "o/r", "base_sha": self.base, "attempt": 1,
                 "files": [{"path": k, "content": v} for k, v in files.items()]}
         path = self.top / name
         path.write_text(json.dumps(body), encoding="utf-8")
@@ -250,9 +250,9 @@ def verify(repo, att, keyring, patch, **kw):
                                        patch_digest=patch, keyring=keyring, **kw)
 
 
-def signing_request(repo, files, result_mutator=None, raw_mutator=None):
+def signing_request(repo, files, result_mutator=None, raw_mutator=None, run_id=5):
     """A real black-box run, then a signing request as the orchestrator would send it."""
-    prop = repo.proposal(files)
+    prop = repo.proposal(files, run_id=run_id)
     kp, state, keyring, _ = keys(repo.top)
     run_nonce = os.urandom(32).hex()
     (wuid,), token = lease_run(1)  # this request's own run identity (no module-level state)
@@ -269,7 +269,7 @@ def signing_request(repo, files, result_mutator=None, raw_mutator=None):
             result_mutator(result)
         if raw_mutator:
             raw_mutator(encoded)
-        req = {"run_nonce": run_nonce, "repository": "o/r", "run_id": 5, "base_sha": repo.base,
+        req = {"run_nonce": run_nonce, "repository": "o/r", "run_id": run_id, "base_sha": repo.base,
                "repo": str(repo.repo), "proposal_paths": [str(prop)], "key_path": str(kp), "state_dir": str(state),
                "key_custody": "TEST_ONLY", "now": None, "mode": "blackbox",
                "identities": {**IDS.as_dict(), "worker_uid": wuid},
@@ -288,3 +288,47 @@ def sign(req, work=None):
     finally:
         if work is None:
             rm_work(parent)
+
+
+_VULN_ANCHOR = "def enforce_host_policy(cfg, policy_path=SIGNER_POLICY_PATH):\n"
+
+
+def vulnerable_supervisor_copy(directory) -> Path:
+    """DELIBERATELY VULNERABLE TEST-ONLY supervisor copy: host-mode policy enforcement removed (the pre-Round-4
+    behaviour). Used only for negative controls that must show a probe DETECTS a host-root worker. The
+    production supervisor refuses such a launch (tests/test_f7_host_mode_policy.py)."""
+    from core import worker_sandbox as ws
+    src = Path(ws.SUPERVISOR_PATH).read_text(encoding="utf-8")
+    assert src.count(_VULN_ANCHOR) == 1, "vulnerable-copy anchor missing"
+    out = Path(directory) / "vulnerable_supervisor_TEST_ONLY.py"
+    out.write_text(src.replace(_VULN_ANCHOR, _VULN_ANCHOR + "    return  # TEST-ONLY: policy disabled\n"),
+                   encoding="utf-8")
+    os.chmod(out, 0o444)
+    return out
+
+
+def install_host_root_negative_control(monkeypatch, directory):
+    """Replace io.sandbox_run by a host-root launcher (same UID drop, namespaces and limits, no pivot_root)
+    that goes through the TEST-ONLY vulnerable supervisor copy. Negative control only."""
+    from core import worker_sandbox as ws
+    vuln = vulnerable_supervisor_copy(directory)
+
+    def vulnerable(*, parent, uid, binds, argv_tail, stdin_bytes, max_stdout, timeout, cwd="/", rootfs="sandbox",
+                   lease_token=None, limits=None):
+        mapping = {dst: src for src, dst in binds}
+
+        def host(x):
+            for dst, src in mapping.items():
+                if x == dst or x.startswith(dst + "/"):
+                    return src + x[len(dst):]
+            return x
+        cfg = ws.build_config(run_token=ws.new_run_token(), uid=uid, stage_dir=tempfile.mkdtemp(dir=parent),
+                              binds=[], argv_tail=[host(x) for x in argv_tail], timeout=timeout, limits=limits,
+                              stderr_max=io.MAX_WORKER_STDERR, cwd=host(cwd))
+        cfg.update(rootfs="host", ro_binds=[], lease_token=None,
+                   env={**cfg["env"], "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+        for k in ("TMPDIR", "TMP", "TEMP"):
+            cfg["env"].pop(k, None)
+        cmd = ws.priv_prefix() + [sys.executable, "-I", str(vuln), json.dumps(cfg, sort_keys=True)]
+        return ws.run_sandboxed(cfg, stdin_bytes=stdin_bytes, max_stdout=max_stdout, command=cmd)
+    monkeypatch.setattr(io, "sandbox_run", vulnerable)

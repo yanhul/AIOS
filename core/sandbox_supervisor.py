@@ -145,6 +145,125 @@ def validate_config(cfg):
     return cfg
 
 
+# --- host mode: the attestation signer, and nothing else ----------------------
+#
+# Round 4 (host-mode finding): host mode keeps the host filesystem, so it must never be a general-purpose
+# privileged launcher. The ONLY program it runs is the attestation signer, under the ONLY identity, with
+# the ONLY argv/env/cwd that a root-owned operator policy file defines. The supervisor enforces this
+# itself (callers are not trusted). No policy file, an untrusted one, or any mismatch: host mode is
+# refused before a cgroup is created or anything is forked.
+
+SIGNER_POLICY_PATH = "/etc/aios/signer-host-policy.json"
+SIGNER_POLICY_SCHEMA = "aios.signer-host-policy/v1"
+SIGNER_POLICY_KEYS = {"schema", "signer_uid", "signer_gid", "python", "code_root"}
+SIGNER_ENTRY = ("import sys; sys.path.append({root!r}); from core.attestation_signer import signer_main; "
+                "raise SystemExit(signer_main())")
+SIGNER_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+              "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+SIGNER_CWD = "/"
+_MAX_TRUSTED_ENTRIES = 4096
+
+
+def _trusted_path(path, kind):
+    """``path`` and every ancestor: no symlink, root-owned, not group/other-writable; ``kind`` is 'file' or 'dir'."""
+    import stat as _stat
+    if not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path or "\0" in path:
+        raise SandboxError(f"signer policy path {path!r} is not a canonical absolute path")
+    prefixes, cur = ["/"], ""
+    for comp in path.strip("/").split("/") if path != "/" else []:
+        cur += "/" + comp
+        prefixes.append(cur)
+    st = None
+    for p in prefixes:
+        try:
+            st = os.lstat(p)
+        except OSError as exc:
+            raise SandboxError(f"signer policy path {p} is inaccessible: {exc.strerror}") from exc
+        if _stat.S_ISLNK(st.st_mode):
+            raise SandboxError(f"signer policy path {p} is a symlink")
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            raise SandboxError(f"signer policy path {p} is not root-owned and non-writable by others")
+    if kind == "file" and not _stat.S_ISREG(st.st_mode) or kind == "dir" and not _stat.S_ISDIR(st.st_mode):
+        raise SandboxError(f"signer policy path {path} is not a {kind}")
+    return st
+
+
+def _trusted_tree(root):
+    """Every entry below ``root`` (the signer's importable code) is root-owned, non-writable by others, no symlink."""
+    import stat as _stat
+    _trusted_path(root, "dir")
+    stack, seen = [root], 0
+    while stack:
+        d = stack.pop()
+        for name in sorted(os.listdir(d)):
+            seen += 1
+            if seen > _MAX_TRUSTED_ENTRIES:
+                raise SandboxError("signer code tree is too large to verify")
+            p = os.path.join(d, name)
+            st = os.lstat(p)
+            if _stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+                raise SandboxError(f"signer code {p} is not root-owned and non-writable by others")
+            if _stat.S_ISDIR(st.st_mode):
+                stack.append(p)
+            elif not _stat.S_ISREG(st.st_mode):
+                raise SandboxError(f"signer code {p} is not a regular file")
+
+
+def _policy_id(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 < v < 2 ** 31 - 1 \
+        and not LEASE_ID_RANGE[0] <= v < LEASE_ID_RANGE[1]
+
+
+def load_signer_policy(path=SIGNER_POLICY_PATH):
+    """The operator's signer policy, or SandboxError (host mode disabled). Never guesses a default."""
+    st = _trusted_path(path, "file")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise SandboxError(f"signer policy cannot be opened: {exc.strerror}") from exc
+    try:
+        fst = os.fstat(fd)
+        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino) or fst.st_size > 4096:
+            raise SandboxError("signer policy changed while being read or is oversized")
+        raw = os.read(fd, 4097)
+    finally:
+        os.close(fd)
+    try:
+        pol = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise SandboxError("signer policy is not valid JSON") from exc
+    if not isinstance(pol, dict) or set(pol) != SIGNER_POLICY_KEYS or pol["schema"] != SIGNER_POLICY_SCHEMA:
+        raise SandboxError("signer policy schema mismatch")
+    if not _policy_id(pol["signer_uid"]) or not _policy_id(pol["signer_gid"]):
+        raise SandboxError("signer policy identity is not a fixed non-root service id")
+    if not isinstance(pol["python"], str) or os.path.realpath(pol["python"]) != pol["python"]:
+        raise SandboxError("signer policy interpreter is not a canonical path")
+    if not _trusted_path(pol["python"], "file").st_mode & 0o111:
+        raise SandboxError("signer policy interpreter is not executable")
+    if not isinstance(pol["code_root"], str) or os.path.realpath(pol["code_root"]) != pol["code_root"]:
+        raise SandboxError("signer policy code root is not a canonical path")
+    _trusted_path(pol["code_root"], "dir")
+    _trusted_tree(os.path.join(pol["code_root"], "core"))
+    return pol
+
+
+def expected_signer_config(pol):
+    """The exact host-mode fields the policy allows (everything else about a host run is a refusal)."""
+    return {"worker_uid": pol["signer_uid"], "worker_gid": pol["signer_gid"],
+            "argv": [pol["python"], "-I", "-c", SIGNER_ENTRY.format(root=pol["code_root"])],
+            "env": dict(SIGNER_ENV), "cwd": SIGNER_CWD, "ro_binds": [], "lease_token": None}
+
+
+def enforce_host_policy(cfg, policy_path=SIGNER_POLICY_PATH):
+    """Host mode runs the policy's signer exactly, or is refused (SandboxError). No-op for sandbox mode."""
+    if cfg["rootfs"] != "host":
+        return
+    expected = expected_signer_config(load_signer_policy(policy_path))
+    wrong = sorted(k for k, v in expected.items() if cfg[k] != v)
+    if wrong:
+        raise SandboxError("host mode is reserved for the policy signer; mismatched: " + ", ".join(wrong))
+
+
 # --- cgroups -------------------------------------------------------------------
 
 CGROUP_ROOT = "/sys/fs/cgroup"
@@ -434,6 +553,8 @@ def supervise(cfg):
     cg = Cgroups(cfg["run_token"], cfg["limits"])
     pid = None
     try:
+        status["phase"] = "policy"
+        enforce_host_policy(cfg)
         status["phase"] = "lease"
         if cfg["rootfs"] == "sandbox":
             check_lease(cfg["worker_uid"], cfg["worker_gid"], cfg["lease_token"])

@@ -895,43 +895,86 @@ def test_host_mode_rejects_a_worker_lease(tmp_path):
     from tests.f7_audit_support import lease_run
     os.chmod(tmp_path, 0o755)
     (uid,), token = lease_run(1)
-    r = _direct_supervisor(tmp_path, uid, token, rootfs="host")
-    assert not r["isolated"] and any("host mode" in x for x in r["isolation_reasons"]), r
+    from core import worker_sandbox as ws
+    # Round 4: the only host-mode config is the policy signer's; adding a worker lease to it is refused.
+    cfg = ws.build_signer_config(run_token=ws.new_run_token(), stage_dir=tempfile.mkdtemp(dir=str(tmp_path)),
+                                 timeout=10)
+    cfg["lease_token"] = token
+    r = ws.run_sandboxed(cfg, stdin_bytes=b"", max_stdout=99)
+    assert not r["isolated"] and r["channel"] == b"" and r["status"].get("exit_code") is None, r
+    assert any(x.startswith("policy: ") and "lease_token" in x for x in r["isolation_reasons"]), r
 
 
 @supervised
-def test_concurrent_real_signing_keeps_each_runs_identity():
-    """F3: two runs are SIGNED concurrently by the real signer process (completion order reversed,
-    repeated); each attestation binds exactly its own worker UID and both verify."""
+@pytest.mark.parametrize("first", [0, 1], ids=["A-invoked-first", "B-invoked-first"])
+def test_concurrent_real_signing_keeps_each_runs_identity(monkeypatch, first):
+    """F3 (Round 4): two runs are signed concurrently by the real signer process. Deterministic schedule
+    (barrier + events, no sleeps): both spawn_signer calls are in flight together (barrier), the run invoked
+    FIRST is held until the run invoked SECOND has completed, so completion order is the reverse of
+    invocation order -- both orders are recorded and asserted. Each attestation keeps its own run ID, base
+    SHA and worker UID. Authenticity is NOT claimed: verification stays TestEvidenceUnknown (F7-RT-01)."""
     import threading
     from core import trusted_test_evidence as tte
+    from core import worker_sandbox as ws
     from tests import f7_audit_support as sup
-    for round_ in range(2):
-        repos = [sup.Repo(), sup.Repo()]
-        reqs = [sup.signing_request(r, {"calc.py": sup.FIXED}) for r in repos]
-        replies, delays = {}, ([0.7, 0.0] if round_ == 0 else [0.0, 0.7])
+    second = 1 - first
+    run_ids = (11, 22)
+    repos = [sup.Repo(extra={"NOTE.txt": "run A\n"}), sup.Repo(extra={"NOTE.txt": "run B\n"})]  # distinct base SHAs
+    assert repos[0].base != repos[1].base
+    reqs = [sup.signing_request(r, {"calc.py": sup.FIXED}, run_id=rid) for r, rid in zip(repos, run_ids)]
+    lock, invoked, completed, errors, replies = threading.Lock(), [], [], [], {}
+    both_in_flight = threading.Barrier(2, timeout=120)
+    first_invoked, second_done = threading.Event(), threading.Event()
+    real = ws.run_sandboxed
 
-        def sign(i):
-            time.sleep(delays[i])
-            replies[i] = sup.sign(reqs[i][0], reqs[i][2])
-        ts = [threading.Thread(target=sign, args=(i,)) for i in range(2)]
-        for t in ts:
-            t.start()
-        for t in ts:
-            t.join()
+    def gated(cfg, *, stdin_bytes, max_stdout, **kw):
+        i = run_ids.index(json.loads(stdin_bytes)["run_id"])
+        with lock:
+            invoked.append(i)
+        if i == first:
+            first_invoked.set()
+        both_in_flight.wait()
+        r = real(cfg, stdin_bytes=stdin_bytes, max_stdout=max_stdout, **kw)
+        if i == first and not second_done.wait(timeout=180):
+            raise AssertionError("second run never completed")
+        with lock:
+            completed.append(i)
+        if i == second:
+            second_done.set()
+        return r
+    monkeypatch.setattr(ws, "run_sandboxed", gated)
+
+    def sign(i):
         try:
-            uids = [reqs[i][0]["identities"]["worker_uid"] for i in range(2)]
-            assert uids[0] != uids[1]
-            for i in range(2):
-                st = replies[i]["attestation"]["statement"]
-                assert st["environment"]["worker_uid"] == uids[i], (i, st["environment"])
-                assert st["run_id"] == 5 and st["base_sha"] == repos[i].base
-                with pytest.raises(tte.TestEvidenceUnknown, match=r"\(F7-RT-01\)|not independently attested"):
-                    tte.verify_test_attestation({"attestation": replies[i]["attestation"]}, repository="o/r",
-                                                run_id=5, base_sha=repos[i].base,
-                                                patch_digest=reqs[i][0]["envelope"]["result"]["tested"]["patch_digest"],
-                                                trusted_repo=str(repos[i].repo), keyring=reqs[i][1])
-        finally:
-            for r, (_, _, work) in zip(repos, reqs):
-                sup.rm_work(work)
-                r.cleanup()
+            replies[i] = sup.sign(reqs[i][0], reqs[i][2])
+        except BaseException as exc:  # noqa: B902 - reported below
+            errors.append((i, repr(exc)))
+            first_invoked.set()
+            second_done.set()
+            both_in_flight.abort()
+    try:
+        ts = {i: threading.Thread(target=sign, args=(i,)) for i in (first, second)}
+        ts[first].start()
+        assert first_invoked.wait(timeout=120)  # invocation order is fixed before the second thread exists
+        ts[second].start()
+        for t in ts.values():
+            t.join(timeout=300)
+        assert not errors and not any(t.is_alive() for t in ts.values()), errors
+        assert invoked == [first, second] and completed == [second, first], (invoked, completed)
+        uids = [reqs[i][0]["identities"]["worker_uid"] for i in range(2)]
+        assert uids[0] != uids[1]
+        for i in range(2):
+            assert "attestation" in replies[i], replies[i]
+            st = replies[i]["attestation"]["statement"]
+            assert st["environment"]["worker_uid"] == uids[i], (i, st["environment"])
+            assert st["run_id"] == run_ids[i] and st["base_sha"] == repos[i].base, (i, st)
+            assert st["run_id"] != run_ids[1 - i] and st["base_sha"] != repos[1 - i].base
+            with pytest.raises(tte.TestEvidenceUnknown, match=r"\(F7-RT-01\)|not independently attested"):
+                tte.verify_test_attestation({"attestation": replies[i]["attestation"]}, repository="o/r",
+                                            run_id=run_ids[i], base_sha=repos[i].base,
+                                            patch_digest=reqs[i][0]["envelope"]["result"]["tested"]["patch_digest"],
+                                            trusted_repo=str(repos[i].repo), keyring=reqs[i][1])
+    finally:
+        for r, (_, _, work) in zip(repos, reqs):
+            sup.rm_work(work)
+            r.cleanup()

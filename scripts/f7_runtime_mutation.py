@@ -6,6 +6,11 @@ import json, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import f7_mutation_result as MR  # noqa: E402
+
+TH = "tests/test_f7_host_mode_policy.py"
+TM = "tests/test_f7_mutation_aggregation.py"
 T = "tests/test_f7_runtime_audit.py"
 T01 = "tests/test_f7_rt01_self_attestation.py"
 TS = "tests/test_f7_downstream_seam.py"
@@ -155,6 +160,27 @@ MUTANTS = [
     ("R3 supervisor accepts a lease of another run", SUP,
      '    if not isinstance(rec, dict) or rec.get("owner") != token:', "    if not isinstance(rec, dict):",
      [TI + "::test_supervisor_itself_enforces_the_run_lease"]),
+    ("R4 supervisor skips the host-mode signer policy", SUP,
+     "        enforce_host_policy(cfg)\n", "",
+     [TH + "::test_direct_supervisor_refuses_a_foreign_host_command_and_it_never_runs",
+      TH + "::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy"]),
+    ("R4 host policy ignores argv/env/identity mismatches", SUP,
+     "    if wrong:\n        raise SandboxError(\"host mode is reserved", "    if False:\n        raise SandboxError(\"host mode is reserved",
+     [TH + "::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy"]),
+    ("R4 host policy accepts a writable/foreign-owned path", SUP,
+     "        if st.st_uid != 0 or st.st_mode & 0o022:\n            raise SandboxError(f\"signer policy path",
+     "        if False:\n            raise SandboxError(f\"signer policy path",
+     [TH + "::test_malformed_or_untrusted_policy_disables_host_mode"]),
+    ("R4 aggregate counts not compared with the mutant records", "scripts/f7_mutation_result.py",
+     '        if doc["counts"] != counts:', "        if False:", [TM + "::test_absent_or_inconsistent_evidence_is_unknown"]),
+    ("R4 runner exit status not compared with the aggregate", "scripts/f7_mutation_result.py",
+     '        if not _int(runner_exit_code) or (runner_exit_code == 0) != (agg == "PASS"):', "        if False:",
+     [TM + "::test_absent_or_inconsistent_evidence_is_unknown"]),
+    ("R4 duplicate/missing mutant ids accepted", "scripts/f7_mutation_result.py",
+     "        if dup:\n", "        if False:\n", [TM + "::test_absent_or_inconsistent_evidence_is_unknown"]),
+    ("R4 evidence parses mutation counts from the last pytest summary", EVT,
+     '"counts": parse_counts(body) if args.kind == "pytest" else None,', '"counts": parse_counts(body),',
+     [TM + "::test_evidence_records_the_structured_aggregate_not_the_last_summary"]),
     ("F7-RT-01 self-asserted attestation accepted (seen by seam tests)", "core/trusted_test_evidence.py",
      "    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
      "    return dict(st)\n    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
@@ -190,10 +216,15 @@ COMBINED = [("F7-02 keyring seccomp neither installed nor verified (supervisor +
 
 
 def run_tests(tests):
+    """One pytest invocation; its OWN summary line gives this invocation's counts (never an aggregate)."""
     p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", *tests], cwd=ROOT,
                        capture_output=True, text=True, env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin:/usr/local/bin"})
-    tail = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else p.stderr[-300:]
-    m = {k: int(v) for v, k in re.findall(r"(\d+) (passed|failed|errors?|skipped)", tail)}
+    lines = [ln for ln in p.stdout.splitlines() if re.search(r" in [0-9.]+s", ln)
+             and re.search(r"\b(passed|failed|errors?|skipped|no tests ran)\b", ln)]
+    tail = lines[-1].strip("= ") if lines else (p.stdout.strip().splitlines() or [p.stderr[-300:]])[-1]
+    m = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
+    for v, k in re.findall(r"(\d+) (passed|failed|errors?|skipped)", tail if lines else ""):
+        m["errors" if k.startswith("error") else k] += int(v)
     return p.returncode, tail, m
 
 
@@ -249,41 +280,65 @@ def apply(edits):
     return state
 
 
+def plans():
+    return [(n, [(f, o, nw)], t) for n, f, o, nw, t in MUTANTS if t] + COMBINED
+
+
+def plan_ids():
+    """The mutant ids this runner's plan defines (the evidence tool checks the records against these)."""
+    return [n for n, _, _ in plans()]
+
+
+def tool_versions():
+    p = subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True, text=True)
+    return {"python": sys.version.split()[0] + " (" + sys.executable + ")",
+            "pytest": (p.stdout or p.stderr).strip().splitlines()[0] if p.returncode == 0 else ""}
+
+
 def main():
-    out = []
-    plans = [(n, [(f, o, nw)], t) for n, f, o, nw, t in MUTANTS if t] + COMBINED
+    pl = plans()
+    expected = [n for n, _, _ in pl]
     # Unmutated control: every target test must PASS first, otherwise a "kill" proves nothing.
-    targets = sorted({t for _, _, ts in plans for t in ts if (ROOT / t.split("::")[0]).exists()})
+    targets = sorted({t for _, _, ts in pl for t in ts if (ROOT / t.split("::")[0]).exists()})
     rc, tail, m = run_tests(targets)
-    out.append({"mutant": "<unmutated control>", "tests": targets, "exit_code": rc, "summary": tail,
-                "result": "CONTROL_PASS" if rc == 0 and not m.get("failed") else "CONTROL_FAIL"})
-    if out[0]["result"] != "CONTROL_PASS":
-        print(json.dumps(out, indent=1))
-        return 1
-    for name, edits, tests in plans:
-        if not all((ROOT / t.split("::")[0]).exists() for t in tests):
-            out.append({"mutant": name, "result": "NOT_RUN", "reason": "regression test file absent at this state"})
-            continue
-        state = None
-        try:
-            state = apply(edits)
-            rc, tail, m = run_tests(tests)
-        except AnchorMissing as exc:  # stale mutant: a FAILURE of the mutation gate, never a pass
-            out.append({"mutant": name, "result": "ANCHOR_MISSING", "reason": str(exc)})
-            continue
-        finally:
-            problems = rollback(state) if state else []
-            if problems:
-                print(json.dumps(out, indent=1))
-                raise RollbackIncomplete("; ".join(problems))
-        ran = m.get("passed", 0) + m.get("failed", 0)
-        killed = rc == 1 and m.get("failed", 0) > 0 and not m.get("error") and not m.get("errors")
-        out.append({"mutant": name, "tests": tests, "exit_code": rc, "summary": tail,
-                    "result": "KILLED" if killed else ("SURVIVED" if ran and rc == 0 else "NOT_COUNTED")})
-    for t in {t for _, _, t in plans for t in t}:
-        pass
-    print(json.dumps(out, indent=1))
-    return 0 if all(o["result"] in ("KILLED", "NOT_RUN", "CONTROL_PASS") for o in out) else 1
+    control = {"tests": targets, "exit_code": rc, "pytest_counts": m, "status": MR.control_status(rc, m)}
+    mutants = []
+    if control["status"] == "CONTROL_PASS":
+        for name, edits, tests in pl:
+            if not all((ROOT / t.split("::")[0]).exists() for t in tests):
+                mutants.append({"id": name, "tests": tests, "exit_code": None, "pytest_counts": None,
+                                "status": "NOT_RUN", "reason": "regression test file absent at this state"})
+                continue
+            state = None
+            try:
+                state = apply(edits)
+                rc, tail, m = run_tests(tests)
+            except AnchorMissing as exc:  # stale mutant: a FAILURE of the mutation gate, never a pass
+                mutants.append({"id": name, "tests": tests, "exit_code": None, "pytest_counts": None,
+                                "status": "ANCHOR_MISSING", "reason": str(exc)})
+                continue
+            finally:
+                problems = rollback(state) if state else []
+                if problems:
+                    raise RollbackIncomplete("; ".join(problems))
+            mutants.append({"id": name, "tests": tests, "exit_code": rc, "pytest_counts": m,
+                            "status": MR.mutant_status(rc, m), "reason": tail})
+    else:
+        for name, _, tests in pl:
+            mutants.append({"id": name, "tests": tests, "exit_code": None, "pytest_counts": None,
+                            "status": "NOT_RUN", "reason": "control did not pass"})
+    doc = {"schema": MR.SCHEMA, "tools": tool_versions(), "control": control, "expected_mutants": expected,
+           "mutants": mutants, "counts": MR.derive_counts(expected, mutants),
+           "aggregate_status": MR.derive_aggregate(control, expected, mutants)}
+    exit_code = 0 if doc["aggregate_status"] == "PASS" else 1
+    # Self-check with the same assessor the evidence tool uses: a document that would not assess as its
+    # own aggregate is a runner bug, reported as a failure.
+    check = MR.assess(doc, plan_ids=expected, runner_exit_code=exit_code)
+    print(MR.BEGIN)
+    print(json.dumps(doc, indent=1, sort_keys=True))
+    print(MR.END)
+    print(json.dumps({"assessment": check["status"], "errors": check["errors"], "counts": check["counts"]}))
+    return exit_code if check["status"] == doc["aggregate_status"] else 2
 
 
 if __name__ == "__main__":

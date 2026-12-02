@@ -29,15 +29,25 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCHEMA = "aios.f7-evidence/v1"
+SCHEMA = "aios.f7-evidence/v2"
 HEADER = "AIOS-EVIDENCE-HEADER "
 FOOTER = "AIOS-EVIDENCE-FOOTER "
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}")
 RUN_KEYS = {"label", "commit", "tree", "clean", "command", "cwd", "python", "os", "kernel", "uid", "euid",
-            "is_root", "exit_code", "counts", "log", "log_sha256", "artifacts"}
-HEADER_KEYS = ("label", "commit", "tree", "clean", "command", "cwd", "python", "os", "kernel", "uid", "euid", "is_root")
+            "is_root", "exit_code", "counts", "log", "log_sha256", "artifacts", "kind", "tools", "mutation"}
+HEADER_KEYS = ("label", "commit", "tree", "clean", "command", "cwd", "python", "os", "kernel", "uid", "euid", "is_root",
+               "kind", "tools")
+# v2 (Round 4): a run has a KIND. "pytest": counts are parsed from the single pytest invocation's summary.
+# "mutation": counts are NEVER parsed from pytest summaries (a mutation log holds one per mutant; Round 3
+# took the last mutant's "1 failed" as the aggregate). The runner's structured result document is assessed
+# fail-closed against the runner's own plan at the recorded commit (scripts/f7_mutation_result.py).
+# "command": exit code only.
+KINDS = ("pytest", "mutation", "command")
+DEFAULT_MUTATION_RUNNER = "scripts/f7_runtime_mutation.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import f7_mutation_result as MR  # noqa: E402
 
 
 def _git(repo, *args) -> str:
@@ -63,6 +73,42 @@ def parse_counts(text: str) -> dict:
         for n, k in re.findall(r"(\d+) (passed|failed|skipped|errors?)", lines[-1]):
             out["errors" if k.startswith("error") else k] = int(n)
     return out
+
+
+def tool_versions(repo: Path) -> dict:
+    """Tool provenance: pytest (as importable by this interpreter in ``repo``) and git versions."""
+    p = subprocess.run([sys.executable, "-m", "pytest", "--version"], cwd=repo, capture_output=True, text=True)
+    g = subprocess.run(["git", "--version"], capture_output=True, text=True)
+    return {"pytest": (p.stdout or p.stderr).strip().splitlines()[0] if p.returncode == 0 else "UNAVAILABLE",
+            "git": g.stdout.strip() or "UNAVAILABLE"}
+
+
+def mutation_plan_ids(repo: Path, commit: str, runner: str) -> list:
+    """Mutant ids defined by the runner AS COMMITTED (not by the run's own output). Loaded in a separate
+    interpreter from ``git show`` of the runner and its result module at ``commit``."""
+    import tempfile
+    rel_mr = str(Path(runner).parent / "f7_mutation_result.py")
+    with tempfile.TemporaryDirectory() as d:
+        for rel in (runner, rel_mr):
+            (Path(d) / Path(rel).name).write_text(_git(repo, "show", f"{commit}:{rel}"), encoding="utf-8")
+        p = subprocess.run([sys.executable, "-I", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
+                            f"import {Path(runner).stem} as m; print(json.dumps(m.plan_ids()))", d],
+                           capture_output=True, text=True, cwd=d)
+    if p.returncode != 0:
+        raise ValueError(f"mutation plan cannot be loaded from {runner}@{commit[:12]}: {p.stderr.strip()[-200:]}")
+    ids = json.loads(p.stdout)
+    if not isinstance(ids, list):
+        raise ValueError("mutation plan is not a list")
+    return ids
+
+
+def mutation_section(repo: Path, commit: str, runner: str, body: str, exit_code) -> dict:
+    try:
+        plan = mutation_plan_ids(repo, commit, runner)
+    except (ValueError, OSError) as exc:
+        return {"runner": runner, "status": "UNKNOWN", "errors": [str(exc)], "counts": None, "control": None,
+                "runner_exit_code": exit_code, "tools": None}
+    return {"runner": runner, **MR.assess_log(body, plan_ids=plan, runner_exit_code=exit_code)}
 
 
 def os_identity() -> dict:
@@ -108,7 +154,7 @@ def run(args) -> int:
     if not command:
         raise SystemExit("no command given")
     header = {"label": args.label, "commit": commit, "tree": tree, "clean": not dirty, "command": command, "cwd": ".",
-              **os_identity()}
+              "kind": args.kind, "tools": tool_versions(repo), **os_identity()}
     log = out / f"{args.label}.log"
     proc = subprocess.run(command, cwd=repo, capture_output=True, text=True)
     body = proc.stdout + ("\n--- stderr ---\n" + proc.stderr if proc.stderr else "")
@@ -117,7 +163,10 @@ def run(args) -> int:
     artifacts = {}
     for a in args.artifact or []:
         artifacts[a] = sha256_file(_inside(out, a))
-    entry = {**header, "exit_code": proc.returncode, "counts": parse_counts(body),
+    entry = {**header, "exit_code": proc.returncode,
+             "counts": parse_counts(body) if args.kind == "pytest" else None,
+             "mutation": mutation_section(repo, commit, args.mutation_runner, body, proc.returncode)
+             if args.kind == "mutation" else None,
              "log": log.name, "log_sha256": sha256_file(log), "artifacts": artifacts}
     mpath = out / "manifest.json"
     manifest = json.loads(mpath.read_text()) if mpath.exists() else {"schema": SCHEMA, "runs": []}
@@ -125,7 +174,8 @@ def run(args) -> int:
         raise SystemExit("refusing to append to a manifest of another schema")
     manifest["runs"] = [r for r in manifest["runs"] if r["label"] != args.label] + [entry]
     mpath.write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps({"label": args.label, "exit_code": proc.returncode, "counts": entry["counts"],
+    print(json.dumps({"label": args.label, "kind": args.kind, "exit_code": proc.returncode, "counts": entry["counts"],
+                      "mutation_status": (entry["mutation"] or {}).get("status"),
                       "clean": header["clean"], "commit": commit}, sort_keys=True))
     return 0
 
@@ -176,8 +226,22 @@ def verify_run(repo: Path, base: Path, r: dict, head: str) -> list[str]:
             errs.append(f"log header {k} differs from the manifest")
     if footer.get("exit_code") != r["exit_code"]:
         errs.append("log exit code differs from the manifest")
-    if parse_counts("\n".join(lines[1:-1])) != r["counts"]:
-        errs.append("counts re-parsed from the log differ from the manifest")
+    body = "\n".join(lines[1:-1])
+    if r["kind"] not in KINDS:
+        errs.append("run kind is unknown")
+    elif r["kind"] == "pytest":
+        if parse_counts(body) != r["counts"] or r["mutation"] is not None:
+            errs.append("counts re-parsed from the log differ from the manifest")
+    elif r["counts"] is not None:
+        errs.append("a non-pytest run carries pytest counts")
+    if r["kind"] == "mutation":
+        runner = (r["mutation"] or {}).get("runner") if isinstance(r["mutation"], dict) else None
+        if not isinstance(runner, str):
+            errs.append("mutation section has no runner")
+        elif mutation_section(repo, r["commit"], runner, body, r["exit_code"]) != r["mutation"]:
+            errs.append("mutation result re-assessed from the log differs from the manifest")
+    elif r["kind"] in KINDS and r["mutation"] is not None:
+        errs.append("a non-mutation run carries a mutation section")
     return errs
 
 
@@ -193,7 +257,7 @@ def verify(args) -> int:
         return 1
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         print(json.dumps({"manifest": str(mpath), "verdict": "HISTORICAL_UNBOUND",
-                          "errors": ["manifest has no aios.f7-evidence/v1 schema; its results are not bound"]}))
+                          "errors": [f"manifest has no {SCHEMA} schema; its results are not bound by this tool"]}))
         return 1
     if set(manifest) != {"schema", "runs"} or not isinstance(manifest["runs"], list) or not manifest["runs"]:
         print(json.dumps({"manifest": str(mpath), "verdict": "INVALID", "errors": ["manifest schema mismatch"]}))
@@ -206,8 +270,15 @@ def verify(args) -> int:
         results.append({"label": None, "verdict": "INVALID", "errors": ["two runs share a log file"]})
     for r in manifest["runs"]:
         errs = verify_run(repo, base, r, head)
+        result = None
+        if not errs and r["kind"] == "mutation":
+            result = r["mutation"]["status"]  # PASS only if the structured records fully agree
+        elif not errs and r["kind"] == "pytest":
+            result = "PASS" if r["exit_code"] == 0 and r["counts"]["summary_found"] else "FAIL"
+        elif not errs:
+            result = "PASS" if r["exit_code"] == 0 else "FAIL"
         results.append({"label": r.get("label") if isinstance(r, dict) else None,
-                        "verdict": "BOUND" if not errs else "REJECTED", "errors": errs})
+                        "verdict": "BOUND" if not errs else "REJECTED", "result": result, "errors": errs})
         ok = ok and not errs
     print(json.dumps({"manifest": str(mpath), "head": head, "verdict": "BOUND" if ok else "REJECTED",
                       "runs": results}, indent=1, sort_keys=True))
@@ -222,6 +293,8 @@ def main(argv=None) -> int:
     r.add_argument("--out", required=True)
     r.add_argument("--label", required=True)
     r.add_argument("--artifact", action="append")
+    r.add_argument("--kind", choices=KINDS, default="pytest")
+    r.add_argument("--mutation-runner", default=DEFAULT_MUTATION_RUNNER)
     r.add_argument("command", nargs=argparse.REMAINDER)
     v = sub.add_parser("verify")
     v.add_argument("manifest")

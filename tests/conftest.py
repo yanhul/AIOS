@@ -1,3 +1,11 @@
+# AIOS-CONTRACT: shared test fixtures: simulated deployment trust anchors, isolated artifact outputs, and
+#                (Round 4) a session-scoped TEST signer host policy so host-mode signing can be exercised;
+#                it is installed only if absent and removed byte-exactly afterwards.
+# AIOS-REGRESSION: Round 4 host-mode finding (the supervisor now requires a root-owned signer policy).
+# AIOS-OWNER: security/F7 Round 4 remediation (wip/f7-round4-from-c82561e)
+# AIOS-BASELINE: at c82561e no policy existed; host mode accepted any argv/UID.
+# AIOS-COVERAGE-GAP: without root/passwordless sudo no policy is installed and host-mode signing fails
+#                    closed (signer tests then report refusals, not passes).
 import pytest
 
 from core.effect_authority import PROVIDER_KEYRING_ENV, RETRY_KEYRING_ENV
@@ -43,3 +51,40 @@ def downstream_test_only_attestation(monkeypatch, request):
     converted, so the logic below the verifier can be unit-tested."""
     from tests.downstream_seam import install
     return install(monkeypatch, request)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _test_signer_host_policy(tmp_path_factory):
+    """Round 4: the supervisor's host mode runs only the signer of a root-owned policy file. Test sessions
+    with root/passwordless sudo provision a TEST policy (signer = DEFAULT_SIGNER_UID, this checkout's code,
+    this interpreter) and remove exactly that file afterwards. An existing policy is never overwritten;
+    without root nothing is installed and host-mode signing fails closed."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    tool = root / "scripts" / "install_signer_host_policy.py"
+    path = "/etc/aios/signer-host-policy.json"
+    if not sys.platform.startswith("linux") or os.path.exists(path):
+        yield
+        return
+    prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    if prefix and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
+        yield
+        return
+    from core.independent_oracle import DEFAULT_SIGNER_UID
+    py = os.path.realpath(sys.executable)
+    p = subprocess.run(prefix + [sys.executable, "-I", str(tool), "install", "--signer-uid", str(DEFAULT_SIGNER_UID),
+                                 "--signer-gid", str(DEFAULT_SIGNER_UID), "--python", py,
+                                 "--code-root", os.path.realpath(root)], capture_output=True, text=True)
+    snapshot = tmp_path_factory.mktemp("signer-policy") / "installed.json"
+    installed = p.returncode == 0
+    if installed:
+        snapshot.write_bytes(open(path, "rb").read())
+    try:
+        yield
+    finally:
+        if installed:
+            subprocess.run(prefix + [sys.executable, "-I", str(tool), "remove", "--if-content", str(snapshot)],
+                           capture_output=True)

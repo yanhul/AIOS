@@ -102,14 +102,12 @@ def build_config(*, run_token: str, uid: int, stage_dir: str, binds: Sequence[Se
     lim = dict(DEFAULT_LIMITS)
     lim.update(limits or {})
     lim["cpu_seconds"] = max(lim["cpu_seconds"], int(timeout) + 1)
-    if rootfs == "sandbox":
-        ro = runtime_binds(exe) + [[os.path.realpath(src), dst] for src, dst in binds]
-        base_env = {"PATH": "/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch", "TMP": "/scratch",
-                    "TEMP": "/scratch"}
-    else:
-        if binds:
-            raise SandboxUnavailable("host mode takes no bind mounts")
-        ro, base_env = [], {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
+    if rootfs != "sandbox":
+        # Round 4: host mode is not a generic launcher; only build_signer_config() builds a host-mode config.
+        raise SandboxUnavailable("host mode is reserved for the policy signer (use build_signer_config)")
+    ro = runtime_binds(exe) + [[os.path.realpath(src), dst] for src, dst in binds]
+    base_env = {"PATH": "/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch", "TMP": "/scratch",
+                "TEMP": "/scratch"}
     return {
         "run_token": run_token, "worker_uid": uid, "worker_gid": uid, "stage_dir": stage_dir,
         "ro_binds": ro, "argv": [exe, "-I", *argv_tail],
@@ -118,6 +116,33 @@ def build_config(*, run_token: str, uid: int, stage_dir: str, binds: Sequence[Se
         "timeout": float(timeout), "limits": lim, "stderr_max": int(stderr_max), "rootfs": rootfs, "cwd": cwd,
         "lease_token": lease_token,
     }
+
+
+def _supervisor_module():
+    """The supervisor's own policy code (stdlib-only), loaded by path: one implementation, no copy."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("aios_sandbox_supervisor_policy", SUPERVISOR_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def build_signer_config(*, run_token: str, stage_dir: str, timeout: float,
+                        limits: Mapping[str, int] | None = None, stderr_max: int = 1024 * 1024) -> dict:
+    """Host-mode configuration for the attestation signer, taken verbatim from the root-owned signer policy.
+
+    Callers choose nothing about what runs or as whom. SandboxUnavailable if the policy is absent/untrusted
+    (host mode disabled). The supervisor re-checks the policy itself; this is only the caller-side mirror."""
+    sup = _supervisor_module()
+    try:
+        expected = sup.expected_signer_config(sup.load_signer_policy())
+    except sup.SandboxError as exc:
+        raise SandboxUnavailable(f"host signer policy unavailable: {exc}") from exc
+    lim = dict(DEFAULT_LIMITS)
+    lim.update(limits or {})
+    lim["cpu_seconds"] = max(lim["cpu_seconds"], int(timeout) + 1)
+    return {"run_token": run_token, "stage_dir": stage_dir, "timeout": float(timeout), "limits": lim,
+            "stderr_max": int(stderr_max), "rootfs": "host", **expected}
 
 
 def supervisor_command(config: Mapping) -> list[str]:

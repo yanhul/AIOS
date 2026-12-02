@@ -256,24 +256,14 @@ def probe(repo):
 
 
 def _unsandboxed(monkeypatch):
-    """DELIBERATELY VULNERABLE fixture (negative control): the worker keeps the host root
-    (supervisor ``host`` mode: same UID drop, namespaces and limits, but no pivot_root)."""
-    real = io.sandbox_run
-
-    def vulnerable(*, parent, uid, binds, argv_tail, stdin_bytes, max_stdout, timeout, cwd="/", rootfs="sandbox",
-                   lease_token=None,
-                   limits=None):
-        mapping = {dst: src for src, dst in binds}
-
-        def host(x):
-            for dst, src in mapping.items():
-                if x == dst or x.startswith(dst + "/"):
-                    return src + x[len(dst):]
-            return x
-        return real(parent=parent, uid=uid, lease_token=lease_token, binds=[], argv_tail=[host(x) for x in argv_tail],
-                    stdin_bytes=stdin_bytes, max_stdout=max_stdout, timeout=timeout, cwd=host(cwd), rootfs="host",
-                    limits=limits)
-    monkeypatch.setattr(io, "sandbox_run", vulnerable)
+    """DELIBERATELY VULNERABLE fixture (negative control): the worker keeps the host root. Round 4: the
+    production supervisor refuses host mode for anything but the policy signer, so the control runs through
+    a TEST-ONLY supervisor copy with that policy removed (tests/f7_audit_support.py)."""
+    import tempfile as _tf
+    from tests import f7_audit_support as _sup
+    d = _tf.mkdtemp(prefix="aios-vuln-sup-")
+    os.chmod(d, 0o755)
+    _sup.install_host_root_negative_control(monkeypatch, d)
 
 
 @pytest.mark.parametrize("sandboxed", [True, False], ids=["sandboxed", "negative-control-host-root"])

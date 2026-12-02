@@ -164,6 +164,8 @@ def _stage(parent) -> str:
 
 def sandbox_run(*, parent, uid: int, binds, argv_tail, stdin_bytes: bytes, max_stdout: int, timeout: float,
                 cwd: str = "/", rootfs: str = "sandbox", limits=None, lease_token: str | None = None) -> dict:
+    if rootfs != "sandbox":  # Round 4: host mode exists only as spawn_signer (policy signer)
+        raise sid.IdentityRefusal("sandbox_run launches sandboxed workers only; host mode is reserved for the signer")
     if rootfs == "sandbox":
         # F7-02 execution boundary for worker/oracle processes: the UID must have been consumed by THIS
         # run's lease token (single-use leases; no caller-chosen, shared or reused UID). The signer (host
@@ -539,12 +541,15 @@ def spawn_oracle(parent, ids: sid.Identities, request: Mapping, timeout: float, 
 
 
 def spawn_signer(parent, ids: sid.Identities, request: Mapping, timeout: float = 300) -> dict:
-    """Signer process: signer UID, supervisor host mode (verified credentials, no_new_privs)."""
-    run = sandbox_run(parent=parent, uid=ids.signer_uid, binds=[], rootfs="host",
-                      argv_tail=["-c", _ENTRY.format(root=TRUSTED_CODE_ROOT, module="attestation_signer",
-                                                     func="signer_main")],
-                      stdin_bytes=json.dumps(request).encode("utf-8"), max_stdout=16 * 1024 * 1024,
-                      timeout=timeout, limits=SIGNER_LIMITS)
+    """Signer process: supervisor host mode, exactly as the root-owned signer policy defines it."""
+    try:
+        cfg = ws.build_signer_config(run_token=ws.new_run_token(), stage_dir=_stage(parent), timeout=timeout,
+                                     limits=SIGNER_LIMITS, stderr_max=MAX_WORKER_STDERR)
+    except ws.SandboxUnavailable as exc:
+        return {"refused": f"signer process was not started: {exc}"}
+    if cfg["worker_uid"] != ids.signer_uid:
+        return {"refused": f"signer UID {ids.signer_uid!r} is not the policy signer identity"}
+    run = ws.run_sandboxed(cfg, stdin_bytes=json.dumps(request).encode("utf-8"), max_stdout=16 * 1024 * 1024)
     if not run["isolated"]:
         return {"refused": f"signer process was not isolated: {run['isolation_reasons']}"}
     try:
