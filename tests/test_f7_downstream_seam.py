@@ -86,7 +86,8 @@ def test_invalid_signed_bindings_are_rejected_before_the_seam(case, downstream_t
     fields, match = STATEMENT_TAMPER[name]
     with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
         tte.verify_test_attestation(_resign(case.runner, case.att, **fields), **case.kw)
-    assert seam.SEAM_GATE not in str(exc.value)
+    assert not isinstance(exc.value, tte.IndependentAttestationUnavailable)
+    assert "(F7-RT-01)" not in str(exc.value)
     assert downstream_test_only_attestation == []
 
 
@@ -114,7 +115,8 @@ def test_invalid_call_bindings_signature_key_and_observations_are_rejected_befor
     for att, over, match in attempts:
         with pytest.raises(tte.TestEvidenceUnknown, match=match) as exc:
             tte.verify_test_attestation(att, **{**case.kw, **over})
-        assert seam.SEAM_GATE not in str(exc.value), match
+        assert not isinstance(exc.value, tte.IndependentAttestationUnavailable), match
+        assert "(F7-RT-01)" not in str(exc.value), match
     assert downstream_test_only_attestation == []
 
 
@@ -278,3 +280,177 @@ def test_mutation_apply_rolls_back_when_a_later_anchor_is_missing(tmp_path, monk
                        ("second.py", "missing = 0", "missing = 1")])
     assert first.read_text() == "alpha = 1\\n"
     assert second.read_text() == "beta = 2\\n"
+
+
+# --- 5. independent verification hardening (2026-12-02) ----------------------------------------
+
+def test_forged_pytest_context_cannot_make_the_production_verifier_pass(case, tmp_path):
+    """Forged PYTEST_CURRENT_TEST, a fake ``pytest`` module and a fake request in a production-style
+    process (importing the reconcile entry point) leave the real verifier at the typed F7-RT-01 gate."""
+    (tmp_path / "att.json").write_text(json.dumps(case.att))
+    kw = {k: v for k, v in case.kw.items() if k != "keyring"}
+    code = ("import json, os, sys, types\nsys.path.insert(0, %r)\n"
+            "os.environ['PYTEST_CURRENT_TEST'] = 'tests/test_x.py::forged (call)'\n"
+            "sys.modules['pytest'] = types.ModuleType('pytest')\n"
+            "req = types.SimpleNamespace(node=types.SimpleNamespace(path=%r, user_properties=[]))\n"
+            "from core import trusted_test_evidence as tte\nimport scripts.ci_repair_reconcile\n"
+            "seam_loaded = any('downstream_seam' in m for m in sys.modules)\n"
+            "kr = tte.TestRunnerKeyring(json.loads(os.environ['KR']))\n"
+            "try:\n    tte.verify_test_attestation(json.load(open(%r)), keyring=kr, **json.loads(os.environ['KW']))\n"
+            "    print('PASS')\nexcept tte.IndependentAttestationUnavailable:\n    print('TYPED_F7_RT_01')\n"
+            "except tte.TestEvidenceUnknown as e:\n    print('OTHER', e)\nprint('SEAM_LOADED', seam_loaded)\n"
+            ) % (str(ROOT), str(ROOT / "tests" / "test_x.py"), str(tmp_path / "att.json"))
+    env = {**os.environ, "KW": json.dumps(kw),
+           "KR": json.dumps({case.runner.key_id: {"public_key": case.runner.public_key_hex}})}
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=ROOT)
+    assert p.stdout.split() == ["TYPED_F7_RT_01", "SEAM_LOADED", "False"], p.stdout + p.stderr
+
+
+def _stub_statement(claim):
+    return {"attestation": {"statement": {"attestation_id": "a" * 32, "execution_attestation": claim}}}
+
+
+def test_seam_intercepts_only_the_typed_gate_not_its_message_text(request):
+    """A plain TestEvidenceUnknown carrying the F7-RT-01 text (what a substring match would have
+    intercepted) and a typed gate for a non-independent claim both propagate unchanged."""
+    raised = {}
+
+    def stub(test, **kwargs):
+        raise raised["exc"]
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(tte, "verify_test_attestation", stub)
+        hits = seam.install(m, request)
+        raised["exc"] = tte.TestEvidenceUnknown("forged message (F7-RT-01): test status is UNKNOWN")
+        with pytest.raises(tte.TestEvidenceUnknown) as exc:
+            tte.verify_test_attestation(_stub_statement(tte.EXECUTION_ATTESTATION_REQUIRED))
+        assert type(exc.value) is tte.TestEvidenceUnknown
+        raised["exc"] = tte.IndependentAttestationUnavailable("typed gate")
+        with pytest.raises(tte.IndependentAttestationUnavailable):
+            tte.verify_test_attestation(_stub_statement(tte.EXECUTION_ATTESTATION_RUNNER_CLAIM))
+        assert hits == []
+        # positive control: only the typed gate for an INDEPENDENTLY_ATTESTED claim is converted
+        out = tte.verify_test_attestation(_stub_statement(tte.EXECUTION_ATTESTATION_REQUIRED))
+        assert out["attestation_id"] == "a" * 32 and hits == ["a" * 32]
+    assert tte.verify_test_attestation is REAL_VERIFY
+
+
+@pytest.mark.parametrize("evidence", [None, {}, {"attestation": "x"},
+                                      {"attestation": {"type": tte.ATTESTATION_TYPE, "statement": [], "signature": ""}}],
+                         ids=["none", "empty", "string", "list-statement"])
+def test_malformed_evidence_is_rejected_through_the_seam(case, downstream_test_only_attestation, evidence):
+    with pytest.raises(tte.TestEvidenceUnknown) as exc:
+        tte.verify_test_attestation(evidence, **case.kw)
+    assert not isinstance(exc.value, tte.IndependentAttestationUnavailable)
+    assert downstream_test_only_attestation == []
+
+
+def test_seam_is_reverted_when_the_test_body_raises(request):
+    with pytest.raises(ZeroDivisionError):
+        with pytest.MonkeyPatch.context() as m:
+            seam.install(m, request)
+            assert getattr(tte.verify_test_attestation, "__aios_downstream_seam__", False)
+            1 / 0
+    assert tte.verify_test_attestation is REAL_VERIFY
+
+
+def _mutation_tool(root):
+    import runpy
+    tool = runpy.run_path(str(ROOT / "scripts" / "f7_runtime_mutation.py"), run_name="f7_mutation_test")
+    tool["apply"].__globals__["ROOT"] = root
+    return tool
+
+
+def test_every_mutation_anchor_matches_the_current_tree_exactly_once():
+    """A stale anchor silently turns a mutant into NOT_RUN; every anchor must exist exactly once."""
+    tool = _mutation_tool(ROOT)
+    plans = [(n, [(f, o, nw)]) for n, f, o, nw, t in tool["MUTANTS"] if t] + \
+            [(n, e) for n, e, _ in tool["COMBINED"]]
+    stale = [(n, f) for n, edits in plans for f, o, _ in edits
+             if (ROOT / f).read_text(encoding="utf-8").count(o) != 1]
+    assert stale == []
+
+
+def test_mutation_rollback_restores_exact_bytes_and_mode(tmp_path):
+    tool = _mutation_tool(tmp_path)
+    first, second = tmp_path / "first.py", tmp_path / "second.py"
+    first.write_bytes(b"alpha = 1\r\nomega = 'caf\xc3\xa9'\r\n")
+    os.chmod(first, 0o751)
+    second.write_bytes(b"beta = 2\n")
+    with pytest.raises(RuntimeError, match="anchor not unique/absent"):
+        tool["apply"]([("first.py", "alpha = 1", "alpha = 9"), ("second.py", "missing = 0", "x")])
+    assert first.read_bytes() == b"alpha = 1\r\nomega = 'caf\xc3\xa9'\r\n"
+    assert first.stat().st_mode & 0o777 == 0o751
+    assert second.read_bytes() == b"beta = 2\n"
+
+
+def test_mutation_rollback_runs_for_base_exceptions(tmp_path, monkeypatch):
+    tool = _mutation_tool(tmp_path)
+    first, second = tmp_path / "first.py", tmp_path / "second.py"
+    first.write_bytes(b"alpha = 1\n")
+    second.write_bytes(b"beta = 2\n")
+    real_read = Path.read_bytes
+
+    def interrupted(self):
+        if self.name == "second.py":
+            raise KeyboardInterrupt
+        return real_read(self)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            tool["apply"]([("first.py", "alpha = 1", "alpha = 9"), ("second.py", "beta", "B")])
+    assert first.read_bytes() == b"alpha = 1\n"
+
+
+def test_mutation_rollback_failure_restores_the_rest_and_is_loud(tmp_path, monkeypatch):
+    tool = _mutation_tool(tmp_path)
+    files = {n: tmp_path / f"{n}.py" for n in "abc"}
+    for n, f in files.items():
+        f.write_bytes(f"{n} = 1\n".encode())
+    real_write = Path.write_bytes
+    calls = []
+
+    def flaky(self, data):
+        calls.append(self.name)
+        if self.name == "b.py" and calls.count("b.py") == 2:  # the restore of b fails
+            raise OSError("disk error during restore")
+        return real_write(self, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "write_bytes", flaky)
+        with pytest.raises(tool["RollbackIncomplete"], match="b.py: restore failed") as exc:
+            tool["apply"]([("a.py", "a = 1", "a = 9"), ("b.py", "b = 1", "b = 9"), ("c.py", "missing", "x")])
+    assert isinstance(exc.value.__cause__, tool["AnchorMissing"])
+    assert files["a"].read_bytes() == b"a = 1\n"  # restored although b failed
+    assert files["b"].read_bytes() == b"b = 9\n"  # reported, not silently claimed clean
+
+
+def test_mutation_rollback_never_overwrites_a_concurrent_edit(tmp_path, monkeypatch):
+    tool = _mutation_tool(tmp_path)
+    first, second = tmp_path / "first.py", tmp_path / "second.py"
+    first.write_bytes(b"alpha = 1\n")
+    second.write_bytes(b"beta = 2\n")
+    real_read = Path.read_bytes
+
+    def user_edits_first(self):
+        if self.name == "second.py":
+            first.write_bytes(b"USER EDIT\n")  # another writer changes a file this run already mutated
+        return real_read(self)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", user_edits_first)
+        with pytest.raises(tool["RollbackIncomplete"], match="first.py: changed by another writer"):
+            tool["apply"]([("first.py", "alpha = 1", "alpha = 9"), ("second.py", "missing", "x")])
+    assert first.read_bytes() == b"USER EDIT\n"
+
+
+def test_mutation_apply_and_rollback_are_repeatable(tmp_path):
+    tool = _mutation_tool(tmp_path)
+    target = tmp_path / "t.py"
+    target.write_bytes(b"x = 1\r\n")
+    for _ in range(3):
+        state = tool["apply"]([("t.py", "x = 1", "x = 2"), ("t.py", "x = 2", "x = 3")])
+        assert target.read_bytes() == b"x = 3\r\n"
+        assert tool["rollback"](state) == []
+        assert target.read_bytes() == b"x = 1\r\n"

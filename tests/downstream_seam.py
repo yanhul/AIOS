@@ -1,5 +1,8 @@
 # AIOS-CONTRACT: test-only seam (owner decision, option 1) for unit tests of logic BELOW the F7 verifier.
 # AIOS-OWNER: security/F7 runtime audit of PR #184
+# AIOS-REGRESSION: guarded by tests/test_f7_downstream_seam.py (typed-gate interception, forged context).
+# AIOS-BASELINE: the seam does not exist at 4b0652d; it is a test helper module, not a test.
+# AIOS-COVERAGE-GAP: context checks are test hygiene only; F7-01 stays BLOCKED (no independent trust anchor).
 """Isolated downstream test double for ``verify_test_attestation`` (NOT evidence; never production).
 
 Why: the production verifier never returns PASS (F7-RT-01: no independent execution-attestation trust

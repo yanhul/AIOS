@@ -45,7 +45,7 @@ MUTANTS = [
      "_in_aios_sandbox(entry) or _dead(entry):", "_in_aios_sandbox(entry):",
      [T + "::test_identity_dedication_ignores_dead_tasks_but_not_live_ones"]),
     ("SEAM intercepts every rejection (not only F7-RT-01)", SEAM,
-     "            if SEAM_GATE not in str(exc):\n                raise", "            if False:\n                raise", [TS]),
+     "        except tte.IndependentAttestationUnavailable:\n", "        except tte.TestEvidenceUnknown:\n", [TS]),
     ("SEAM active in repair/publish environment", SEAM,
      "    if prod:\n        raise SeamRefused", "    if False:\n        raise SeamRefused", [TS]),
     ("SEAM active outside pytest", SEAM,
@@ -57,12 +57,12 @@ MUTANTS = [
     ("SEAM double install allowed", SEAM,
      '    if getattr(real, "__aios_downstream_seam__", False):', "    if False:", [TS]),
     ("F7-RT-01 self-asserted attestation accepted (seen by seam tests)", "core/trusted_test_evidence.py",
-     "    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
-     "    return dict(st)\n    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
+     "    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
+     "    return dict(st)\n    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
      [TS]),
     ("F7-RT-01 self-asserted attestation accepted", "core/trusted_test_evidence.py",
-     "    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
-     "    return dict(st)\n    raise TestEvidenceUnknown(\"execution attestation is self-asserted by the runner key",
+     "    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
+     "    return dict(st)\n    raise IndependentAttestationUnavailable(\"execution attestation is self-asserted by the runner key",
      [T01]),
 ]
 # The two env/archive mutants are only meaningful together with the flag mutant: run them combined.
@@ -87,23 +87,56 @@ def run_tests(tests):
     return p.returncode, tail, m
 
 
+class AnchorMissing(RuntimeError):
+    """A mutation anchor is absent or not unique: the mutant is stale and proves nothing."""
+
+
+class RollbackIncomplete(RuntimeError):
+    """At least one file could not be restored to its original bytes; the tree needs manual review."""
+
+
+def rollback(state):
+    """Restore the original bytes of every file this run wrote. A file whose current bytes differ from
+    the bytes this run last wrote was changed by someone else: it is reported, never overwritten. Every
+    file is attempted even if an earlier restore fails. Returns the list of problems (empty = clean)."""
+    problems = []
+    for path in reversed(state["touched"]):
+        f = ROOT / path
+        try:
+            if path in state["expected"] and f.read_bytes() != state["expected"][path]:
+                problems.append(f"{path}: changed by another writer during the mutation run; left unrestored")
+                continue
+            f.write_bytes(state["saved"][path])
+        except Exception as exc:  # keep restoring the remaining files
+            problems.append(f"{path}: restore failed: {exc!r}")
+    return problems
+
+
 def apply(edits):
-    saved = {}
+    """Apply all edits or none. Works on bytes so line endings/encoding are restored exactly."""
+    state = {"saved": {}, "expected": {}, "touched": []}
     try:
         for path, old, new in edits:
             f = ROOT / path
-            # Capture the original before validating/writing so even a partial write is recoverable.
-            saved.setdefault(path, f.read_text())
-            current = f.read_text()
-            if current.count(old) != 1:
-                raise RuntimeError(f"mutation anchor not unique/absent in {path}: {old[:60]!r}")
-            f.write_text(current.replace(old, new))
-    except BaseException:
-        # apply() must be atomic from the caller's perspective: the caller cannot receive saved on error.
-        for path, original in reversed(list(saved.items())):
-            (ROOT / path).write_text(original)
+            data = f.read_bytes()
+            state["saved"].setdefault(path, data)
+            if path in state["expected"] and data != state["expected"][path]:
+                raise RuntimeError(f"{path} changed by another writer during mutation")
+            text = data.decode("utf-8")
+            if text.count(old) != 1:
+                raise AnchorMissing(f"mutation anchor not unique/absent in {path}: {old[:60]!r}")
+            mutated = text.replace(old, new).encode("utf-8")
+            if path not in state["touched"]:
+                state["touched"].append(path)
+            state["expected"].pop(path, None)  # a failed/partial write below is ours: restore unconditionally
+            f.write_bytes(mutated)
+            state["expected"][path] = mutated
+    except BaseException as exc:
+        problems = rollback(state)
+        if problems:
+            raise RollbackIncomplete("; ".join(problems)) from exc
         raise
-    return saved
+    return state
 
 
 def main():
@@ -121,16 +154,18 @@ def main():
         if not all((ROOT / t.split("::")[0]).exists() for t in tests):
             out.append({"mutant": name, "result": "NOT_RUN", "reason": "regression test file absent at this state"})
             continue
-        saved = None
+        state = None
         try:
-            saved = apply(edits)
+            state = apply(edits)
             rc, tail, m = run_tests(tests)
-        except RuntimeError as exc:
-            out.append({"mutant": name, "result": "NOT_RUN", "reason": str(exc)})
+        except AnchorMissing as exc:  # stale mutant: a FAILURE of the mutation gate, never a pass
+            out.append({"mutant": name, "result": "ANCHOR_MISSING", "reason": str(exc)})
             continue
         finally:
-            for path, text in (saved or {}).items():
-                (ROOT / path).write_text(text)
+            problems = rollback(state) if state else []
+            if problems:
+                print(json.dumps(out, indent=1))
+                raise RollbackIncomplete("; ".join(problems))
         ran = m.get("passed", 0) + m.get("failed", 0)
         killed = rc == 1 and m.get("failed", 0) > 0 and not m.get("error") and not m.get("errors")
         out.append({"mutant": name, "tests": tests, "exit_code": rc, "summary": tail,
