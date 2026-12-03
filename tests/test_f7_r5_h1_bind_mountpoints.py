@@ -126,7 +126,7 @@ def test_symlink_leaf_introduced_by_earlier_bind(world):
 @needs_sandbox
 def test_symlink_introduced_by_second_level_bind(world):
     (world["atk"] / "d").mkdir()
-    atk2 = world["tmp"] / "atk2"
+    atk2 = Path(world["tmp"]) / "atk2"
     atk2.mkdir()
     os.symlink(world["victim"], atk2 / "esc")
     r = run(world, expand(world, [("{atk}", "/a"), (str(atk2), "/a/d"), ("/dev/null", "/a/d/esc/target"),
