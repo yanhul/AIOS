@@ -25,8 +25,18 @@ jobs:
   full-suite:
     name: full-suite
     runs-on: ubuntu-latest
+    # F7 exercises root-owned signer policy, UID leases, and mount namespaces.
+    # Isolate those privileged tests in an ephemeral job container, not on the
+    # hosted runner filesystem (which may carry a pre-existing signer policy).
+    container:
+      image: ubuntu:24.04
+      options: --cap-add=SYS_ADMIN --security-opt seccomp=unconfined
     timeout-minutes: 30
     steps:
+      - name: Bootstrap container tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl wget unzip zip
       - uses: actions/checkout@v4
       - name: Checkout pinned Harness Gateway v5 CLI for cross-repository retry tests
         run: |
