@@ -166,7 +166,7 @@ def test_mountpoint_type_mismatch_fails_closed(world):
 @needs_sandbox
 def test_legitimate_nested_binds_still_work_in_any_order(world):
     # Sources live in a world-readable tree so this test does not depend on R4-H2 (parent-DAC) behaviour.
-    pub = tempfile.mkdtemp(prefix="r5h1-pub-")
+    pub = tempfile.mkdtemp(prefix="r5h1-pub-", dir=world["tmp"])
     try:
         os.chmod(pub, 0o755)
         outer, inner = os.path.join(pub, "outer"), os.path.join(pub, "inner")
