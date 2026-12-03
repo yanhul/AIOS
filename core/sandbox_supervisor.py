@@ -392,6 +392,8 @@ class Cgroups:
 #   * every bind source is opened ONCE with openat2(O_PATH|O_NOFOLLOW, RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS)
 #     and cloned from that fd (open_tree(fd, "", AT_EMPTY_PATH)): the pathname is never resolved again, so
 #     swapping a source (or any parent) for a symlink after the caller's realpath() fails closed;
+#   * all sources are cloned before the stage tmpfs is mounted, so a source under stage_dir (or under an
+#     earlier bind destination) is resolved on the host, never through the half-built sandbox root;
 #   * every bind source is cloned detached (open_tree) and made read-only (mount_setattr, recursive)
 #     BEFORE it is attached, so there is never a writable window into host content;
 #   * mount points are resolved component by component with openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|
@@ -568,6 +570,22 @@ def _build_root(cfg):
     _mount(None, "/", None, MS_REC | MS_PRIVATE)
     fds = []
     try:
+        # Every source (binds and device nodes) is opened and cloned BEFORE anything is mounted in this
+        # namespace, so the stage tmpfs (or an earlier bind) can never hide or re-route a source pathname.
+        # The clone fds are held in ``fds`` until they have been attached (closed only in ``finally``).
+        # Parents before children, whatever order the caller used: an inner bind is always attached on top.
+        binds = sorted(((src, _bind_dst_parts(dst)) for src, dst in cfg["ro_binds"]), key=lambda b: len(b[1]))
+        clones = []
+        for src, parts in binds:
+            clone = _clone_source(src, recursive=True)
+            fds.append(clone)
+            _setattr(clone, _MOUNT_ATTR_RDONLY | _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NODEV, recursive=True)
+            clones.append((clone, parts))
+        nodes = []
+        for name in DEVICES:
+            node = _clone_source("/dev/" + name, recursive=False)
+            fds.append(node)
+            nodes.append((node, name))
         rootfd = _tmpfs([("source", "aios-root"), ("size", "1m"), ("nr_inodes", "512"), ("mode", "0755")],
                         _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NODEV)
         fds.append(rootfd)
@@ -576,12 +594,7 @@ def _build_root(cfg):
         # writes nothing to the host.
         _fdsys("move_mount", ctypes.c_long(rootfd), ctypes.c_char_p(b""), ctypes.c_long(_AT_FDCWD),
                ctypes.c_char_p(cfg["stage_dir"].encode()), ctypes.c_long(_MOVE_MOUNT_F_EMPTY_PATH))
-        # Parents before children, whatever order the caller used: an inner bind is always attached on top.
-        binds = sorted(((src, _bind_dst_parts(dst)) for src, dst in cfg["ro_binds"]), key=lambda b: len(b[1]))
-        for src, parts in binds:
-            clone = _clone_source(src, recursive=True)
-            fds.append(clone)
-            _setattr(clone, _MOUNT_ATTR_RDONLY | _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NODEV, recursive=True)
+        for clone, parts in clones:
             target = _mountpoint(rootfd, parts, stat.S_ISDIR(os.fstat(clone).st_mode))
             fds.append(target)
             _attach(clone, target)
@@ -601,11 +614,9 @@ def _build_root(cfg):
                        _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NOEXEC)
         fds.append(devfd)
         _attach(devfd, rootfd, "dev")
-        for name in DEVICES:
+        for node, name in nodes:
             os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
                              dir_fd=devfd))
-            node = _clone_source("/dev/" + name, recursive=False)
-            fds.append(node)
             _attach(node, devfd, name)
         _setattr(devfd, _MOUNT_ATTR_RDONLY | _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NOEXEC, recursive=False)
         os.mkdir("scratch", 0o700, dir_fd=rootfd)
