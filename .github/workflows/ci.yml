@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, fix/security-f01-f11-f06-one-turn, security/absorption-policy-ed25519-tests]
   push:
-    branches: [main, security/f3-f4-f6-f7-remediation-rebuild-20261128]
+    branches: [main, security/f3-f4-f6-f7-remediation-rebuild-20261128, fix/f7-worker-runtime-policy]
   workflow_dispatch:
     inputs:
       require_minimind_production:
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   full-suite:
     name: full-suite
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.ref == 'refs/heads/fix/f7-worker-runtime-policy' && 'instabox-medium' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +60,7 @@ jobs:
         run: |
           changes="$(git status --porcelain --untracked-files=all -- research/artifacts)"
           if [ -n "$changes" ]; then
-            printf '%s\n' "$changes"
+            printf '%s\\n' "$changes"
             echo "FAIL: tests modified or created persistent research artifacts"
             exit 1
           fi
@@ -113,4 +113,3 @@ jobs:
         run: |
           flag=""; [ "$REQUIRE" = true ] && flag="--require-available"
           python scripts/check_minimind_capability.py --root "$RUNNER_TEMP/minimind" $flag
-
