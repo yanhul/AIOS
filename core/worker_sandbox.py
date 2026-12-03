@@ -97,6 +97,9 @@ def runtime_binds(python: str | None = None) -> list[list[str]]:
     pyvenv = os.path.join(prefix, "pyvenv.cfg")
     if os.path.isfile(pyvenv):
         binds.append([os.path.realpath(pyvenv), pyvenv])
+    # Resolve the selected interpreter's dynamic loader dependencies without
+    # executing it; the root supervisor independently authenticates each bind.
+    dirs, literal = _ldd_paths(exe)
     for d in dirs:
         if not any(d == b or d.startswith(b + "/") for b, _ in binds):
             binds.append([d, d])
