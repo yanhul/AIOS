@@ -1,0 +1,7 @@
+commit=c33c080f4762dae09f49feda9607a0bf19ed2f18 tree=94b43c8fc4132f0ea7c51238034be62cbc28cc4b
+$ python3 -I h1_bind_symlink_escape.py <repo@c33c080f4762dae09f49feda9607a0bf19ed2f18>
+supervisor rc 0 stdout 
+status "exit_code": null, "exit_signal": null, "limits_hit": {"memory": false, "pids": false}, "ok": false, "phase": "setup", "reasons": ["setup: worker isolation failed: SandboxError: openat2: Too many levels of symbolic links"], "run_token": "db8a532470e3bb95", "schema": "aios.sandbox-status/v1", "stderr_bytes": 0, "stderr_sha256": null, "stderr_truncated": false, "timed_out": false, "verified": false}
+{"target_size": 17, "target_content": "ORIGINAL-CONTENT\n", "created_by_root": false, "created_owner": null, "newdir": false}
+NOT-REPRODUCED
+exit=0

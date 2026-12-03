@@ -1,0 +1,24 @@
+commit=8e30386 (+ new test file copied in, not committed)
+E       AssertionError: ["setup: worker isolation failed: FileExistsError: [Errno 17] File exists: '/tmp/r5h1-stage-dp6e51l3/a/esc'"]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_audit_reproducer_chain_is_refused_and_host_untouched
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_adverse_order_children_before_parent
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_nested_symlink_chain_and_relative_escape
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_symlink_leaf_introduced_by_earlier_bind
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_symlink_introduced_by_second_level_bind
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_hardlink_to_host_file_is_never_written
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_legitimate_nested_binds_still_work_in_any_order
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/a//b]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/a/]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/./a]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/a/.]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/dev/x]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/scratch/x]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/tmp]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/tmp/x]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/a\x00b]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations[/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_duplicates_and_malformed_entries
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_missing_kernel_interface_fails_closed
+FAILED tests/test_f7_r5_h1_bind_mountpoints.py::test_openat2_refuses_symlinks_and_escapes
+20 failed, 8 passed in 8.33s
+exit=1

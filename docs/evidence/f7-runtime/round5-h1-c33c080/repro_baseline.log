@@ -1,0 +1,7 @@
+commit=8e303865540bc05155509febc70a0000c75a73bf tree=50d3bc7c7f2d6e55eb6706e1d8da9c6131f25ccc
+$ python3 -I h1_bind_symlink_escape.py <repo@8e30386>
+supervisor rc 0 stdout worker ran
+status e, "descendants_survived": false, "exit_code": 0, "exit_signal": null, "limits_hit": {"memory": false, "pids": false}, "ok": true, "phase": "reap", "reasons": [], "run_token": "65278786caab9756", "schema": "aios.sandbox-status/v1", "stderr_bytes": 0, "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "stderr_truncated": false, "timed_out": false, "verified": true}
+{"target_size": 0, "target_content": "", "created_by_root": true, "created_owner": 0, "newdir": true}
+VULNERABLE
+exit=1

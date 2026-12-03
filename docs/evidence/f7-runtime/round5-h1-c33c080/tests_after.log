@@ -1,0 +1,9 @@
+commit=c33c080f4762dae09f49feda9607a0bf19ed2f18 tree=94b43c8fc4132f0ea7c51238034be62cbc28cc4b dirty=0
+$ python3 -m pytest -q -p no:cacheprovider tests/test_f7_r5_h1_bind_mountpoints.py -v
+============================== 28 passed in 1.02s ==============================
+exit=0
+$ python3 -m pytest -q -p no:cacheprovider tests/test_f7_r5_h1_bind_mountpoints.py tests/test_ci_supervisor.py tests/test_f7_02_run_isolation.py tests/test_f7_runtime_audit.py tests/test_f7_audit_remediation.py
+........................................................................ [ 87%]
+....................                                                     [100%]
+164 passed in 84.62s (0:01:24)
+exit=0
