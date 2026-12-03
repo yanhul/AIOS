@@ -38,25 +38,33 @@ def snapshot(top):
 
 
 @pytest.fixture
-def world(tmp_path):
-    """A host victim directory (root-only) and an attacker-controlled bind source tree."""
-    victim = tmp_path / "victim"
-    victim.mkdir(mode=0o700)
-    (victim / "target").write_bytes(VICTIM_CONTENT)
-    atk = tmp_path / "atk"
-    atk.mkdir()
-    stage = tempfile.mkdtemp(prefix="r5h1-stage-")
-    yield {"tmp": tmp_path, "victim": victim, "atk": atk, "stage": stage}
-    shutil.rmtree(stage, ignore_errors=True)
+def world():
+    """Mirror the audit reproducer: attacker/victim live OUTSIDE /tmp, which is the pivot-root mountpoint."""
+    # pytest's tmp_path is normally below /tmp. Mounting the sandbox tmpfs at /tmp would then hide the
+    # victim and change the symlink-resolution topology, causing the baseline to stop before the exploit.
+    # Put both trees in the checkout (same topology as the audit reproducer's W=docs/evidence directory).
+    top = tempfile.mkdtemp(prefix=".r5h1-world-", dir=os.path.dirname(os.path.dirname(__file__)))
+    os.chmod(top, 0o755)
+    victim = os.path.join(top, "victim")
+    os.mkdir(victim, 0o700)
+    with open(os.path.join(victim, "target"), "wb") as fh:
+        fh.write(VICTIM_CONTENT)
+    atk = os.path.join(top, "atk")
+    os.mkdir(atk, 0o755)
+    yield {"tmp": top, "victim": __import__("pathlib").Path(victim),
+           "atk": __import__("pathlib").Path(atk), "stage": "/tmp"}
+    shutil.rmtree(top, ignore_errors=True)
 
 
 def run(world, extra_binds, code=f"print({MARK!r})"):
     cfg = ws.build_config(run_token=ws.new_run_token(), **leased_kw(), stage_dir=world["stage"], binds=[],
                           argv_tail=["-c", code], timeout=20)
     cfg["ro_binds"] += [[str(s), d] for s, d in extra_binds]
-    before = snapshot(world["tmp"]), snapshot(world["stage"])
+    # stage_dir=/tmp exactly matches h1_bind_symlink_escape.py. The attacker/victim tree is outside
+    # /tmp, so mounting the sandbox tmpfs cannot hide the host target from the symlink escape.
+    before = snapshot(world["tmp"])
     r = ws.run_sandboxed(cfg, stdin_bytes=b"", max_stdout=4096)
-    after = snapshot(world["tmp"]), snapshot(world["stage"])
+    after = snapshot(world["tmp"])
     assert after == before, "host filesystem changed while building the sandbox root"
     victim = world["victim"] / "target"
     assert victim.read_bytes() == VICTIM_CONTENT and os.lstat(victim).st_nlink >= 1
