@@ -118,6 +118,51 @@ def check_lease(uid, gid, token, lease_dir=LEASE_DIR):
         raise SandboxError(f"worker UID {uid} was consumed by another run")
 
 
+def _has_ro_bind(cfg, path):
+    return any(src == path and dst == path for src, dst in cfg["ro_binds"])
+
+
+def _validate_worker_runtime(cfg):
+    """Root independently authenticates the interpreter and any Python site directory."""
+    exe = cfg["argv"][0]
+    if not isinstance(exe, str) or not os.path.isabs(exe) or os.path.realpath(exe) != exe:
+        raise SandboxError("worker interpreter is not a canonical absolute path")
+    st = _trusted_path(exe, "file")
+    if not st.st_mode & 0o111:
+        raise SandboxError("worker interpreter is not executable")
+    if not _has_ro_bind(cfg, exe):
+        raise SandboxError("worker interpreter is not mounted read-only at its canonical path")
+
+    prefix = os.path.dirname(os.path.dirname(exe))
+    cfg_path = os.path.join(prefix, "pyvenv.cfg")
+    if os.path.lexists(cfg_path):
+        _trusted_path(cfg_path, "file")
+        if not _has_ro_bind(cfg, cfg_path):
+            raise SandboxError("Python venv configuration is not mounted read-only")
+        try:
+            fd = os.open(cfg_path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                raw = os.read(fd, 4097)
+                if len(raw) > 4096:
+                    raise SandboxError("Python venv configuration is oversized")
+            finally:
+                os.close(fd)
+            values = {}
+            for line in raw.decode("utf-8").splitlines():
+                key, sep, value = line.partition("=")
+                if sep:
+                    values[key.strip()] = value.strip()
+            version = values.get("version_info", "").split(".")
+            if len(version) < 2 or not all(x.isdigit() for x in version[:2]):
+                raise SandboxError("Python venv version_info is missing or malformed")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise SandboxError(f"Python venv configuration cannot be read: {exc}") from exc
+        site = os.path.join(prefix, "lib", f"python{version[0]}.{version[1]}", "site-packages")
+        _trusted_tree(site)
+        if not _has_ro_bind(cfg, site):
+            raise SandboxError("Python venv site-packages is not mounted read-only")
+
+
 def validate_config(cfg):
     req = {"run_token", "worker_uid", "worker_gid", "stage_dir", "ro_binds", "argv", "env", "timeout",
            "limits", "stderr_max", "rootfs", "cwd", "lease_token"}
@@ -150,6 +195,8 @@ def validate_config(cfg):
         raise SandboxError("rootfs mode or cwd is malformed")
     if cfg["rootfs"] == "host" and cfg["ro_binds"]:
         raise SandboxError("host mode takes no bind mounts")
+    if cfg["rootfs"] == "sandbox":
+        _validate_worker_runtime(cfg)
     if not isinstance(cfg["timeout"], (int, float)) or not 0 < cfg["timeout"] <= 3600:
         raise SandboxError("timeout is malformed")
     return cfg

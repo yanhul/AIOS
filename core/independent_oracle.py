@@ -163,7 +163,8 @@ def _stage(parent) -> str:
 
 
 def sandbox_run(*, parent, uid: int, binds, argv_tail, stdin_bytes: bytes, max_stdout: int, timeout: float,
-                cwd: str = "/", rootfs: str = "sandbox", limits=None, lease_token: str | None = None) -> dict:
+                cwd: str = "/", rootfs: str = "sandbox", limits=None, lease_token: str | None = None,
+                python: str | None = None) -> dict:
     if rootfs != "sandbox":  # Round 4: host mode exists only as spawn_signer (policy signer)
         raise sid.IdentityRefusal("sandbox_run launches sandboxed workers only; host mode is reserved for the signer")
     if rootfs == "sandbox":
@@ -174,8 +175,9 @@ def sandbox_run(*, parent, uid: int, binds, argv_tail, stdin_bytes: bytes, max_s
         if p.returncode != 0:
             raise sid.IdentityRefusal(f"sandbox UID {uid!r} not leased to this run: {p.stderr.strip()[-200:]}")
     cfg = ws.build_config(run_token=ws.new_run_token(), uid=uid, stage_dir=_stage(parent), binds=binds,
-                          argv_tail=argv_tail, timeout=timeout, limits=limits, stderr_max=MAX_WORKER_STDERR,
-                          rootfs=rootfs, cwd=cwd, lease_token=lease_token if rootfs == "sandbox" else None)
+                          argv_tail=argv_tail, timeout=timeout, python=python, limits=limits,
+                          stderr_max=MAX_WORKER_STDERR, rootfs=rootfs, cwd=cwd,
+                          lease_token=lease_token if rootfs == "sandbox" else None)
     return ws.run_sandboxed(cfg, stdin_bytes=stdin_bytes, max_stdout=max_stdout)
 
 
@@ -186,7 +188,7 @@ def run_worker(python, worker_dir, tree, scratch, pytest_args, timeout, *, worke
                       argv_tail=[f"{STUB}/{WORKER_BOOTSTRAP}", CAND, "--", "-q", "-p", REPORTER_MODULE,
                                  "-p", "no:cacheprovider", "--rootdir", CAND, *pytest_args],
                       stdin_bytes=(nonce + "\n").encode(), max_stdout=MAX_CHANNEL_BYTES, timeout=timeout, cwd=CAND,
-                      lease_token=lease_token)
+                      lease_token=lease_token, python=python)
     run["nonce"] = nonce
     return run
 

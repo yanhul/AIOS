@@ -75,11 +75,28 @@ def _ldd_paths(binary: str) -> tuple[list[str], list[str]]:
 
 
 def runtime_binds(python: str | None = None) -> list[list[str]]:
-    """Read-only runtime files: the interpreter, its stdlib/site dir, and its shared-library dirs."""
+    """Read-only runtime files for the selected, already-running Python environment.
+
+    Never execute the requested interpreter to discover its paths. The caller may select
+    only the current interpreter (or another executable in the same prefix); otherwise
+    the runtime is UNKNOWN and launch is refused.
+    """
     exe = os.path.realpath(python or sys.executable)
-    stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
+    prefix = os.path.realpath(sys.prefix)
+    current = os.path.realpath(sys.executable)
+    if exe != current and os.path.commonpath((exe, prefix)) != prefix:
+        raise SandboxUnavailable("worker interpreter is outside the trusted Python prefix")
+    paths = sysconfig.get_paths()
+    stdlib = os.path.realpath(paths["stdlib"])
     binds = [[exe, exe], [stdlib, stdlib]]
-    dirs, literal = _ldd_paths(exe)
+    # Python -I ignores PYTHONPATH but still loads the environment's site directory.
+    # Bind it explicitly; the root supervisor independently verifies its ownership/tree.
+    purelib = os.path.realpath(paths.get("purelib", ""))
+    if purelib and os.path.isdir(purelib):
+        binds.append([purelib, purelib])
+    pyvenv = os.path.join(prefix, "pyvenv.cfg")
+    if os.path.isfile(pyvenv):
+        binds.append([os.path.realpath(pyvenv), pyvenv])
     for d in dirs:
         if not any(d == b or d.startswith(b + "/") for b, _ in binds):
             binds.append([d, d])

@@ -295,3 +295,39 @@ def test_identity_dedication_ignores_dead_tasks_but_not_live_ones():
     finally:
         os.kill(live, signal.SIGKILL)
         os.waitpid(live, 0)
+
+
+
+# --- worker interpreter/runtime handoff ----------------------------------------------------------
+
+def test_runtime_binds_include_venv_config_and_site_packages(monkeypatch, tmp_path):
+    prefix = tmp_path / "venv"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "lib" / "python3.13" / "site-packages").mkdir(parents=True)
+    exe = prefix / "bin" / "python"
+    exe.write_text("#!/bin/sh\\n")
+    pyvenv = prefix / "pyvenv.cfg"
+    pyvenv.write_text("version_info = 3.13.5\\n")
+    monkeypatch.setattr(ws.sys, "executable", str(exe))
+    monkeypatch.setattr(ws.sys, "prefix", str(prefix))
+    monkeypatch.setattr(ws.sysconfig, "get_paths", lambda: {
+        "stdlib": "/usr/lib/python3.13",
+        "purelib": str(prefix / "lib" / "python3.13" / "site-packages"),
+    })
+    monkeypatch.setattr(ws, "_ldd_paths", lambda _exe: ([], []))
+    binds = ws.runtime_binds(str(exe))
+    assert [str(pyvenv), str(pyvenv)] in binds
+    site = str(prefix / "lib" / "python3.13" / "site-packages")
+    assert [site, site] in binds
+
+
+def test_run_worker_forwards_selected_python_to_sandbox(monkeypatch, tmp_path):
+    seen = {}
+    def fake_sandbox_run(**kwargs):
+        seen.update(kwargs)
+        return {"channel": b""}
+    monkeypatch.setattr(io, "sandbox_run", fake_sandbox_run)
+    io.run_worker("/trusted/venv/bin/python", str(tmp_path / "worker"), "/candidate",
+                  str(tmp_path), ["tests/test_x.py"], 10, worker_uid=65534,
+                  lease_token="a" * 32)
+    assert seen["python"] == "/trusted/venv/bin/python"
