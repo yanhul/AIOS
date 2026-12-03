@@ -55,7 +55,9 @@ _LIBC.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
 
 
 class SandboxError(Exception):
-    pass
+    def __init__(self, message, err=None):
+        super().__init__(message)
+        self.errno = err  # the failing syscall's errno, when there was one
 
 
 def _check(rc, what):
@@ -450,7 +452,7 @@ def _fdsys(name, *args):
         err = ctypes.get_errno()
         if err == errno.ENOSYS:
             raise SandboxError(f"{name}: kernel lacks the fd-based mount API; refusing to build the root")
-        raise SandboxError(f"{name}: {os.strerror(err)}")
+        raise SandboxError(f"{name}: {os.strerror(err)}", err)
     return rc
 
 
@@ -529,7 +531,7 @@ def _child_dir(dirfd, name):
     try:
         return _openat2(dirfd, name, _O_PATH | os.O_DIRECTORY)
     except SandboxError as exc:
-        if "No such file" not in str(exc):
+        if exc.errno != errno.ENOENT:
             raise
     try:
         os.mkdir(name, 0o755, dir_fd=dirfd)  # mkdirat never follows a symlink
