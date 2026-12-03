@@ -389,6 +389,9 @@ class Cgroups:
 #
 # Every step below is now fd-relative and never follows a symlink:
 #   * each tmpfs is created detached (fsopen/fsmount) and its fd is the only handle used afterwards;
+#   * every bind source is opened ONCE with openat2(O_PATH|O_NOFOLLOW, RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS)
+#     and cloned from that fd (open_tree(fd, "", AT_EMPTY_PATH)): the pathname is never resolved again, so
+#     swapping a source (or any parent) for a symlink after the caller's realpath() fails closed;
 #   * every bind source is cloned detached (open_tree) and made read-only (mount_setattr, recursive)
 #     BEFORE it is attached, so there is never a writable window into host content;
 #   * mount points are resolved component by component with openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|
@@ -449,8 +452,8 @@ def _fdsys(name, *args):
     return rc
 
 
-def _openat2(dirfd, path, flags):
-    how = _OpenHow(flags | os.O_CLOEXEC, 0, _RESOLVE_SAFE)
+def _openat2(dirfd, path, flags, resolve=_RESOLVE_SAFE):
+    how = _OpenHow(flags | os.O_CLOEXEC, 0, resolve)
     return _fdsys("openat2", ctypes.c_long(dirfd), ctypes.c_char_p(path.encode()), ctypes.byref(how),
                   ctypes.c_size_t(ctypes.sizeof(how)))
 
@@ -474,9 +477,40 @@ def _setattr(mfd, attrs, recursive):
            ctypes.c_size_t(ctypes.sizeof(attr)))
 
 
-def _clone_tree(src, recursive):
-    flags = _OPEN_TREE_CLONE | os.O_CLOEXEC | (_AT_RECURSIVE if recursive else 0)
-    return _fdsys("open_tree", ctypes.c_long(_AT_FDCWD), ctypes.c_char_p(src.encode()), ctypes.c_long(flags))
+def _open_source(src):
+    """O_PATH fd of bind source ``src``. No component may be a symlink or magic link.
+
+    ``src`` arrives as a pathname (the caller's realpath() is only a string, not a trust boundary: a parent
+    still writable by an attacker can be swapped for a symlink afterwards). This is the ONE place the
+    pathname is resolved; everything after works on the returned fd.
+    """
+    if not isinstance(src, str) or not src.startswith("/") or os.path.normpath(src) != src or "\0" in src:
+        raise SandboxError(f"bind source {src!r} is not a canonical absolute path")
+    fd = _openat2(_AT_FDCWD, src, _O_PATH | os.O_NOFOLLOW, _RESOLVE_NO_SYMLINKS | _RESOLVE_NO_MAGICLINKS)
+    if stat.S_ISLNK(os.fstat(fd).st_mode):  # O_PATH|O_NOFOLLOW yields the trailing symlink itself
+        os.close(fd)
+        raise SandboxError(f"bind source {src}: Too many levels of symbolic links")
+    return fd
+
+
+def _clone_fd(fd, recursive):
+    """Detached clone of the mount tree at ``fd`` itself (AT_EMPTY_PATH): no pathname is resolved."""
+    flags = _OPEN_TREE_CLONE | os.O_CLOEXEC | _AT_EMPTY_PATH | (_AT_RECURSIVE if recursive else 0)
+    return _fdsys("open_tree", ctypes.c_long(fd), ctypes.c_char_p(b""), ctypes.c_long(flags))
+
+
+def _clone_source(src, recursive):
+    """Open ``src`` once (no symlinks), clone from that fd, and check the clone is that same object."""
+    fd = _open_source(src)
+    try:
+        clone = _clone_fd(fd, recursive)
+        a, b = os.fstat(fd), os.fstat(clone)
+        if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
+            os.close(clone)
+            raise SandboxError(f"bind source {src}: clone is not the object that was opened")
+        return clone
+    finally:
+        os.close(fd)
 
 
 def _attach(mfd, dirfd, name=""):
@@ -545,7 +579,7 @@ def _build_root(cfg):
         # Parents before children, whatever order the caller used: an inner bind is always attached on top.
         binds = sorted(((src, _bind_dst_parts(dst)) for src, dst in cfg["ro_binds"]), key=lambda b: len(b[1]))
         for src, parts in binds:
-            clone = _clone_tree(src, recursive=True)
+            clone = _clone_source(src, recursive=True)
             fds.append(clone)
             _setattr(clone, _MOUNT_ATTR_RDONLY | _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NODEV, recursive=True)
             target = _mountpoint(rootfd, parts, stat.S_ISDIR(os.fstat(clone).st_mode))
@@ -570,7 +604,7 @@ def _build_root(cfg):
         for name in DEVICES:
             os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
                              dir_fd=devfd))
-            node = _clone_tree("/dev/" + name, recursive=False)
+            node = _clone_source("/dev/" + name, recursive=False)
             fds.append(node)
             _attach(node, devfd, name)
         _setattr(devfd, _MOUNT_ATTR_RDONLY | _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NOEXEC, recursive=False)
