@@ -8,6 +8,7 @@ import os
 import secrets
 import shutil
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -51,8 +52,8 @@ def world():
         fh.write(VICTIM_CONTENT)
     atk = os.path.join(top, "atk")
     os.mkdir(atk, 0o755)
-    yield {"tmp": top, "victim": __import__("pathlib").Path(victim),
-           "atk": __import__("pathlib").Path(atk), "stage": "/tmp"}
+    yield {"tmp": top, "victim": Path(victim),
+           "atk": Path(atk), "stage": "/tmp"}
     shutil.rmtree(top, ignore_errors=True)
 
 
