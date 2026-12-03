@@ -1,0 +1,9 @@
+# d997418 = fix 1 only (sources opened by fd), sources still cloned after the stage tmpfs is mounted
+$ pytest tests/test_f7_r5_h1_stage_order.py   # ordering defect still present
+E       AssertionError: {'cgroup_removed': True, 'descendants_survived': False, 'exit_code': None, 'exit_signal': None, ...}
+E       assert b"['a', 'data']" in b"['dev', 'etc', 'lib', 'lib64', 's', 'scratch', 'tmp', 'usr']\n"
+E       AssertionError: assert b'HOST FROM-BIND1' in b'FROM-BIND1 FROM-BIND1\n'
+E       AssertionError: {'seq': ['fsopen', 'fsconfig', 'fsconfig', 'fsconfig', 'fsconfig', 'fsconfig', ...], 'err': 'SandboxError: openat2: No such file or directory'}
+4 failed in 0.49s
+$ pytest tests/test_f7_r5_h1_bind_sources.py   # race closed by fix 1 alone
+20 passed in 0.58s
