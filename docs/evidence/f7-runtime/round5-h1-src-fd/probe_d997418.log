@@ -1,0 +1,5 @@
+$ python3 -I h1_src_swap_probe.py <repo@d997418a43ea7b13caa90c1a99b5448281813483> <workdir>
+control ok True reasons [] channel b'READ None\n'
+swap ok False reasons ['setup: worker isolation failed: SandboxError: bind source /home/user/r5repro/h1_src_swap/attacker/repo: Too many levels of symbolic links'] channel b''
+NOT-REPRODUCED
+exit=0

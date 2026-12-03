@@ -1,0 +1,5 @@
+$ python3 -I h1_src_swap_probe.py <repo@8e303865540bc05155509febc70a0000c75a73bf> <workdir>
+control ok True reasons [] channel b'READ None\n'
+swap ok True reasons [] channel b'READ SECRET\n'
+VULNERABLE
+exit=1
