@@ -36,6 +36,7 @@ import json
 import os
 import select
 import signal
+import stat
 import sys
 import time
 
@@ -129,10 +130,17 @@ def validate_config(cfg):
     if not isinstance(cfg["limits"], dict) or set(cfg["limits"]) != _LIMIT_KEYS \
             or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in cfg["limits"].values()):
         raise SandboxError("limits are malformed")
-    for src, dst in cfg["ro_binds"]:
-        if not (isinstance(src, str) and isinstance(dst, str) and os.path.isabs(src) and os.path.isabs(dst)) \
-                or ".." in dst.split("/") or dst in ("/", "/scratch", "/dev"):
+    seen = set()
+    for entry in cfg["ro_binds"]:
+        if not (isinstance(entry, (list, tuple)) and len(entry) == 2):
             raise SandboxError("bind mount entry is malformed")
+        src, dst = entry
+        if not (isinstance(src, str) and os.path.isabs(src)) or "\0" in src:
+            raise SandboxError("bind mount entry is malformed")
+        _bind_dst_parts(dst)
+        if dst in seen:
+            raise SandboxError(f"duplicate bind mount destination {dst!r}")
+        seen.add(dst)
     if not os.path.isabs(cfg["stage_dir"]) or not isinstance(cfg["argv"], list) or not cfg["argv"] \
             or not all(isinstance(a, str) for a in cfg["argv"]) or not isinstance(cfg["env"], dict):
         raise SandboxError("worker command is malformed")
@@ -373,38 +381,214 @@ class Cgroups:
 
 # --- worker (PID 1 of the new PID namespace) ------------------------------------
 
+# --- sandbox root construction (Round 5, R4-H1) ----------------------------------
+#
+# R4-H1: _build_root ran as root and used pathnames (``stage_dir + dst``) for os.makedirs/open(...,"w")/
+# mount. A destination nested under an earlier caller-chosen bind was resolved through a symlink inside
+# that bind, so root created/truncated host files and created host directories before pivot_root.
+#
+# Every step below is now fd-relative and never follows a symlink:
+#   * each tmpfs is created detached (fsopen/fsmount) and its fd is the only handle used afterwards;
+#   * every bind source is cloned detached (open_tree) and made read-only (mount_setattr, recursive)
+#     BEFORE it is attached, so there is never a writable window into host content;
+#   * mount points are resolved component by component with openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|
+#     RESOLVE_NO_MAGICLINKS) from the tmpfs root fd, created only with mkdirat / O_CREAT|O_EXCL|O_NOFOLLOW
+#     (never opened for writing if they exist, so no truncation and no hardlink write-through), and
+#     attached with move_mount onto that fd (no pathname re-resolution, no TOCTOU);
+#   * a mount point that would have to be created inside an earlier bind hits a read-only mount (EROFS)
+#     and the build fails closed;
+#   * a kernel without these interfaces (ENOSYS) fails closed: the worker program is never executed.
+
+_SYS_FDMOUNT = {"open_tree": 428, "move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432,
+                "openat2": 437, "mount_setattr": 442}  # unified numbering on x86_64 and aarch64
+_AT_FDCWD = -100
+_O_PATH = 0o10000000
+_RESOLVE_NO_MAGICLINKS, _RESOLVE_NO_SYMLINKS, _RESOLVE_BENEATH = 0x02, 0x04, 0x08
+_RESOLVE_SAFE = _RESOLVE_BENEATH | _RESOLVE_NO_SYMLINKS | _RESOLVE_NO_MAGICLINKS
+_AT_EMPTY_PATH, _AT_RECURSIVE = 0x1000, 0x8000
+_OPEN_TREE_CLONE = 1
+_MOVE_MOUNT_F_EMPTY_PATH, _MOVE_MOUNT_T_EMPTY_PATH = 0x04, 0x40
+_FSOPEN_CLOEXEC, _FSMOUNT_CLOEXEC = 1, 1
+_FSCONFIG_SET_STRING, _FSCONFIG_CMD_CREATE = 1, 6
+_MOUNT_ATTR_RDONLY, _MOUNT_ATTR_NOSUID, _MOUNT_ATTR_NODEV, _MOUNT_ATTR_NOEXEC = 0x1, 0x2, 0x4, 0x8
+_RESERVED_DST = ("/dev", "/scratch", "/tmp")  # built by the supervisor itself; never a bind destination
+
+
+class _OpenHow(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint64), ("mode", ctypes.c_uint64), ("resolve", ctypes.c_uint64)]
+
+
+class _MountAttr(ctypes.Structure):
+    _fields_ = [("attr_set", ctypes.c_uint64), ("attr_clr", ctypes.c_uint64),
+                ("propagation", ctypes.c_uint64), ("userns_fd", ctypes.c_uint64)]
+
+
+def _bind_dst_parts(dst):
+    """Components of a bind destination; refuses anything that is not a plain absolute path."""
+    if not isinstance(dst, str) or not dst.startswith("/") or "\0" in dst or len(dst) > 1024:
+        raise SandboxError("bind mount entry is malformed")
+    parts = dst.split("/")[1:]
+    if not parts or any(p in ("", ".", "..") or len(p.encode()) > 255 for p in parts):
+        raise SandboxError("bind mount entry is malformed")
+    if any(dst == r or dst.startswith(r + "/") for r in _RESERVED_DST):
+        raise SandboxError(f"bind mount destination {dst!r} is reserved")
+    return parts
+
+
+def _fdsys(name, *args):
+    import platform
+    if platform.machine() not in SYS_PIVOT_ROOT:
+        raise SandboxError("fd-based mount syscalls unknown for this architecture (fail closed)")
+    ctypes.set_errno(0)
+    rc = _LIBC.syscall(ctypes.c_long(_SYS_FDMOUNT[name]), *args)
+    if rc < 0:
+        err = ctypes.get_errno()
+        if err == errno.ENOSYS:
+            raise SandboxError(f"{name}: kernel lacks the fd-based mount API; refusing to build the root")
+        raise SandboxError(f"{name}: {os.strerror(err)}")
+    return rc
+
+
+def _openat2(dirfd, path, flags):
+    how = _OpenHow(flags | os.O_CLOEXEC, 0, _RESOLVE_SAFE)
+    return _fdsys("openat2", ctypes.c_long(dirfd), ctypes.c_char_p(path.encode()), ctypes.byref(how),
+                  ctypes.c_size_t(ctypes.sizeof(how)))
+
+
+def _tmpfs(options, attrs):
+    fs = _fdsys("fsopen", ctypes.c_char_p(b"tmpfs"), ctypes.c_long(_FSOPEN_CLOEXEC))
+    try:
+        for key, value in options:
+            _fdsys("fsconfig", ctypes.c_long(fs), ctypes.c_long(_FSCONFIG_SET_STRING),
+                   ctypes.c_char_p(key.encode()), ctypes.c_char_p(value.encode()), ctypes.c_long(0))
+        _fdsys("fsconfig", ctypes.c_long(fs), ctypes.c_long(_FSCONFIG_CMD_CREATE), None, None, ctypes.c_long(0))
+        return _fdsys("fsmount", ctypes.c_long(fs), ctypes.c_long(_FSMOUNT_CLOEXEC), ctypes.c_long(attrs))
+    finally:
+        os.close(fs)
+
+
+def _setattr(mfd, attrs, recursive):
+    attr = _MountAttr(attrs, 0, 0, 0)
+    _fdsys("mount_setattr", ctypes.c_long(mfd), ctypes.c_char_p(b""),
+           ctypes.c_long(_AT_EMPTY_PATH | (_AT_RECURSIVE if recursive else 0)), ctypes.byref(attr),
+           ctypes.c_size_t(ctypes.sizeof(attr)))
+
+
+def _clone_tree(src, recursive):
+    flags = _OPEN_TREE_CLONE | os.O_CLOEXEC | (_AT_RECURSIVE if recursive else 0)
+    return _fdsys("open_tree", ctypes.c_long(_AT_FDCWD), ctypes.c_char_p(src.encode()), ctypes.c_long(flags))
+
+
+def _attach(mfd, dirfd, name=""):
+    """Attach detached mount ``mfd`` onto ``dirfd`` itself (name="") or onto its single child ``name``."""
+    if name and "/" in name:
+        raise SandboxError("internal: attach takes a single path component")
+    flags = _MOVE_MOUNT_F_EMPTY_PATH | (0 if name else _MOVE_MOUNT_T_EMPTY_PATH)
+    _fdsys("move_mount", ctypes.c_long(mfd), ctypes.c_char_p(b""), ctypes.c_long(dirfd),
+           ctypes.c_char_p(name.encode()), ctypes.c_long(flags))
+
+
+def _child_dir(dirfd, name):
+    """O_PATH fd of directory ``dirfd/name``, created (0755) on demand; symlinks and escapes are refused."""
+    try:
+        return _openat2(dirfd, name, _O_PATH | os.O_DIRECTORY)
+    except SandboxError as exc:
+        if "No such file" not in str(exc):
+            raise
+    try:
+        os.mkdir(name, 0o755, dir_fd=dirfd)  # mkdirat never follows a symlink
+    except FileExistsError:
+        pass
+    return _openat2(dirfd, name, _O_PATH | os.O_DIRECTORY)
+
+
+def _mountpoint(rootfd, parts, want_dir):
+    """O_PATH fd of the mount point ``rootfd/parts``. Never writes to an existing object."""
+    fds = []
+    try:
+        cur = rootfd
+        for comp in parts[:-1]:
+            cur = _child_dir(cur, comp)
+            fds.append(cur)
+        leaf = parts[-1]
+        if want_dir:
+            return _child_dir(cur, leaf)
+        try:
+            os.close(os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o644, dir_fd=cur))
+        except FileExistsError:
+            pass  # existing object: never opened for writing (no truncation, no hardlink write-through)
+        fd = _openat2(cur, leaf, _O_PATH)
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise SandboxError(f"bind mount point /{'/'.join(parts)} is a directory but the source is not")
+        return fd
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def _build_root(cfg):
-    root = cfg["stage_dir"]
     lim = cfg["limits"]
     os.unshare(CLONE_NEWNS)
     _mount(None, "/", None, MS_REC | MS_PRIVATE)
-    _mount("aios-root", root, "tmpfs", MS_NOSUID | MS_NODEV, "size=1m,nr_inodes=512,mode=0755")
-    for src, dst in cfg["ro_binds"]:
-        target = root + dst
-        if os.path.isdir(src):
-            os.makedirs(target, exist_ok=True)
-        else:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            open(target, "w").close()
-        _mount(src, target, None, MS_BIND | MS_REC)
-        _mount(None, target, None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
-    for link, target in (("lib", "usr/lib"), ("lib64", "usr/lib64"), ("bin", "usr/bin")):
-        if not os.path.lexists(os.path.join(root, link)) and os.path.isdir(os.path.join(root, target)):
-            os.symlink(target, os.path.join(root, link))
-    dev = os.path.join(root, "dev")
-    os.mkdir(dev, 0o755)
-    _mount("aios-dev", dev, "tmpfs", MS_NOSUID | MS_NOEXEC, "size=16k,nr_inodes=16,mode=0755")
-    for name in DEVICES:
-        open(os.path.join(dev, name), "w").close()
-        _mount("/dev/" + name, os.path.join(dev, name), None, MS_BIND)
-    _mount(None, dev, None, MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NOEXEC)
-    scratch = os.path.join(root, "scratch")
-    os.mkdir(scratch, 0o700)
-    _mount("aios-scratch", scratch, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
-           f"size={lim['scratch_bytes']},nr_inodes={lim['scratch_inodes']},mode=0700,"
-           f"uid={cfg['worker_uid']},gid={cfg['worker_gid']}")
-    os.symlink("scratch", os.path.join(root, "tmp"))
-    os.chdir(root)
+    fds = []
+    try:
+        rootfd = _tmpfs([("source", "aios-root"), ("size", "1m"), ("nr_inodes", "512"), ("mode", "0755")],
+                        _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NODEV)
+        fds.append(rootfd)
+        # The tmpfs is attached at stage_dir only so that pivot_root has a mount point; afterwards the
+        # pathname is never used again (rootfd is). Attaching over a host path in this private namespace
+        # writes nothing to the host.
+        _fdsys("move_mount", ctypes.c_long(rootfd), ctypes.c_char_p(b""), ctypes.c_long(_AT_FDCWD),
+               ctypes.c_char_p(cfg["stage_dir"].encode()), ctypes.c_long(_MOVE_MOUNT_F_EMPTY_PATH))
+        # Parents before children, whatever order the caller used: an inner bind is always attached on top.
+        binds = sorted(((src, _bind_dst_parts(dst)) for src, dst in cfg["ro_binds"]), key=lambda b: len(b[1]))
+        for src, parts in binds:
+            clone = _clone_tree(src, recursive=True)
+            fds.append(clone)
+            _setattr(clone, _MOUNT_ATTR_RDONLY | _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NODEV, recursive=True)
+            target = _mountpoint(rootfd, parts, stat.S_ISDIR(os.fstat(clone).st_mode))
+            fds.append(target)
+            _attach(clone, target)
+        for link, target in (("lib", "usr/lib"), ("lib64", "usr/lib64"), ("bin", "usr/bin")):
+            try:
+                os.stat(link, dir_fd=rootfd, follow_symlinks=False)
+                continue
+            except FileNotFoundError:
+                pass
+            try:
+                os.close(_openat2(rootfd, target, _O_PATH | os.O_DIRECTORY))
+            except SandboxError:
+                continue
+            os.symlink(target, link, dir_fd=rootfd)
+        os.mkdir("dev", 0o755, dir_fd=rootfd)
+        devfd = _tmpfs([("source", "aios-dev"), ("size", "16k"), ("nr_inodes", "16"), ("mode", "0755")],
+                       _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NOEXEC)
+        fds.append(devfd)
+        _attach(devfd, rootfd, "dev")
+        for name in DEVICES:
+            os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
+                             dir_fd=devfd))
+            node = _clone_tree("/dev/" + name, recursive=False)
+            fds.append(node)
+            _attach(node, devfd, name)
+        _setattr(devfd, _MOUNT_ATTR_RDONLY | _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NOEXEC, recursive=False)
+        os.mkdir("scratch", 0o700, dir_fd=rootfd)
+        scratchfd = _tmpfs([("source", "aios-scratch"), ("size", str(lim["scratch_bytes"])),
+                            ("nr_inodes", str(lim["scratch_inodes"])), ("mode", "0700"),
+                            ("uid", str(cfg["worker_uid"])), ("gid", str(cfg["worker_gid"]))],
+                           _MOUNT_ATTR_NOSUID | _MOUNT_ATTR_NODEV | _MOUNT_ATTR_NOEXEC)
+        fds.append(scratchfd)
+        _attach(scratchfd, rootfd, "scratch")
+        os.symlink("scratch", "tmp", dir_fd=rootfd)
+        os.fchdir(rootfd)
+    finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     _pivot_root(".", ".")
     _check(_LIBC.umount2(b".", MNT_DETACH), "detach host root")
     os.chdir("/")

@@ -1,5 +1,5 @@
 {
- "case_inventory_digest": "c738ed3a571ae3a87a0d5ba6d9112e65b913c0b9a9f45869cd8eb98346d0d452",
+ "case_inventory_digest": "32cf9ca8f1a88d3ffadf483d448e438e62116971cd753dba43d20c6d4dd8a09d",
  "collection": {
   "algorithm": "aios.static-pytest-case-ids/v1",
   "collection_config_digest": "872afdcdc9770d4f4846f88fb3ba62b99dd34fa00c893fb02746b6e4fdad147a",
@@ -7,7 +7,7 @@
   "method": "STATIC_AST_FROM_TRUSTED_BASE_GIT_BLOBS"
  },
  "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
- "inventory_digest": "c5f64b04fb807d141c853477973a92f79741d8c881d2cf5c5c7a701c990a0672",
+ "inventory_digest": "d683566ed9f5569727f937112c2734822eaa5dcd7f6f8eb825f1ce24156d2024",
  "schema": "aios.test-inventory/v2",
  "standalone_contracts": [],
  "tests": [
@@ -13285,6 +13285,221 @@
    "security_critical": true,
    "source_sha256": "d5fd29701eb0fd6b8a91a40ef74f6b4c6fa8e01f881ddbbe3bb25e822788a635",
    "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_adverse_order_children_before_parent"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_adverse_order_children_before_parent",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_audit_reproducer_chain_is_refused_and_host_untouched"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_audit_reproducer_chain_is_refused_and_host_untouched",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_hardlink_to_host_file_is_never_written"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_hardlink_to_host_file_is_never_written",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_legitimate_nested_binds_still_work_in_any_order"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_legitimate_nested_binds_still_work_in_any_order",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_missing_kernel_interface_fails_closed"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_missing_kernel_interface_fails_closed",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_mountpoint_inside_earlier_bind_fails_closed"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_mountpoint_inside_earlier_bind_fails_closed",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_mountpoint_type_mismatch_fails_closed"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_mountpoint_type_mismatch_fails_closed",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_nested_symlink_chain_and_relative_escape"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_nested_symlink_chain_and_relative_escape",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_openat2_refuses_symlinks_and_escapes"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_openat2_refuses_symlinks_and_escapes",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_symlink_introduced_by_second_level_bind"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_symlink_introduced_by_second_level_bind",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_symlink_leaf_introduced_by_earlier_bind"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_symlink_leaf_introduced_by_earlier_bind",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_duplicates_and_malformed_entries"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_duplicates_and_malformed_entries",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "UNKNOWN",
+   "cases": [],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_bind_mountpoints.py::test_validation_rejects_unsafe_destinations",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "ebbdae1af39c7fd773836961ca745ce33718d601b7e344a09531a94f5c65557d",
+   "unknown_reason": "empty string id for dst[1]"
   },
   {
    "case_status": "STATIC_VERIFIED",
