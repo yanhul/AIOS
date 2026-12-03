@@ -1,5 +1,5 @@
 {
- "case_inventory_digest": "70d1bc49abfe7c1b943279428b2a7f3ea90cfd5fd98ed5fd7f6be7331f047817",
+ "case_inventory_digest": "3f43b68819a9e9f51bbd418c8e833ea1aabc73f2c3bd965d8d06b0c4ed6051fd",
  "collection": {
   "algorithm": "aios.static-pytest-case-ids/v1",
   "collection_config_digest": "872afdcdc9770d4f4846f88fb3ba62b99dd34fa00c893fb02746b6e4fdad147a",
@@ -7,7 +7,7 @@
   "method": "STATIC_AST_FROM_TRUSTED_BASE_GIT_BLOBS"
  },
  "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
- "inventory_digest": "65017aa1f77078061c813161afb1c217a13e653f5fb655dd66e2e1214ba4de28",
+ "inventory_digest": "97f7cb9ce920e19c2bf4e5a80b39a5cba2b7944b83e2011ff3ae65d7a160ddbf",
  "schema": "aios.test-inventory/v2",
  "standalone_contracts": [],
  "tests": [
@@ -13680,6 +13680,68 @@
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
    "source_sha256": "99e08b44ad27798fdbf93b9c0930c1df8e6df0d8341520726847c0b141039d67",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_child_dir_errno.py::test_enoent_with_unrecognised_message_text_still_creates"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_child_dir_errno.py::test_enoent_with_unrecognised_message_text_still_creates",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "526eb74fd6fc9f2f7a6b1b1462218714dd31d36c39bfc9ca11d1f45d45ad36fa",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "UNKNOWN",
+   "cases": [],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_child_dir_errno.py::test_other_errno_with_enoent_like_text_is_not_treated_as_missing",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "526eb74fd6fc9f2f7a6b1b1462218714dd31d36c39bfc9ca11d1f45d45ad36fa",
+   "unknown_reason": "value err[0] is computed at import time; its pytest id depends on runtime"
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_child_dir_errno.py::test_sandbox_error_carries_the_syscall_errno"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_child_dir_errno.py::test_sandbox_error_carries_the_syscall_errno",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "526eb74fd6fc9f2f7a6b1b1462218714dd31d36c39bfc9ca11d1f45d45ad36fa",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_r5_h1_child_dir_errno.py::test_symlink_component_is_refused_and_nothing_created"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_r5_h1_child_dir_errno.py::test_symlink_component_is_refused_and_nothing_created",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "526eb74fd6fc9f2f7a6b1b1462218714dd31d36c39bfc9ca11d1f45d45ad36fa",
    "unknown_reason": null
   },
   {
