@@ -24,7 +24,7 @@ concurrency:
 jobs:
   full-suite:
     name: full-suite
-    runs-on: ${{ github.ref == 'refs/heads/fix/f7-worker-runtime-policy' && 'instabox-medium' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
