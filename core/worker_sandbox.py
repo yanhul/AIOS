@@ -84,8 +84,8 @@ def runtime_binds(python: str | None = None) -> list[list[str]]:
     exe = os.path.realpath(python or sys.executable)
     prefix = os.path.realpath(sys.prefix)
     current = os.path.realpath(sys.executable)
-    if exe != current and os.path.commonpath((exe, prefix)) != prefix:
-        raise SandboxUnavailable("worker interpreter is outside the trusted Python prefix")
+    if exe != current:
+        raise SandboxUnavailable("worker interpreter must be the exact current trusted interpreter")
     paths = sysconfig.get_paths()
     stdlib = os.path.realpath(paths["stdlib"])
     binds = [[exe, exe], [stdlib, stdlib]]
