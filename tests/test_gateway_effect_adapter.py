@@ -11,7 +11,7 @@ from core.effect_authority import (
 )
 from core.gateway_effect_adapter import (
     GatewayTransportError, begin_and_dispatch_aios_effect, build_gateway_effect_contract,
-    record_gateway_receipt, prepare_gateway_retry_permit, retry_gateway_effect,
+    record_gateway_receipt, gateway_ticket_snapshot, retry_gateway_effect,
 )
 from core.gateway_retry_permit import GatewayRetryPermitSigner
 from core.try_operation_receipt import TryOperationReceiptKeyring, SIGNED_FIELDS
@@ -20,6 +20,17 @@ from tests.retry_issuers import KEYRING as RETRY_KEYRING, ISSUER_SECRETS
 from core.policy_registry import persist_policy
 
 SECRET = "unit-test-authority-secret-32"
+
+
+from core.gateway_retry_authority import GatewayRetryPermitError, issue_gateway_retry_permit
+
+
+def prepare_gateway_retry_permit(transport, *, ticket, **kw):
+    """Deployment composition: L2 snapshot -> L6 issuance (adapter never sees the key)."""
+    try:
+        return issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, ticket), ticket=ticket, **kw)
+    except GatewayRetryPermitError as exc:
+        raise GatewayTransportError(str(exc)) from exc
 
 
 def _authority(tmp_path):

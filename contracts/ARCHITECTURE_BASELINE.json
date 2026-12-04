@@ -3,8 +3,6 @@
   "accepted": {
     "NO-AUTHORITY-MINT|adapters/kicad/adapter.py|L2 imports L6 core.provider_authority.ProviderReceiptSigner": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend.",
     "NO-AUTHORITY-MINT|adapters/minimind/isolation.py|L2 imports L6 core.provider_ed25519.Ed25519ReceiptSigner": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend.",
-    "NO-AUTHORITY-MINT|core/gateway_effect_adapter.py|L2 imports L6 core.effect_authority.issue_retry_authorization": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend.",
-    "NO-AUTHORITY-MINT|core/gateway_effect_adapter.py|L2 imports L6 core.gateway_retry_permit.GatewayRetryPermitSigner": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend.",
     "NO-AUTHORITY-MINT|core/repository_patch_adapter.py|L2 imports L6 core.provider_authority.ProviderReceiptSigner": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend."
   }
 }

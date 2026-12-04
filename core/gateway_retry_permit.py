@@ -10,9 +10,9 @@ from .mutation import canonical_json
 
 try:
     from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 except ImportError:  # no signing fallback; Gateway retry remains disabled
-    serialization = Ed25519PrivateKey = None
+    serialization = Ed25519PrivateKey = Ed25519PublicKey = None
 
 PERMIT_TYPE = "AIOS_GATEWAY_RETRY_PERMIT_V1"
 PERMIT_FIELDS = (
@@ -54,17 +54,12 @@ class GatewayRetryPermitSigner:
             key = serialization.load_pem_private_key(fh.read(), password=None)
         return cls(key)
 
+    def verifier(self) -> "GatewayRetryPermitVerifier":
+        """Public-key-only verifier; safe to hand to L2/Gateway code."""
+        return GatewayRetryPermitVerifier(self.public_key_hex, self.key_id)
+
     def verify(self, permit: Mapping[str, object]) -> bool:
-        if not isinstance(permit, Mapping) or set(permit) != set(PERMIT_FIELDS) | {"signature"}:
-            return False
-        body = {key: permit[key] for key in PERMIT_FIELDS}
-        if body.get("key_id") != self.key_id or body.get("algorithm") != "Ed25519" or body.get("type") != PERMIT_TYPE:
-            return False
-        try:
-            self._private_key.public_key().verify(bytes.fromhex(permit["signature"]), canonical_json(body).encode("utf-8"))
-        except Exception:
-            return False
-        return True
+        return self.verifier().verify(permit)
 
     def sign(self, fields: Mapping[str, object]) -> dict:
         if not isinstance(fields, Mapping) or set(fields) != set(PERMIT_FIELDS) - {"key_id", "type", "algorithm", "permit_id"}:
@@ -76,3 +71,29 @@ class GatewayRetryPermitSigner:
 
 
 __all__ = ["GatewayRetryPermitSigner", "PERMIT_TYPE", "PERMIT_FIELDS"]
+
+
+class GatewayRetryPermitVerifier:
+    """Verifies RetryPermits with the public key only (no signing capability)."""
+
+    def __init__(self, public_key_hex: str, key_id: str):
+        if Ed25519PublicKey is None:
+            raise ValueError("cryptography Ed25519 support unavailable")
+        raw = bytes.fromhex(public_key_hex)
+        if key_id != "ed25519:" + hashlib.sha256(raw).hexdigest()[:32]:
+            raise ValueError("Gateway retry permit key_id does not match public key")
+        self._public_key = Ed25519PublicKey.from_public_bytes(raw)
+        self.public_key_hex = public_key_hex
+        self.key_id = key_id
+
+    def verify(self, permit: Mapping[str, object]) -> bool:
+        if not isinstance(permit, Mapping) or set(permit) != set(PERMIT_FIELDS) | {"signature"}:
+            return False
+        body = {key: permit[key] for key in PERMIT_FIELDS}
+        if body.get("key_id") != self.key_id or body.get("algorithm") != "Ed25519" or body.get("type") != PERMIT_TYPE:
+            return False
+        try:
+            self._public_key.verify(bytes.fromhex(permit["signature"]), canonical_json(body).encode("utf-8"))
+        except Exception:
+            return False
+        return True

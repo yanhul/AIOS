@@ -194,7 +194,8 @@ This is the maximum evidence-supported P0–P5 closure from the current source s
 |---|---|---|
 | A1 | Boundary checker missed relative (`from .x`, `from . import x`), `from core import x`, `importlib`/`__import__`, `os.system/popen` and `http`/`google.cloud` imports — 5 injected violations reported 0 findings | FIXED: imports resolved to absolute names, dynamic/process calls detected, wider forbidden set; tests per spelling |
 | A2 | Gate ran report-only in CI, could never fail | FIXED: `--strict` against reviewed baseline; stale entries also fail |
-| A3 | L2 holds L6 issuing/signing capability: `gateway_effect_adapter` (`issue_retry_authorization`, `GatewayRetryPermitSigner`), `repository_patch_adapter` + `adapters/kicad` (`ProviderReceiptSigner`), `adapters/minimind/isolation` (`Ed25519ReceiptSigner`) | BLOCKED on trust-model decision (same as F-03/F-04). Baselined in `contracts/ARCHITECTURE_BASELINE.json`; new occurrences fail CI |
+| A3a | `gateway_effect_adapter` (L2) issued retry authorizations and signed Gateway RetryPermits (`issue_retry_authorization`, `GatewayRetryPermitSigner`) | FIXED: decision + signing moved to L6 `core/gateway_retry_authority.issue_gateway_retry_permit`; L2 exposes only `gateway_ticket_snapshot` and verifies with public-key-only `GatewayRetryPermitVerifier` |
+| A3b | `repository_patch_adapter` + `adapters/kicad` (`ProviderReceiptSigner`), `adapters/minimind/isolation` (`Ed25519ReceiptSigner`): the executing process signs its own receipt | BLOCKED on trust-model decision (F-03/F-04): requires an out-of-process provider signer. Baselined; new occurrences fail CI |
 | A4 | L2 imported private `effect_authority._validate_persisted_effect` | FIXED: public `validate_persisted_effect`; `NO-PRIVATE-L6` rule |
 | A5 | L4 shown as a layer but not implemented | DOCUMENTED as not implemented |
 | A6 | Layer map covered ~half of `core/` | FIXED: `contracts/LAYERS.json` covers all modules; `UNMAPPED-MODULE` rule |
