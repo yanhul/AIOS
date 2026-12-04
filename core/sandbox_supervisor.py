@@ -123,11 +123,19 @@ def _has_ro_bind(cfg, path):
 
 
 def _parse_venv_version(value):
-    """Parse the standard pyvenv.cfg 'version' field (or the legacy version_info field)."""
+    """Parse a CPython pyvenv.cfg version value."""
     parts = value.strip().split(".") if isinstance(value, str) else []
     if len(parts) not in (2, 3) or not all(part.isdigit() for part in parts):
         raise SandboxError("Python venv version is missing or malformed")
     return int(parts[0]), int(parts[1])
+
+
+def _venv_version(values):
+    """Read standard pyvenv.cfg 'version', with compatibility for old 'version_info' files."""
+    value = values.get("version")
+    if value is None:
+        value = values.get("version_info", "")
+    return _parse_venv_version(value)
 
 
 def _validate_worker_runtime(cfg):
@@ -160,12 +168,7 @@ def _validate_worker_runtime(cfg):
                 key, sep, value = line.partition("=")
                 if sep:
                     values[key.strip()] = value.strip()
-            # CPython's standard pyvenv.cfg uses 'version'; accept the old
-            # project-specific 'version_info' field only as a compatibility fallback.
-            version = values.get("version")
-            if version is None:
-                version = values.get("version_info", "")
-            major, minor = _parse_venv_version(version)
+            major, minor = _venv_version(values)
         except (OSError, UnicodeDecodeError) as exc:
             raise SandboxError(f"Python venv configuration cannot be read: {exc}") from exc
         site = os.path.join(prefix, "lib", f"python{major}.{minor}", "site-packages")
