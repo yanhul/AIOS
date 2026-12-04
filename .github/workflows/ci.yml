@@ -25,19 +25,15 @@ jobs:
   full-suite:
     name: full-suite
     runs-on: ubuntu-latest
-    # F7 exercises root-owned signer policy, UID leases, and mount namespaces.
-    # Isolate those privileged tests in an ephemeral job container, not on the
-    # hosted runner filesystem (which may carry a pre-existing signer policy).
-    container:
-      image: ubuntu:24.04
-      options: --cap-add=SYS_ADMIN --security-opt seccomp=unconfined
+    # F7 needs privileged mount namespaces. Use the ephemeral GitHub-hosted VM
+    # directly: a nested job container can lack permission to change rootfs
+    # mount propagation even when SYS_ADMIN is added.
     timeout-minutes: 30
     steps:
-      - name: Bootstrap container tools
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl wget unzip zip python3 python3-venv python3-pip
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Checkout pinned Harness Gateway v5 CLI for cross-repository retry tests
         run: |
           mkdir -p "$RUNNER_TEMP/harness-gateway"
@@ -45,11 +41,11 @@ jobs:
           git -C "$RUNNER_TEMP/harness-gateway" remote add origin https://github.com/yanhul/harness-gateway.git
           git -C "$RUNNER_TEMP/harness-gateway" fetch --depth 1 origin ec6a2b5ed78f5229c4081237886717510f8c9d66
           git -C "$RUNNER_TEMP/harness-gateway" checkout --detach FETCH_HEAD
-      - name: Set up container-native Python
+      - name: Set up Python environment
         run: |
-          python3 -m venv /opt/aios-venv
-          echo "/opt/aios-venv/bin" >> "$GITHUB_PATH"
-          /opt/aios-venv/bin/python -c "import ssl; print('Python SSL:', ssl.OPENSSL_VERSION)"
+          python -m venv "$RUNNER_TEMP/aios-venv"
+          echo "$RUNNER_TEMP/aios-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/aios-venv/bin/python" -c "import ssl; print('Python SSL:', ssl.OPENSSL_VERSION)"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -64,8 +60,9 @@ jobs:
         run: python -m pip install --upgrade pytest PyYAML cryptography
       - name: Verify privileged test prerequisites
         run: |
-          test "$(id -u)" -eq 0
-          unshare -m true
+          test "$(id -u)" -ne 0
+          sudo -n true
+          sudo -n unshare -m true
           python -c "import os, ssl; print('euid=', os.geteuid(), 'ssl=', ssl.OPENSSL_VERSION)"
       - name: Six-layer L5 dependency boundary (report-only baseline)
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE"
