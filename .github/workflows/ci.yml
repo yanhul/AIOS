@@ -47,6 +47,13 @@ jobs:
           SYSTEM_PYTHON="$(readlink -f /usr/bin/python3)"
           sudo "$SYSTEM_PYTHON" -m venv --copies "$CI_ROOT/.ci-venv"
           sudo "$CI_ROOT/.ci-venv/bin/python" -m pip install --upgrade pip pytest PyYAML cryptography
+          # Generate a review artifact from the trusted static AST builder, then restore
+          # the committed manifest so the test suite still checks committed evidence.
+          sudo cp "$CI_ROOT/tests/contracts/INVENTORY.json" "$RUNNER_TEMP/INVENTORY.committed.json"
+          sudo "$CI_ROOT/.ci-venv/bin/python" "$CI_ROOT/scripts/build_test_inventory.py" --write
+          sudo cp "$CI_ROOT/tests/contracts/INVENTORY.json" "$RUNNER_TEMP/INVENTORY.generated.json"
+          sudo chmod 0644 "$RUNNER_TEMP/INVENTORY.generated.json"
+          sudo cp "$RUNNER_TEMP/INVENTORY.committed.json" "$CI_ROOT/tests/contracts/INVENTORY.json"
           sudo stat -c 'workspace=%n uid=%u mode=%a' /opt "$CI_ROOT" "$CI_ROOT/core"
           sudo stat -c 'python=%n uid=%u mode=%a' "$CI_ROOT/.ci-venv/bin/python"
           sudo "$CI_ROOT/.ci-venv/bin/python" -c "import os,ssl,sys; print('euid=',os.geteuid(),'python=',sys.executable,'ssl=',ssl.OPENSSL_VERSION)"
@@ -82,6 +89,14 @@ jobs:
           HARNESS_GATEWAY_CLI: /opt/aios-ci-root/.ci-harness-gateway/gateway_cli.py
         run: |
           sudo env PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" /opt/aios-ci-root/.ci-venv/bin/python -m pytest -q
+      - name: Upload statically generated inventory for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f7-inventory-generated-${{ github.run_id }}
+          path: ${{ runner.temp }}/INVENTORY.generated.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Assert tests leave research artifacts clean
         run: |
           changes="$(sudo git -C /opt/aios-ci-root status --porcelain --untracked-files=all -- research/artifacts)"
