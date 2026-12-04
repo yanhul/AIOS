@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Protocol, Sequence
 
+from .repo_paths import UnsafePatchPath, safe_patch_target
+
 
 class RepairWorkerError(RuntimeError):
     pass
@@ -95,32 +97,10 @@ class AgentRepairWorker:
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def _safe_path(self, raw: str) -> Path:
-        if not isinstance(raw, str) or not raw.strip():
-            raise RepairWorkerError("patch path must be a non-empty string")
-        if "\x00" in raw:
-            raise RepairWorkerError("patch path contains NUL")
-        path = raw.replace("\\", "/")
-        normalized = Path(path)
-        if path.startswith("/") or path.startswith("../") or "/../" in path:
-            raise RepairWorkerError(f"patch path escapes repository: {raw!r}")
-        if normalized.is_absolute() or ".." in normalized.parts:
-            raise RepairWorkerError(f"patch path escapes repository: {raw!r}")
-        parts = tuple(part.lower() for part in normalized.parts)
-        name = normalized.name.lower()
-        test_code = ("tests" in parts or "test" in parts or name.startswith("test_")
-                     or name.endswith("_test.py"))
-        if test_code or name in self._DENIED_FILES or any(
-            path == prefix.rstrip("/") or path.startswith(prefix) for prefix in self._DENIED_PREFIXES
-        ):
-            raise RepairWorkerError(f"patch path is protected: {raw!r}")
-        target = (self.root / normalized).resolve()
         try:
-            target.relative_to(self.root)
-        except ValueError as exc:
-            raise RepairWorkerError(f"patch path escapes repository: {raw!r}") from exc
-        if target.exists() and target.is_symlink():
-            raise RepairWorkerError(f"refusing to overwrite symlink: {raw!r}")
-        return target
+            return safe_patch_target(self.root, raw)
+        except UnsafePatchPath as exc:
+            raise RepairWorkerError(str(exc)) from exc
 
     def _git(self, *args: str) -> str:
         proc = subprocess.run(("git", *args), cwd=self.root, text=True, capture_output=True,
