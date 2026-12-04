@@ -310,11 +310,22 @@ def test_real_repository_every_runtime_node_is_verified_or_under_an_unknown_test
     unknown = set(inv["unknown_cases"])
     env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "HOME": "/nonexistent",
            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
-    p = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
-                       cwd=ROOT, capture_output=True, text=True, env=env)
-    runtime = {line.strip() for line in p.stdout.splitlines() if "::" in line}
-    assert runtime, p.stdout[-2000:] + p.stderr[-2000:]
-    assert len(runtime) == len([line for line in p.stdout.splitlines() if "::" in line])  # no duplicate nodes
+    # The quiet terminal reporter truncates long parametrized node IDs. Capture
+    # pytest's actual session.items instead of parsing its human-readable output.
+    collector = (
+        "import json, pytest\n"
+        "class Capture:\n"
+        " def pytest_collection_finish(self, session):\n"
+        "  print('AIOS_NODE_IDS_JSON=' + json.dumps([item.nodeid for item in session.items]))\n"
+        "raise SystemExit(pytest.main(['--collect-only', '-q', '-p', 'no:cacheprovider'], plugins=[Capture()]))\n"
+    )
+    p = subprocess.run([sys.executable, "-B", "-c", collector], cwd=ROOT,
+                       capture_output=True, text=True, env=env)
+    marker = next((line for line in p.stdout.splitlines() if line.startswith("AIOS_NODE_IDS_JSON=")), None)
+    assert p.returncode == 0 and marker is not None, p.stdout[-2000:] + p.stderr[-2000:]
+    runtime_list = json.loads(marker.split("=", 1)[1])
+    runtime = set(runtime_list)
+    assert runtime and len(runtime) == len(runtime_list)  # nonempty, no duplicate nodes
     assert verified <= runtime, sorted(verified - runtime)[:10]  # nothing invented
     under_unknown = {n for n in runtime if n.split("[", 1)[0] in unknown}
     assert runtime - verified == under_unknown, sorted(runtime - verified - under_unknown)[:10]  # nothing hidden
