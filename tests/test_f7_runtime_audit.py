@@ -336,14 +336,14 @@ def test_runtime_binds_include_venv_config_and_site_packages(monkeypatch, tmp_pa
 
     # The selected interpreter must reach the sandbox config, not fall back to
     # the controller's interpreter.
-        seen = {}
-        def fake_sandbox_run(**kwargs):
-            seen.update(kwargs)
-            return {"channel": b""}
-        monkeypatch.setattr(io, "sandbox_run", fake_sandbox_run)
-        io.run_worker("/trusted/venv/bin/python", str(tmp_path / "worker"), "/candidate",
-                      str(tmp_path), ["tests/test_x.py"], 10, worker_uid=65534,
-                      lease_token="a" * 32)
-        assert seen["python"] == "/trusted/venv/bin/python"
+    seen = {}
+    def fake_sandbox_run(**kwargs):
+        seen.update(kwargs)
+        return {"channel": b""}
+    monkeypatch.setattr(io, "sandbox_run", fake_sandbox_run)
+    io.run_worker("/trusted/venv/bin/python", str(tmp_path / "worker"), "/candidate",
+                  str(tmp_path), ["tests/test_x.py"], 10, worker_uid=65534,
+                  lease_token="a" * 32)
+    assert seen["python"] == "/trusted/venv/bin/python"
     
 
