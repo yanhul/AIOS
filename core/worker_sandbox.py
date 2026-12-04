@@ -130,7 +130,7 @@ def build_config(*, run_token: str, uid: int, stage_dir: str, binds: Sequence[Se
                 "TEMP": "/scratch"}
     return {
         "run_token": run_token, "worker_uid": uid, "worker_gid": uid, "stage_dir": stage_dir,
-        "ro_binds": ro, "argv": [exe, "-I", *argv_tail],
+        "ro_binds": ro, "argv": [exe, "-I", "-B", *argv_tail],
         "env": {**base_env, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **(env or {})},
         "timeout": float(timeout), "limits": lim, "stderr_max": int(stderr_max), "rootfs": rootfs, "cwd": cwd,
