@@ -42,6 +42,9 @@ jobs:
           sudo rm -rf "$CI_ROOT"
           sudo cp -a "$GITHUB_WORKSPACE" "$CI_ROOT"
           sudo git config --global --add safe.directory "$CI_ROOT"
+          SYSTEM_PYTHON="$(readlink -f /usr/bin/python3)"
+          sudo "$SYSTEM_PYTHON" -m venv --copies "$CI_ROOT/.ci-venv"
+          sudo "$CI_ROOT/.ci-venv/bin/python" -m pip install --upgrade pip pytest PyYAML cryptography
           # Derive the inventory from tracked source using the repository AST builder;
           # emit the exact manifest for committing, rather than hand-editing test IDs.
           sudo /usr/bin/python3 -c "import subprocess; subprocess.run([\x27/opt/aios-ci-root/.ci-venv/bin/python\x27, \x27/opt/aios-ci-root/scripts/build_test_inventory.py\x27, \x27--write\x27], check=True)"
@@ -49,9 +52,6 @@ jobs:
           sudo base64 -w0 "$CI_ROOT/tests/contracts/INVENTORY.json"
           echo
           echo "=== END_GENERATED_INVENTORY_BASE64 ==="
-          SYSTEM_PYTHON="$(readlink -f /usr/bin/python3)"
-          sudo "$SYSTEM_PYTHON" -m venv --copies "$CI_ROOT/.ci-venv"
-          sudo "$CI_ROOT/.ci-venv/bin/python" -m pip install --upgrade pip pytest PyYAML cryptography
           sudo stat -c 'workspace=%n uid=%u mode=%a' /opt "$CI_ROOT" "$CI_ROOT/core"
           sudo stat -c 'python=%n uid=%u mode=%a' "$CI_ROOT/.ci-venv/bin/python"
           sudo "$CI_ROOT/.ci-venv/bin/python" -c "import os,ssl,sys; print('euid=',os.geteuid(),'python=',sys.executable,'ssl=',ssl.OPENSSL_VERSION)"
