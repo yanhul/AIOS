@@ -122,6 +122,14 @@ def _has_ro_bind(cfg, path):
     return any(src == path and dst == path for src, dst in cfg["ro_binds"])
 
 
+def _parse_venv_version(value):
+    """Parse the standard pyvenv.cfg 'version' field (or the legacy version_info field)."""
+    parts = value.strip().split(".") if isinstance(value, str) else []
+    if len(parts) not in (2, 3) or not all(part.isdigit() for part in parts):
+        raise SandboxError("Python venv version is missing or malformed")
+    return int(parts[0]), int(parts[1])
+
+
 def _validate_worker_runtime(cfg):
     """Root independently authenticates the interpreter and any Python site directory."""
     exe = cfg["argv"][0]
@@ -152,12 +160,15 @@ def _validate_worker_runtime(cfg):
                 key, sep, value = line.partition("=")
                 if sep:
                     values[key.strip()] = value.strip()
-            version = values.get("version_info", "").split(".")
-            if len(version) < 2 or not all(x.isdigit() for x in version[:2]):
-                raise SandboxError("Python venv version_info is missing or malformed")
+            # CPython's standard pyvenv.cfg uses 'version'; accept the old
+            # project-specific 'version_info' field only as a compatibility fallback.
+            version = values.get("version")
+            if version is None:
+                version = values.get("version_info", "")
+            major, minor = _parse_venv_version(version)
         except (OSError, UnicodeDecodeError) as exc:
             raise SandboxError(f"Python venv configuration cannot be read: {exc}") from exc
-        site = os.path.join(prefix, "lib", f"python{version[0]}.{version[1]}", "site-packages")
+        site = os.path.join(prefix, "lib", f"python{major}.{minor}", "site-packages")
         _trusted_tree(site)
         if not _has_ro_bind(cfg, site):
             raise SandboxError("Python venv site-packages is not mounted read-only")
@@ -307,7 +318,7 @@ def load_signer_policy(path=SIGNER_POLICY_PATH):
 def expected_signer_config(pol):
     """The exact host-mode fields the policy allows (everything else about a host run is a refusal)."""
     return {"worker_uid": pol["signer_uid"], "worker_gid": pol["signer_gid"],
-            "argv": [pol["python"], "-I", "-c", SIGNER_ENTRY.format(root=pol["code_root"])],
+            "argv": [pol["python"], "-I", "-B", "-c", SIGNER_ENTRY.format(root=pol["code_root"])],
             "env": dict(SIGNER_ENV), "cwd": SIGNER_CWD, "ro_binds": [], "lease_token": None}
 
 
