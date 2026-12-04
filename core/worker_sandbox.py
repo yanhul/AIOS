@@ -166,7 +166,7 @@ def build_signer_config(*, run_token: str, stage_dir: str, timeout: float,
 
 
 def supervisor_command(config: Mapping) -> list[str]:
-    return priv_prefix() + [sys.executable, "-I", SUPERVISOR_PATH, json.dumps(dict(config), sort_keys=True)]
+    return priv_prefix() + [sys.executable, "-I", "-B", SUPERVISOR_PATH, json.dumps(dict(config), sort_keys=True)]
 
 
 CGROUP_ROOT = "/sys/fs/cgroup"
