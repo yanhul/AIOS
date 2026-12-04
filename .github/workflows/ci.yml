@@ -11,6 +11,10 @@ on:
         description: "Fail the minimind-capability-readiness job unless MiniMind is AVAILABLE"
         type: boolean
         default: false
+      refresh_test_inventory:
+        description: "Regenerate and commit the static test inventory on the F7 remediation branch"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +28,7 @@ concurrency:
 jobs:
   full-suite:
     name: full-suite
+    if: github.event_name != 'workflow_dispatch' || inputs.refresh_test_inventory != true
     runs-on: ubuntu-latest
     # F7 host-mode signer requires a root-owned interpreter and a root-owned
     # checkout. Run on the hosted VM (not a nested container), using a root
@@ -162,3 +167,33 @@ jobs:
         run: |
           flag=""; [ "$REQUIRE" = true ] && flag="--require-available"
           python scripts/check_minimind_capability.py --root "$RUNNER_TEMP/minimind" $flag
+
+  # Manual, branch-scoped inventory refresh. The builder is static (AST only);
+  # this job is never run on pull_request and writes only the inventory file.
+  refresh-test-inventory:
+    if: github.event_name == 'workflow_dispatch' && inputs.refresh_test_inventory == true && github.ref == 'refs/heads/fix/f7-worker-runtime-policy'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/f7-worker-runtime-policy
+          persist-credentials: true
+      - name: Regenerate and verify static inventory
+        run: |
+          python3 scripts/build_test_inventory.py --write
+          python3 scripts/build_test_inventory.py --check
+          git diff --check
+          git diff --exit-code -- . ':!tests/contracts/INVENTORY.json'
+      - name: Commit refreshed inventory
+        run: |
+          if git diff --quiet -- tests/contracts/INVENTORY.json; then
+            echo "Inventory already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tests/contracts/INVENTORY.json
+          git commit -m "test(f7): regenerate static test inventory"
+          git push origin HEAD:fix/f7-worker-runtime-policy
