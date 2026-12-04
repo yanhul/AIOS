@@ -47,6 +47,11 @@ jobs:
           SYSTEM_PYTHON="$(readlink -f /usr/bin/python3)"
           sudo "$SYSTEM_PYTHON" -m venv --copies "$CI_ROOT/.ci-venv"
           sudo "$CI_ROOT/.ci-venv/bin/python" -m pip install --upgrade pip pytest PyYAML cryptography
+          # pip/venv creation inherits the runner umask; make every interpreter
+          # path component root-owned and non-writable by group/other.
+          sudo chown -R root:root "$CI_ROOT/.ci-venv"
+          sudo chmod -R go-w "$CI_ROOT/.ci-venv"
+          sudo stat -c 'venv=%n uid=%u mode=%a' "$CI_ROOT/.ci-venv" "$CI_ROOT/.ci-venv/bin"
           # Generate a review artifact from the trusted static AST builder, then restore
           # the committed manifest so the test suite still checks committed evidence.
           sudo cp "$CI_ROOT/tests/contracts/INVENTORY.json" "$RUNNER_TEMP/INVENTORY.committed.json"
@@ -88,6 +93,9 @@ jobs:
         env:
           HARNESS_GATEWAY_CLI: /opt/aios-ci-root/.ci-harness-gateway/gateway_cli.py
         run: |
+          # Test the exact root-owned checkout that the signer trusts. Running
+          # from GITHUB_WORKSPACE makes ROOT_REPO point at the untrusted checkout.
+          cd /opt/aios-ci-root
           sudo env PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" /opt/aios-ci-root/.ci-venv/bin/python -m pytest -q
       - name: Upload statically generated inventory for review
         if: always()
