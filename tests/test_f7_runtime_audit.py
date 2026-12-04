@@ -308,20 +308,20 @@ def test_runtime_binds_include_venv_config_and_site_packages(monkeypatch, tmp_pa
     (prefix / "bin").mkdir(parents=True)
     (prefix / "lib" / "python3.13" / "site-packages").mkdir(parents=True)
     exe = prefix / "bin" / "python"
-    exe.write_text("#!/bin/sh\\n")
+    exe.write_text("#!/bin/sh\n")
     pyvenv = prefix / "pyvenv.cfg"
-    pyvenv.write_text("version = 3.13.5\\n")
+    pyvenv.write_text("version = 3.13.5\n")
     monkeypatch.setattr(ss, "_trusted_path", lambda _path, _kind: type("TrustedStat", (), {"st_mode": 0o755})())
     monkeypatch.setattr(ss, "_trusted_tree", lambda _path: None)
     monkeypatch.setattr(ss, "_has_ro_bind", lambda _cfg, _path: True)
     runtime_cfg = {"argv": [str(exe)], "ro_binds": []}
     ss._validate_worker_runtime(runtime_cfg)
-    pyvenv.write_text("version_info = 3.13.5\\n")
+    pyvenv.write_text("version_info = 3.13.5\n")
     ss._validate_worker_runtime(runtime_cfg)
-    pyvenv.write_text("version = 3.x\\n")
+    pyvenv.write_text("version = 3.x\n")
     with pytest.raises(ss.SandboxError, match="version is missing or malformed"):
         ss._validate_worker_runtime(runtime_cfg)
-    pyvenv.write_text("version = 3.13.5\\n")
+    pyvenv.write_text("version = 3.13.5\n")
     monkeypatch.setattr(ws.sys, "executable", str(exe))
     monkeypatch.setattr(ws.sys, "prefix", str(prefix))
     monkeypatch.setattr(ws.sysconfig, "get_paths", lambda: {
@@ -334,16 +334,15 @@ def test_runtime_binds_include_venv_config_and_site_packages(monkeypatch, tmp_pa
     site = str(prefix / "lib" / "python3.13" / "site-packages")
     assert [site, site] in binds
 
-    # The selected interpreter must reach the sandbox config, not fall back to
-    # the controller's interpreter.
-    seen = {}
-    def fake_sandbox_run(**kwargs):
-        seen.update(kwargs)
-        return {"channel": b""}
-    monkeypatch.setattr(io, "sandbox_run", fake_sandbox_run)
-    io.run_worker("/trusted/venv/bin/python", str(tmp_path / "worker"), "/candidate",
-                  str(tmp_path), ["tests/test_x.py"], 10, worker_uid=65534,
-                  lease_token="a" * 32)
-    assert seen["python"] == "/trusted/venv/bin/python"
-    
+
+def test_run_worker_forwards_selected_python_to_sandbox(monkeypatch, tmp_path):
+seen = {}
+def fake_sandbox_run(**kwargs):
+    seen.update(kwargs)
+    return {"channel": b""}
+monkeypatch.setattr(io, "sandbox_run", fake_sandbox_run)
+io.run_worker("/trusted/venv/bin/python", str(tmp_path / "worker"), "/candidate",
+              str(tmp_path), ["tests/test_x.py"], 10, worker_uid=65534,
+              lease_token="a" * 32)
+assert seen["python"] == "/trusted/venv/bin/python"
 
