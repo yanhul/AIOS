@@ -19,6 +19,8 @@ ATTESTATION_TYPE = "EXECUTION_PERMIT_ATTESTATION"
 
 
 def _message(contract_id: str, permit_id: str, issuer: str) -> bytes:
+    if any(not isinstance(v, str) or "\n" in v or "\r" in v for v in (contract_id, permit_id, issuer)):
+        raise ValueError("attestation fields must not contain line breaks")
     return f"{contract_id}\n{permit_id}\n{issuer}".encode("utf-8")
 
 

@@ -186,3 +186,18 @@ This is the maximum evidence-supported P0–P5 closure from the current source s
 - `--strict` is available for a later reviewed promotion; it is not enabled in this change.
 - This does not yet enforce every cross-layer rule or prove runtime call graphs.
 
+
+
+## 2026-12-04 follow-up (branch `fix/six-layer-boundary-hardening`)
+
+| ID | Finding | Status |
+|---|---|---|
+| A1 | Boundary checker missed relative (`from .x`, `from . import x`), `from core import x`, `importlib`/`__import__`, `os.system/popen` and `http`/`google.cloud` imports — 5 injected violations reported 0 findings | FIXED: imports resolved to absolute names, dynamic/process calls detected, wider forbidden set; tests per spelling |
+| A2 | Gate ran report-only in CI, could never fail | FIXED: `--strict` against reviewed baseline; stale entries also fail |
+| A3 | L2 holds L6 issuing/signing capability: `gateway_effect_adapter` (`issue_retry_authorization`, `GatewayRetryPermitSigner`), `repository_patch_adapter` + `adapters/kicad` (`ProviderReceiptSigner`), `adapters/minimind/isolation` (`Ed25519ReceiptSigner`) | BLOCKED on trust-model decision (same as F-03/F-04). Baselined in `contracts/ARCHITECTURE_BASELINE.json`; new occurrences fail CI |
+| A4 | L2 imported private `effect_authority._validate_persisted_effect` | FIXED: public `validate_persisted_effect`; `NO-PRIVATE-L6` rule |
+| A5 | L4 shown as a layer but not implemented | DOCUMENTED as not implemented |
+| A6 | Layer map covered ~half of `core/` | FIXED: `contracts/LAYERS.json` covers all modules; `UNMAPPED-MODULE` rule |
+| C1 | Patch-path guards compared raw string prefixes: `./.git/config`, `./.github/workflows/*`, `./.aios/*`, `./secrets/*` accepted → `.git/config` `core.fsmonitor` command execution in the secret-bearing CI apply step | FIXED: single `core/repo_paths.py` guard on split components (casefold, no `.`/`..`/empty, `.git` anywhere, symlink/non-dir components) used by worker, adapter and trusted-test runner |
+| M1 | Provider/tool subprocesses inherited the full environment (attestation secret, all providers' signing keys) | FIXED: `provider_env()` allowlist; a provider gets only its own signing entry via explicit `pass_scoped_signing_key` |
+| L1 | HMAC messages joined fields with a separator that fields could contain | FIXED: fields containing the separator are rejected (signing raises, verification returns False) |

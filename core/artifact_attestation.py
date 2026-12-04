@@ -8,6 +8,10 @@ ATTESTATION_TYPE = "AIOS_PIPELINE_ARTIFACT_ATTESTATION"
 
 
 def _message(kind: str, run_id: str, digest: str) -> bytes:
+    # Fields are newline-joined: a field containing "\n" would make two
+    # different (kind, run_id, digest) tuples sign the same bytes (audit L1).
+    if any(not isinstance(v, str) or "\n" in v or "\r" in v for v in (kind, run_id, digest)):
+        raise ValueError("attestation fields must not contain line breaks")
     return f"{ATTESTATION_TYPE}\n{kind}\n{run_id}\n{digest}".encode("utf-8")
 
 
@@ -32,7 +36,11 @@ def verify_artifact_attestation(kind: str, run_id: str, digest: str,
             attestation.get("kind") != kind or attestation.get("run_id") != run_id or
             attestation.get("digest") != digest):
         return False
-    expected = hmac.new(secret.encode("utf-8"), _message(kind, run_id, digest), hashlib.sha256).hexdigest()
+    try:
+        message = _message(kind, run_id, digest)
+    except ValueError:
+        return False
+    expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
     return isinstance(attestation.get("signature"), str) and hmac.compare_digest(attestation["signature"], expected)
 
 

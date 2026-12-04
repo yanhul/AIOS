@@ -22,6 +22,7 @@ import tempfile
 from core import run_isolation
 from core import trusted_test_evidence as tte
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
+from core.repo_paths import UnsafePatchPath, canonical_patch_parts
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
@@ -128,9 +129,11 @@ def main() -> int:
         test_config = _test_config_digest(base_root)
 
         for path, content in files.items():
+            try:
+                canonical_patch_parts(path, protected=False)
+            except UnsafePatchPath as exc:
+                raise SystemExit(f"unsafe trusted-test patch path: {path} ({exc})") from exc
             relative = Path(path)
-            if relative.is_absolute() or ".." in relative.parts:
-                raise SystemExit(f"unsafe trusted-test patch path: {path}")
             target = test_root / relative
             cursor = test_root
             for part in relative.parts:

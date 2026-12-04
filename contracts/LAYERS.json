@@ -1,0 +1,37 @@
+{
+  "_doc": "Six-layer ownership map consumed by scripts/architecture_boundary_check.py. Keys are module names or 'pkg.*' globs. Layer 'X' = cross-cutting / not yet classified (explicitly reviewed as unowned; rules do not apply). Every module under core/ and adapters/ must match an entry or the gate reports UNMAPPED-MODULE. See docs/SIX_LAYER_ARCHITECTURE.md.",
+  "layers": {
+    "6": [
+      "core.absorption_authority", "core.acceptance", "core.adversarial_verification",
+      "core.advisory_gate", "core.algorithm_execution_receipt", "core.artifact_attestation",
+      "core.attestation", "core.attestation_signer", "core.authority", "core.contract",
+      "core.effect_authority", "core.evidence", "core.evidence_gate", "core.gateway_retry_permit",
+      "core.independent_oracle", "core.policy_registry", "core.provider_authority",
+      "core.provider_ed25519", "core.reconcile", "core.repair_reconcile",
+      "core.trusted_test_evidence", "core.try_operation_receipt", "core.verification"
+    ],
+    "5": [
+      "core.mutation", "core.durable_wal", "core.wal_state_store", "core.capability_store",
+      "core.authority_store", "core.state", "core.snapshot"
+    ],
+    "4": ["core.orchestrator"],
+    "3": ["core.durable_loop"],
+    "2": [
+      "core.runtime", "core.durable_runtime", "core.gateway_effect_adapter",
+      "core.repository_patch_adapter", "core.agent_repair_worker", "core.try_repair_provider",
+      "core.worker_sandbox", "core.sandbox_supervisor", "core.run_isolation", "core.repo_paths",
+      "core.external_effect", "adapters", "adapters.*"
+    ],
+    "X": [
+      "core", "core.agents", "core.agents.*", "core.blackbox_contract", "core.blocked_continuation",
+      "core.capabilities", "core.capability_catalog", "core.ci_supervisor", "core.ci_watchdog",
+      "core.classifier", "core.cleanup_helper", "core.context", "core.continue_contract",
+      "core.contradictions", "core.delegation", "core.epistemic", "core.evaluation_plane",
+      "core.evolution", "core.execution_lineage", "core.experiment_lineage", "core.finding",
+      "core.fix_protocol", "core.governed_memory", "core.importer", "core.inspector",
+      "core.pcb_eda", "core.project", "core.repair_agent", "core.research_worker",
+      "core.run_cleanup", "core.sandbox_identity", "core.skill_router", "core.static_case_ids",
+      "core.trajectory", "core.worker_lifecycle", "core.workload_registry"
+    ]
+  }
+}

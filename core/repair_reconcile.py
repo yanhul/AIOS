@@ -14,7 +14,7 @@ from typing import Mapping, Sequence
 from .authority import authorize, load_contract, load_permit
 from .authority_store import commit_authority_batch
 from .effect_authority import (
-    ProviderKeyring, _effect_rel, _load, _validate_persisted_effect,
+    ProviderKeyring, _effect_rel, _load, validate_persisted_effect,
     _verify_provider_receipt,
 )
 from . import provider_ed25519 as _ed
@@ -91,7 +91,7 @@ def reconcile_repair(
             raise TransitionError('missing effect_id in repair result')
         effect_path = os.path.join(root, _effect_rel(effect_id))
         effect = _load(effect_path)
-        _validate_persisted_effect(root, effect)  # store binding + receipt consumption ledger
+        validate_persisted_effect(root, effect)  # store binding + receipt consumption ledger
         if effect.get('effect_id') != effect_id or effect.get('state') != 'OBSERVED_SUCCESS':
             raise TransitionError(f'effect {effect_id} is not OBSERVED_SUCCESS')
         if effect.get('actor') != actor or effect.get('contract_id') != contract_id or effect.get('permit_id') != permit_id:

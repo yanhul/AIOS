@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from .agent_repair_worker import ProposedFile
+from .repo_paths import UnsafePatchPath, safe_patch_target
 from .effect_authority import create_effect
 from .evidence import EvidenceRecord
 from .provider_authority import ProviderReceiptSigner, authenticate_receipt
@@ -123,28 +124,10 @@ def _sha256_patch(files: Sequence[ProposedFile]) -> str:
 
 
 def _safe_repo_path(root: Path, raw: str) -> Path:
-    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
-        raise ValueError("invalid repository patch path")
-    path = raw.replace("\\", "/")
-    p = Path(path)
-    if p.is_absolute() or path.startswith("/") or ".." in p.parts:
-        raise ValueError("repository patch path escapes root")
-    parts = tuple(part.lower() for part in p.parts)
-    name = p.name.lower()
-    test_code = ("tests" in parts or "test" in parts or name.startswith("test_")
-                 or name.endswith("_test.py"))
-    if test_code or name in RepositoryPatchAdapter._DENIED_FILES or any(
-        path == prefix[:-1] or path.startswith(prefix) for prefix in RepositoryPatchAdapter._DENIED_PREFIXES
-    ):
-        raise ValueError("repository patch path is protected")
-    target = (root / p).resolve()
     try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("repository patch path escapes root") from exc
-    if target.exists() and target.is_symlink():
-        raise ValueError("refusing to overwrite symlink")
-    return target
+        return safe_patch_target(root, raw)
+    except UnsafePatchPath as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _require_clean_base(root: Path, base_sha: str, *, allowed_dirty_paths: frozenset[str] = frozenset()) -> None:

@@ -69,13 +69,21 @@ def verify_evidence(record: Mapping[str, Any]) -> bool:
     return obj.digest == record.get("digest")
 
 
+def _attestation_message(record):
+    """Separator is the two-character sequence backslash-n; refuse any field
+    containing it (or a real line break) so field boundaries are unambiguous."""
+    fields = (str(record["digest"]), str(record["provider"]), str(record["run_id"]))
+    if any("\\n" in f or "\n" in f or "\r" in f for f in fields):
+        raise ValueError("evidence attestation fields must not contain separators")
+    return (ATTESTATION_TYPE + "\\n" + "\\n".join(fields)).encode("utf-8")
+
+
 def attest_evidence(record: Mapping[str, Any], secret: str) -> dict[str, str]:
     if not isinstance(secret, str) or len(secret) < 16:
         raise ValueError("evidence signing secret must contain at least 16 characters")
     if not verify_evidence(record):
         raise ValueError("cannot attest invalid evidence record")
-    message = (ATTESTATION_TYPE + "\\n" + str(record["digest"]) + "\\n" +
-               str(record["provider"]) + "\\n" + str(record["run_id"])).encode("utf-8")
+    message = _attestation_message(record)
     signature = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
     return {"type": ATTESTATION_TYPE, "algorithm": "HMAC-SHA256", "signature": signature}
 
@@ -88,8 +96,10 @@ def verify_evidence_attestation(record: Mapping[str, Any], secret: str) -> bool:
         return False
     if auth.get("type") != ATTESTATION_TYPE or auth.get("algorithm") != "HMAC-SHA256":
         return False
-    message = (ATTESTATION_TYPE + "\\n" + str(record["digest"]) + "\\n" +
-               str(record["provider"]) + "\\n" + str(record["run_id"])).encode("utf-8")
+    try:
+        message = _attestation_message(record)
+    except ValueError:
+        return False
     expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
     return isinstance(auth.get("signature"), str) and hmac.compare_digest(auth["signature"], expected)
 

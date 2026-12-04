@@ -150,6 +150,14 @@ def _validate_persisted_effect(aios_dir, effect):
     return contract, permit
 
 
+
+def validate_persisted_effect(aios_dir, effect):
+    """Public L6 query: verify a persisted effect's store binding and lineage.
+
+    Lower layers must use this instead of the private helper (six-layer A4).
+    """
+    return _validate_persisted_effect(aios_dir, effect)
+
 def _require_store_binding(aios_dir, effect):
     """The effect must belong to THIS store (cross-store replay defence)."""
     store_id = effect.get("store_id")
@@ -1133,7 +1141,7 @@ def observe(aios_dir, effect_id, actor, outcome, provider_observation, *, provid
                               extra_checks=[_expect_unchanged(ledger_rel, None)])
 
 
-__all__ = ["STATES", "create_effect", "transition", "dispatch", "retry_dispatch", "unknown", "observe",
+__all__ = ["STATES", "validate_persisted_effect", "create_effect", "transition", "dispatch", "retry_dispatch", "unknown", "observe",
            "issue_retry_authorization", "observation_digest", "mint_observation_evidence",
            "RetryIssuerKeyring", "ProviderKeyring", "ProviderAuthenticationError", "provider_receipt_body",
            "provider_receipt_signature", "PROVIDER_RECEIPT_SCOPE", "RETRY_AUTH_DIR", "RETRY_APPROVE_SCOPE", "RETRY_KEYRING_ENV",

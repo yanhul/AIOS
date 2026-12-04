@@ -95,8 +95,8 @@ jobs:
           sudo -n true
           sudo -n unshare -m true
           sudo /opt/aios-ci-root/.ci-venv/bin/python -c "import os; assert os.geteuid()==0"
-      - name: Six-layer L5 dependency boundary (report-only baseline)
-        run: sudo /opt/aios-ci-root/.ci-venv/bin/python /opt/aios-ci-root/scripts/architecture_boundary_check.py --root /opt/aios-ci-root
+      - name: Six-layer boundary gate (strict against reviewed baseline)
+        run: sudo /opt/aios-ci-root/.ci-venv/bin/python /opt/aios-ci-root/scripts/architecture_boundary_check.py --root /opt/aios-ci-root --strict
       - name: Run test suite
         env:
           HARNESS_GATEWAY_CLI: /opt/aios-ci-root/.ci-harness-gateway/gateway_cli.py
