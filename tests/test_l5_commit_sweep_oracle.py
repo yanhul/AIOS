@@ -761,3 +761,77 @@ def test_valid_tmp_ordering_unchanged_after_guard(env):
     _crash_after_n_applies(aios, 1)                          # a NEW, b OLD
     _place(aios, _tmpname("decisions/b.json"), PAYLOAD["decisions/b.json"][:3], _created_mode())
     assert _probs(env, aios) == []
+
+
+
+# --------------------------------------------------------------------------
+# Plan destination validation must match core.mutation._valid_dest()
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("rel,valid", [
+    (".L5/state.json", False),
+    (".STAGING/batch.json", False),
+    (".QuArAnTiNe/evidence.json", False),
+    ("foo.l5tmp", False),
+    ("nested/foo.l5tmp", False),
+    ("/absolute/path.json", False),
+    ("decisions//a.json", False),
+    ("decisions/../a.json", False),
+    ("/".join(["x"] * 33), False),
+    ("/".join(["x"] * 32), True),
+    ("decisions/a.json", True),
+])
+def test_validate_plan_destination_matches_core_valid_dest(rel, valid):
+    core_accepts = m._valid_dest(rel.split(os.sep))
+    order, objs, problems = oracle.validate_plan([(rel, {"v": 1})])
+    assert core_accepts is valid, (rel, core_accepts)
+    assert (not problems) is valid, (rel, problems)
+    if valid:
+        assert order == [rel] and objs == {rel: {"v": 1}}
+    else:
+        assert order == [] and objs == {}
+
+
+@pytest.mark.parametrize("rel,canonical", [
+    ("decisions//a.json", "decisions/a.json"),
+    ("decisions/./a.json", "decisions/a.json"),
+    ("./decisions/a.json", "decisions/a.json"),
+    ("decisions/a.json/", "decisions/a.json"),
+    ("decisions/../a.json", "a.json"),
+])
+def test_normalization_boundary_core_normalizes_oracle_rejects(rel, canonical):
+    # Production entry point _dest_rel_parts() normalizes non-canonical spellings
+    # to the canonical destination; the oracle deliberately rejects them (fail
+    # closed). Not a bypass: the oracle never accepts what core would install
+    # elsewhere, it only refuses non-canonical plan keys.
+    assert m._dest_rel_parts(rel) == canonical.split(os.sep)
+    order, objs, problems = oracle.validate_plan([(rel, {"v": 1})])
+    assert problems and order == [] and objs == {}
+    order, objs, problems = oracle.validate_plan([(canonical, {"v": 1})])
+    assert not problems and order == [canonical]
+
+
+@pytest.mark.parametrize("rel", [
+    ".L5/state.json", "foo.l5tmp", "/absolute/path.json", "../escape.json",
+    "/".join(["x"] * 33), "decisions/a.json", "/".join(["x"] * 32),
+])
+def test_canonical_destinations_oracle_matches_core_entry_point(rel):
+    # For canonical spellings, the oracle accepts iff the production entry point
+    # accepts, and core installs exactly rel.split(os.sep).
+    try:
+        parts = m._dest_rel_parts(rel)
+    except m._PathEscape:
+        parts = None
+    _order, _objs, problems = oracle.validate_plan([(rel, {"v": 1})])
+    assert (parts is not None) is (not problems), (rel, parts, problems)
+    if parts is not None:
+        assert parts == rel.split(os.sep)
+
+
+def test_applying_oracle_rejects_core_invalid_destinations(env):
+    invalid = [".L5/state.json", "foo.l5tmp", "/".join(["x"] * 33)]
+    b = env["base"]
+    for rel in invalid:
+        plan = [(rel, {"v": 1})]
+        problems = oracle._applying_tree_problems(b["old"], b["old"], b["new"], plan)
+        assert any("declared plan rejected" in problem for problem in problems), (rel, problems)
