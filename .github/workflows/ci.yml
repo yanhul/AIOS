@@ -25,15 +25,27 @@ jobs:
   full-suite:
     name: full-suite
     runs-on: ubuntu-latest
-    # F7 needs privileged mount namespaces. Use the ephemeral GitHub-hosted VM
-    # directly: a nested job container can lack permission to change rootfs
-    # mount propagation even when SYS_ADMIN is added.
+    # F7 host-mode signer requires a root-owned interpreter and a root-owned
+    # checkout. Run on the hosted VM (not a nested container), using a root
+    # copy under /opt and a copied system-Python venv.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Prepare root-owned F7 test workspace and interpreter
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-venv
+          CI_ROOT=/opt/aios-ci-root
+          sudo rm -rf "$CI_ROOT"
+          sudo cp -a "$GITHUB_WORKSPACE" "$CI_ROOT"
+          sudo git config --global --add safe.directory "$CI_ROOT"
+          SYSTEM_PYTHON="$(readlink -f /usr/bin/python3)"
+          sudo "$SYSTEM_PYTHON" -m venv --copies "$CI_ROOT/.ci-venv"
+          sudo "$CI_ROOT/.ci-venv/bin/python" -m pip install --upgrade pip pytest PyYAML cryptography
+          sudo stat -c 'workspace=%n uid=%u mode=%a' /opt "$CI_ROOT" "$CI_ROOT/core"
+          sudo stat -c 'python=%n uid=%u mode=%a' "$CI_ROOT/.ci-venv/bin/python"
+          sudo "$CI_ROOT/.ci-venv/bin/python" -c "import os,ssl,sys; print('euid=',os.geteuid(),'python=',sys.executable,'ssl=',ssl.OPENSSL_VERSION)"
       - name: Checkout pinned Harness Gateway v5 CLI for cross-repository retry tests
         run: |
           mkdir -p "$RUNNER_TEMP/harness-gateway"
@@ -41,11 +53,8 @@ jobs:
           git -C "$RUNNER_TEMP/harness-gateway" remote add origin https://github.com/yanhul/harness-gateway.git
           git -C "$RUNNER_TEMP/harness-gateway" fetch --depth 1 origin ec6a2b5ed78f5229c4081237886717510f8c9d66
           git -C "$RUNNER_TEMP/harness-gateway" checkout --detach FETCH_HEAD
-      - name: Set up Python environment
-        run: |
-          python -m venv "$RUNNER_TEMP/aios-venv"
-          echo "$RUNNER_TEMP/aios-venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/aios-venv/bin/python" -c "import ssl; print('Python SSL:', ssl.OPENSSL_VERSION)"
+          sudo mkdir -p /opt/aios-ci-root/.ci-harness-gateway
+          sudo cp -a "$RUNNER_TEMP/harness-gateway/." /opt/aios-ci-root/.ci-harness-gateway/
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -56,23 +65,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10"
-      - name: Install test dependencies
-        run: python -m pip install --upgrade pytest PyYAML cryptography
-      - name: Verify privileged test prerequisites
+      - name: Verify privileged prerequisites
         run: |
           test "$(id -u)" -ne 0
           sudo -n true
           sudo -n unshare -m true
-          python -c "import os, ssl; print('euid=', os.geteuid(), 'ssl=', ssl.OPENSSL_VERSION)"
+          sudo /opt/aios-ci-root/.ci-venv/bin/python -c "import os; assert os.geteuid()==0"
       - name: Six-layer L5 dependency boundary (report-only baseline)
-        run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE"
+        run: sudo /opt/aios-ci-root/.ci-venv/bin/python /opt/aios-ci-root/scripts/architecture_boundary_check.py --root /opt/aios-ci-root
       - name: Run test suite
         env:
-          HARNESS_GATEWAY_CLI: ${{ runner.temp }}/harness-gateway/gateway_cli.py
-        run: python -m pytest -q
+          HARNESS_GATEWAY_CLI: /opt/aios-ci-root/.ci-harness-gateway/gateway_cli.py
+        run: |
+          sudo env PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" /opt/aios-ci-root/.ci-venv/bin/python -m pytest -q
       - name: Assert tests leave research artifacts clean
         run: |
-          changes="$(git status --porcelain --untracked-files=all -- research/artifacts)"
+          changes="$(sudo git -C /opt/aios-ci-root status --porcelain --untracked-files=all -- research/artifacts)"
           if [ -n "$changes" ]; then
             printf '%s\\n' "$changes"
             echo "FAIL: tests modified or created persistent research artifacts"
