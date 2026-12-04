@@ -302,19 +302,26 @@ def test_identity_dedication_ignores_dead_tasks_but_not_live_ones():
 # --- worker interpreter/runtime handoff ----------------------------------------------------------
 
 def test_runtime_binds_include_venv_config_and_site_packages(monkeypatch, tmp_path):
-    # Standard CPython venvs write 'version'; retain compatibility with the
-    # older project-specific 'version_info' field and reject malformed values.
-    assert ss._venv_version({"version": "3.12.3"}) == (3, 12)
-    assert ss._venv_version({"version_info": "3.13.5"}) == (3, 13)
-    with pytest.raises(ss.SandboxError, match="version is missing or malformed"):
-        ss._venv_version({"version": "3.x"})
+    # Exercise the supervisor's actual pyvenv.cfg reader for standard and
+    # legacy files; the test must not need root or weaken trusted-path checks.
     prefix = tmp_path / "venv"
     (prefix / "bin").mkdir(parents=True)
     (prefix / "lib" / "python3.13" / "site-packages").mkdir(parents=True)
     exe = prefix / "bin" / "python"
     exe.write_text("#!/bin/sh\\n")
     pyvenv = prefix / "pyvenv.cfg"
+    pyvenv.write_text("version = 3.13.5\\n")
+    monkeypatch.setattr(ss, "_trusted_path", lambda _path, _kind: type("TrustedStat", (), {"st_mode": 0o755})())
+    monkeypatch.setattr(ss, "_trusted_tree", lambda _path: None)
+    monkeypatch.setattr(ss, "_has_ro_bind", lambda _cfg, _path: True)
+    runtime_cfg = {"argv": [str(exe)], "ro_binds": []}
+    ss._validate_worker_runtime(runtime_cfg)
     pyvenv.write_text("version_info = 3.13.5\\n")
+    ss._validate_worker_runtime(runtime_cfg)
+    pyvenv.write_text("version = 3.x\\n")
+    with pytest.raises(ss.SandboxError, match="version is missing or malformed"):
+        ss._validate_worker_runtime(runtime_cfg)
+    pyvenv.write_text("version = 3.13.5\\n")
     monkeypatch.setattr(ws.sys, "executable", str(exe))
     monkeypatch.setattr(ws.sys, "prefix", str(prefix))
     monkeypatch.setattr(ws.sysconfig, "get_paths", lambda: {
