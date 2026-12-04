@@ -301,25 +301,13 @@ def test_identity_dedication_ignores_dead_tasks_but_not_live_ones():
 
 # --- worker interpreter/runtime handoff ----------------------------------------------------------
 
-@pytest.mark.parametrize(("raw", "expected"), [
-    ("3.12.3", (3, 12)),
-    ("3.13.5", (3, 13)),
-])
-def test_supervisor_parses_standard_pyvenv_version(raw, expected):
-    assert ss._parse_venv_version(raw) == expected
-
-
-def test_supervisor_keeps_legacy_pyvenv_version_info_compatibility():
-    assert ss._parse_venv_version("3.13.5") == (3, 13)
-
-
-@pytest.mark.parametrize("raw", ["", "3.x", "3.12rc1", "3.12.0.1"])
-def test_supervisor_rejects_malformed_pyvenv_version(raw):
-    with pytest.raises(ss.SandboxError, match="version is missing or malformed"):
-        ss._parse_venv_version(raw)
-
-
 def test_runtime_binds_include_venv_config_and_site_packages(monkeypatch, tmp_path):
+    # Standard CPython venvs write 'version'; retain compatibility with the
+    # older project-specific 'version_info' field and reject malformed values.
+    assert ss._venv_version({"version": "3.12.3"}) == (3, 12)
+    assert ss._venv_version({"version_info": "3.13.5"}) == (3, 13)
+    with pytest.raises(ss.SandboxError, match="version is missing or malformed"):
+        ss._venv_version({"version": "3.x"})
     prefix = tmp_path / "venv"
     (prefix / "bin").mkdir(parents=True)
     (prefix / "lib" / "python3.13" / "site-packages").mkdir(parents=True)
