@@ -24,6 +24,7 @@ from core import blackbox_contract as bc
 from core import independent_oracle as io
 from core import run_cleanup as rc
 from core import sandbox_identity as sid
+from core import sandbox_supervisor as ss
 from core import worker_sandbox as ws
 from tests.f7_audit_support import CONTRACT, Repo, sandbox_available
 
@@ -299,6 +300,24 @@ def test_identity_dedication_ignores_dead_tasks_but_not_live_ones():
 
 
 # --- worker interpreter/runtime handoff ----------------------------------------------------------
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("3.12.3", (3, 12)),
+    ("3.13.5", (3, 13)),
+])
+def test_supervisor_parses_standard_pyvenv_version(raw, expected):
+    assert ss._parse_venv_version(raw) == expected
+
+
+def test_supervisor_keeps_legacy_pyvenv_version_info_compatibility():
+    assert ss._parse_venv_version("3.13.5") == (3, 13)
+
+
+@pytest.mark.parametrize("raw", ["", "3.x", "3.12rc1", "3.12.0.1"])
+def test_supervisor_rejects_malformed_pyvenv_version(raw):
+    with pytest.raises(ss.SandboxError, match="version is missing or malformed"):
+        ss._parse_venv_version(raw)
+
 
 def test_runtime_binds_include_venv_config_and_site_packages(monkeypatch, tmp_path):
     prefix = tmp_path / "venv"
