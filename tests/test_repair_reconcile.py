@@ -92,7 +92,9 @@ def _hmac_case(tmp_path, monkeypatch):
     proposal = {"schema": 2, "run_id": run_id, "repository": repository, "base_sha": base, "attempt": 1,
                 "files": [{"path": x.path, "content": x.content} for x in files]}
     test = {
-        "status": tested.status, "run_id": run_id, "repository": repository, "base_sha": base,
+        # Deliberately forge a PASS claim: this fixture tests that unsigned,
+        # self-attested JSON cannot satisfy the asymmetric runner-attestation gate.
+        "status": "PASS", "run_id": run_id, "repository": repository, "base_sha": base,
         "patch_digest": patch_digest(proposal["files"]),
         "evidence_refs": list(tested.evidence_refs), "results": list(tested.details.get("results", [])),
     }
