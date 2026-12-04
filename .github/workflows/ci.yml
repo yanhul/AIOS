@@ -48,6 +48,9 @@ jobs:
           sudo cp -a "$GITHUB_WORKSPACE" "$CI_ROOT"
           # cp -a preserves the hosted runner UID; signer requires a root-owned code tree.
           sudo chown -R root:root "$CI_ROOT"
+          # Preserve owner write access but prevent worker/test UIDs from creating
+          # untrusted files (including __pycache__) anywhere in the signer tree.
+          sudo chmod -R go-w "$CI_ROOT"
           sudo git config --global --add safe.directory "$CI_ROOT"
           SYSTEM_PYTHON="$(readlink -f /usr/bin/python3)"
           sudo "$SYSTEM_PYTHON" -m venv --copies "$CI_ROOT/.ci-venv"
