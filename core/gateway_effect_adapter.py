@@ -29,6 +29,7 @@ from .effect_authority import (
 from .authority_store import recover_authority_store, commit_authority_batch
 from .mutation import canonical_json
 from .try_operation_receipt import verify_try_operation_receipt
+from .gateway_retry_permit import GatewayRetryPermitInvalid, GatewayRetryPermitVerifier
 
 GATEWAY_PROTOCOL_VERSION = 5
 REQUIRED_WORKLOAD_FIELDS = (
@@ -374,10 +375,20 @@ _gateway_ticket_snapshot = gateway_ticket_snapshot
 
 def retry_gateway_effect(
     transport: GatewayCLITransport, *, ticket: str, aios_dir: str, effect_id: str, actor: str,
-    provider: str, retry_permit: Mapping[str, object], signer,
-    retry_keyring=None, now: float | None = None,
+    provider: str, retry_permit: Mapping[str, object], verifier: GatewayRetryPermitVerifier,
+    retry_keyring=None,
 ) -> dict[str, object]:
-    """Consume the AIOS permit at Gateway, then persist the same new attempt in AIOS."""
+    """Consume the AIOS permit at Gateway, then persist the same new attempt in AIOS.
+
+    L2 receives only a public-key ``GatewayRetryPermitVerifier``; signing and
+    issuance stay in L6 (``core.gateway_retry_authority``). The permit's
+    signature and validity window are checked (advisory, fail-fast) before the
+    permit is sent to Gateway; L6 makes the authoritative check with its own
+    clock read *at mapping time*. No timestamp or clock is handed down, so
+    transport latency past ``expires_at`` cannot be masked by the earlier check.
+    """
+    if type(verifier) is not GatewayRetryPermitVerifier:  # exact type: no subclass/duck overrides
+        raise TypeError("retry_gateway_effect accepts only a public-key GatewayRetryPermitVerifier")
     current = _load_persisted_effect(aios_dir, effect_id)
     if current.get("state") != "UNKNOWN" or current.get("actor") != actor:
         raise GatewayTransportError("Gateway retry requires the actor's current UNKNOWN effect")
@@ -390,8 +401,12 @@ def retry_gateway_effect(
             persisted = json.load(fh)
     except (OSError, ValueError) as exc:
         raise GatewayTransportError("Gateway retry permit is not persisted in AIOS") from exc
-    if canonical_json(persisted) != canonical_json(dict(retry_permit)) or not signer.verify(persisted):
+    if canonical_json(persisted) != canonical_json(dict(retry_permit)):
         raise GatewayTransportError("Gateway retry permit is not the exact signed AIOS record")
+    try:
+        verifier.check(persisted)
+    except GatewayRetryPermitInvalid as exc:
+        raise GatewayTransportError(f"Gateway retry permit rejected before transport: {exc}") from exc
     response = transport.retry_effect(ticket=ticket, retry_permit=persisted)
     if response.get("effect_id") != effect_id or response.get("ticket_id") != ticket:
         raise GatewayTransportError("Gateway retry response effect/ticket mismatch")
@@ -404,7 +419,7 @@ def retry_gateway_effect(
     try:
         updated = map_gateway_retry_dispatch(
             aios_dir, effect_id, actor, provider, response, persisted,
-            signer=signer, retry_keyring=retry_keyring, now=now,
+            verifier=verifier, retry_keyring=retry_keyring,
         )
     except Exception as exc:
         raise GatewayTransportError(f"Gateway retry attempt could not be durably mapped in AIOS: {exc}") from exc

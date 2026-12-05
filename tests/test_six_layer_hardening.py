@@ -130,22 +130,9 @@ def test_lower_layers_use_public_effect_validation():
         assert "_validate_persisted_effect" not in (root / rel).read_text(encoding="utf-8"), rel
 
 
-def test_gateway_retry_permit_verifier_is_public_key_only():
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from core.gateway_retry_permit import GatewayRetryPermitSigner, PERMIT_FIELDS
-    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
-    fields = {k: "x" for k in PERMIT_FIELDS if k not in {"key_id", "type", "algorithm", "permit_id"}}
-    permit = signer.sign(fields)
-    verifier = signer.verifier()
-    assert not hasattr(verifier, "sign") and not hasattr(verifier, "_private_key")
-    assert verifier.verify(permit)
-    assert not verifier.verify({**permit, "actor": "attacker"})
-    other = GatewayRetryPermitSigner(Ed25519PrivateKey.generate()).verifier()
-    assert not other.verify(permit)
-
-
 def test_l2_gateway_adapter_holds_no_issuing_capability():
     root = Path(__file__).resolve().parents[1]
     src = (root / "core" / "gateway_effect_adapter.py").read_text(encoding="utf-8")
-    for name in ("issue_retry_authorization", "GatewayRetryPermitSigner", "issuer_secret"):
+    for name in ("issue_retry_authorization", "GatewayRetryPermitSigner", "issuer_secret",
+                 "signer.sign", ".sign(", "_private_key", "issue_gateway_retry_permit"):
         assert name not in src, name

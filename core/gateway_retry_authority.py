@@ -10,12 +10,11 @@ import hashlib
 import json
 import os
 import secrets
-import time
 from collections.abc import Mapping
 
 from .authority_store import commit_authority_batch, recover_authority_store
 from .effect_authority import issue_retry_authorization, validate_persisted_effect
-from .gateway_retry_permit import GatewayRetryPermitSigner
+from .gateway_retry_permit import PERMIT_TTL_SECONDS, GatewayRetryPermitSigner, authority_now
 from .mutation import canonical_json
 from .try_operation_receipt import verify_try_operation_receipt
 
@@ -69,6 +68,8 @@ def issue_gateway_retry_permit(
     if not verified["proven_not_submitted"]:
         raise GatewayRetryPermitError("TRY receipt does not prove Gemini was never submitted; UNKNOWN remains blocked")
 
+    if not isinstance(signer, GatewayRetryPermitSigner):
+        raise TypeError("issue_gateway_retry_permit requires the L6 GatewayRetryPermitSigner")
     if not isinstance(ticket_state, Mapping):
         raise GatewayRetryPermitError("Gateway ticket snapshot must be a mapping")
     ticket_state = dict(ticket_state)
@@ -145,10 +146,10 @@ def issue_gateway_retry_permit(
         "try_request_id": binding["request_id"], "try_request_digest": binding["request_digest"],
         "execution_state": "NOT_SUBMITTED", "reconciliation_outcome": "PROVEN_NOT_SUBMITTED",
         "issuer": issuer, "retry_authorization_id": retry_auth["authorization_id"],
-        "reason": reason, "reconciled_at": float(time.time() if now is None else now),
+        "reason": reason, "reconciled_at": float(authority_now() if now is None else now),
     }
     evidence_digest = hashlib.sha256(canonical_json(evidence).encode("utf-8")).hexdigest()
-    issued_at = float(time.time() if now is None else now)
+    issued_at = float(authority_now() if now is None else now)
     fields = {
         "effect_id": effect_id, "contract_id": current["contract_id"],
         "authority_ref": current["permit_id"], "actor": actor,
@@ -164,7 +165,7 @@ def issue_gateway_retry_permit(
         "next_attempt_number": next_attempt,
         "next_attempt_id": f"{ticket}:{next_attempt}",
         "next_fence": int(current["attempt_fence"]) + 1,
-        "nonce": secrets.token_hex(16), "issued_at": issued_at, "expires_at": issued_at + 300,
+        "nonce": secrets.token_hex(16), "issued_at": issued_at, "expires_at": issued_at + PERMIT_TTL_SECONDS,
     }
     permit = signer.sign(fields)
     permit_id = permit["permit_id"]

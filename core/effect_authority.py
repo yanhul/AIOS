@@ -27,6 +27,7 @@ from collections.abc import Mapping
 from .authority import authorize, load_contract, load_permit
 from .contract import verify_permit
 from .evidence import EvidenceRecord, verify_evidence
+from .gateway_retry_permit import GatewayRetryPermitInvalid, GatewayRetryPermitVerifier, authority_now
 from .mutation import TransitionError, canonical_json
 from .authority_store import commit_authority_batch as commit_batch, recover_authority_store as recover_pending
 from .authority_store import STORE_ID_RE, StoreIdentityError, load_store_identity
@@ -422,7 +423,7 @@ def bind_try_operation_request(aios_dir, effect_id, actor, *, request_id, reques
 
 
 def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt, retry_permit,
-                           *, signer, retry_keyring=None, now=None):
+                           *, verifier, retry_keyring=None):
     """Map a first-use Gateway v5 retry attempt into AIOS atomically.
 
     This is the only Gateway-backed UNKNOWN -> DISPATCHED transition. It
@@ -445,8 +446,16 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
     stored_permit = _load_json_dict(aios_dir, permit_rel, "Gateway retry permit")
     if canonical_json(stored_permit) != canonical_json(dict(retry_permit)):
         raise TransitionError("supplied Gateway retry permit differs from persisted AIOS permit")
-    if not callable(getattr(signer, "verify", None)) or not signer.verify(stored_permit):
-        raise TransitionError("Gateway retry permit signature is invalid at AIOS mapping boundary")
+    if type(verifier) is not GatewayRetryPermitVerifier:
+        raise TypeError("gateway_retry_dispatch accepts only a public-key GatewayRetryPermitVerifier")
+    # Rebuild from key material only: no caller-supplied object state or
+    # overridden method takes part in the decision. The time comes from the
+    # L6 authority clock read here, never from L2.
+    pinned = GatewayRetryPermitVerifier(verifier.public_key_hex, verifier.key_id)
+    try:
+        now = pinned.check(stored_permit)   # the one validity check at the mapping boundary
+    except GatewayRetryPermitInvalid as exc:
+        raise TransitionError(f"Gateway retry permit rejected at AIOS mapping boundary: {exc}") from exc
     evidence_rel = os.path.join("gateway_retry_permits", permit_id + ".evidence.json")
     evidence = _load_json_dict(aios_dir, evidence_rel, "Gateway retry reconciliation evidence")
     evidence_digest = hashlib.sha256(canonical_json(evidence).encode("utf-8")).hexdigest()
@@ -541,8 +550,24 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
                         (permit_consumption_rel, permit_consumption)],
         extra_checks=[_expect_unchanged(auth_rel, auth),
                       _expect_unchanged(permit_rel, stored_permit),
-                      _expect_unchanged(permit_consumption_rel, None)],
+                      _expect_unchanged(permit_consumption_rel, None),
+                      _expect_permit_unexpired(stored_permit["expires_at"])],
     )
+
+
+def _expect_permit_unexpired(expires_at):
+    """Deadline guard evaluated under the mutation lock, immediately before the
+    durable journal write: a permit that expired between the mapping-time
+    check and the commit is refused (effect stays UNKNOWN, nothing consumed).
+    Only the clock is re-read; signature/window were decided once above."""
+    def _check(_aios_dir):
+        try:
+            commit_now = authority_now()
+        except GatewayRetryPermitInvalid as exc:
+            raise TransitionError(f"Gateway retry permit clock unavailable at commit: {exc}") from exc
+        if commit_now >= expires_at:
+            raise TransitionError("Gateway retry permit expired before durable commit")
+    return _check
 
 
 # --- Retry authority -------------------------------------------------------

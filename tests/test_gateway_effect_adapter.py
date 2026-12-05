@@ -25,13 +25,6 @@ SECRET = "unit-test-authority-secret-32"
 from core.gateway_retry_authority import GatewayRetryPermitError, issue_gateway_retry_permit
 
 
-def prepare_gateway_retry_permit(transport, *, ticket, **kw):
-    """Deployment composition: L2 snapshot -> L6 issuance (adapter never sees the key)."""
-    try:
-        return issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, ticket), ticket=ticket, **kw)
-    except GatewayRetryPermitError as exc:
-        raise GatewayTransportError(str(exc)) from exc
-
 
 def _authority(tmp_path):
     import os
@@ -641,13 +634,13 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
     private = Ed25519PrivateKey.generate()
     signer = GatewayRetryPermitSigner(private)
     transport = _FakeGatewayRetryTransport(ticket_state=ticket_state)
-    permit_record = prepare_gateway_retry_permit(
-        transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+    permit_record = issue_gateway_retry_permit(
+        ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"), ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
         operation_receipt=receipt, issuer="operator:test", reason="TRY preflight proved no Gemini submission",
         issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
         signer=signer, operation_keyring=operation_keyring, now=now,
     )
-    assert signer.verify(permit_record)
+    assert signer.verifier().verify(permit_record)
     assert permit_record["reconciliation_outcome"] == "PROVEN_NOT_SUBMITTED"
     assert permit_record["prior_gateway_receipt_digest"] == receipt_digest
     assert permit_record["next_fence"] == 2
@@ -660,8 +653,8 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
     transport.retry_response = response
     result = retry_gateway_effect(
         transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
-        actor="aios", provider="try.repair", retry_permit=permit_record, signer=signer,
-        retry_keyring=RETRY_KEYRING, now=now,
+        actor="aios", provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+        retry_keyring=RETRY_KEYRING,
     )
     assert result["execute_allowed"] is True
     assert result["attempt_fence"] == 2
@@ -673,8 +666,8 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
     with pytest.raises(GatewayTransportError, match="current UNKNOWN effect"):
         retry_gateway_effect(
             transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
-            provider="try.repair", retry_permit=permit_record, signer=signer,
-            retry_keyring=RETRY_KEYRING, now=now,
+            provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+            retry_keyring=RETRY_KEYRING,
         )
     assert transport.retry_calls == calls_before
 
@@ -694,9 +687,9 @@ def test_unknown_try_operation_receipt_cannot_issue_gateway_retry_permit(tmp_pat
     receipt["failure_code"] = None
     sign_receipt(receipt, SIGNED_FIELDS)
     signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
-    with pytest.raises(GatewayTransportError, match="does not prove Gemini was never submitted"):
-        prepare_gateway_retry_permit(
-            _FakeGatewayRetryTransport(ticket_state=ticket_state), ticket="T-RETRY",
+    with pytest.raises(GatewayRetryPermitError, match="does not prove Gemini was never submitted"):
+        issue_gateway_retry_permit(
+            ticket_state=gateway_ticket_snapshot(_FakeGatewayRetryTransport(ticket_state=ticket_state), "T-RETRY"), ticket="T-RETRY",
             aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
             operation_receipt=receipt, issuer="operator:test", reason="not enough evidence",
             issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
@@ -720,9 +713,9 @@ def test_unmapped_later_gateway_attempt_blocks_issuing_another_permit(tmp_path):
         "attempt_id": "T-RETRY:2", "attempt_number": 2, "fence": 2, "status": "DISPATCHED",
     })
     signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
-    with pytest.raises(GatewayTransportError, match="later/unmapped attempt"):
-        prepare_gateway_retry_permit(
-            _FakeGatewayRetryTransport(ticket_state=ticket_state), ticket="T-RETRY",
+    with pytest.raises(GatewayRetryPermitError, match="later/unmapped attempt"):
+        issue_gateway_retry_permit(
+            ticket_state=gateway_ticket_snapshot(_FakeGatewayRetryTransport(ticket_state=ticket_state), "T-RETRY"), ticket="T-RETRY",
             aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
             operation_receipt=receipt, issuer="operator:test", reason="must remain blocked",
             issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
@@ -742,8 +735,8 @@ def test_gateway_retry_replay_crash_gap_never_maps_or_executes(tmp_path):
         repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now,
     )
     signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
-    permit_record = prepare_gateway_retry_permit(
-        _FakeGatewayRetryTransport(ticket_state=ticket_state), ticket="T-RETRY",
+    permit_record = issue_gateway_retry_permit(
+        ticket_state=gateway_ticket_snapshot(_FakeGatewayRetryTransport(ticket_state=ticket_state), "T-RETRY"), ticket="T-RETRY",
         aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
         operation_receipt=receipt, issuer="operator:test", reason="verified not submitted",
         issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
@@ -758,7 +751,7 @@ def test_gateway_retry_replay_crash_gap_never_maps_or_executes(tmp_path):
         retry_gateway_effect(
             transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
             actor="aios", provider="try.repair", retry_permit=permit_record,
-            signer=signer, retry_keyring=RETRY_KEYRING, now=now,
+            verifier=signer.verifier(), retry_keyring=RETRY_KEYRING,
         )
     current = json.loads((tmp_path / "effects" / f"{effect['effect_id']}.json").read_text())
     assert current["state"] == "UNKNOWN"
@@ -819,8 +812,8 @@ def _real_gateway_retry_setup(tmp_path, monkeypatch):
     signer = GatewayRetryPermitSigner(private)
     public_keys = {signer.key_id: signer.public_key_hex}
     monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", json.dumps(public_keys))
-    permit_record = prepare_gateway_retry_permit(
-        client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+    permit_record = issue_gateway_retry_permit(
+        ticket_state=gateway_ticket_snapshot(client, "T-RETRY"), ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
         operation_receipt=operation_receipt, issuer="operator:test", reason="verified TRY preflight non-submission",
         issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
         signer=signer, operation_keyring=operation_keyring, now=now)
@@ -831,8 +824,8 @@ def test_real_gateway_v5_retry_permit_end_to_end(tmp_path, monkeypatch):
     client, effect, signer, permit_record, _operation_keyring, _operation_receipt, now = _real_gateway_retry_setup(tmp_path, monkeypatch)
     result = retry_gateway_effect(
         client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
-        provider="try.repair", retry_permit=permit_record, signer=signer,
-        retry_keyring=RETRY_KEYRING, now=now)
+        provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+        retry_keyring=RETRY_KEYRING)
     assert result["execute_allowed"] is True
     assert result["effect"]["state"] == "DISPATCHED"
     assert result["effect"]["attempt"] == 2
@@ -851,8 +844,8 @@ def test_real_gateway_v5_crash_after_allocation_replay_is_never_executable(tmp_p
     with pytest.raises(GatewayTransportError, match="replayed/non-executable"):
         retry_gateway_effect(
             client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
-            provider="try.repair", retry_permit=permit_record, signer=signer,
-            retry_keyring=RETRY_KEYRING, now=now)
+            provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+            retry_keyring=RETRY_KEYRING)
     current = json.loads((tmp_path / "effects" / f"{effect['effect_id']}.json").read_text())
     assert current["state"] == "UNKNOWN"
     assert current["attempt"] == 1
@@ -861,10 +854,290 @@ def test_real_gateway_v5_crash_after_allocation_replay_is_never_executable(tmp_p
     assert saved["attempts"] == 2
     assert saved["attempt_history"][1]["fence"] == 2
     assert saved["attempt_history"][1]["status"] == "DISPATCHED"
-    with pytest.raises(GatewayTransportError, match="later/unmapped attempt"):
-        prepare_gateway_retry_permit(
-            client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+    with pytest.raises(GatewayRetryPermitError, match="later/unmapped attempt"):
+        issue_gateway_retry_permit(
+            ticket_state=gateway_ticket_snapshot(client, "T-RETRY"), ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
             operation_receipt=operation_receipt, issuer="operator:test", reason="must stay blocked",
             issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
             signer=signer, operation_keyring=operation_keyring, now=now,
         )
+
+
+# --------------------------------------------------------------------------
+# A3a: verifier-only L2, RetryPermit validity window, exception contract
+# --------------------------------------------------------------------------
+
+def _issued_retry_permit(tmp_path, now):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    contract, permit, effect, dispatched, request_digest, _rd, ticket_state = _gateway_retry_fixture(tmp_path)
+    receipt = _signed_try_preflight_receipt(
+        request_id=dispatched["attempt_id"], request_digest=request_digest,
+        repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now,
+    )
+    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
+    transport = _FakeGatewayRetryTransport(ticket_state=ticket_state)
+    record = issue_gateway_retry_permit(
+        ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"), ticket="T-RETRY",
+        aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+        operation_receipt=receipt, issuer="operator:test", reason="TRY preflight proved no Gemini submission",
+        issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+        signer=signer, operation_keyring=_try_receipt_keyring(), now=now,
+    )
+    transport.retry_response = {
+        **ticket_state["effect_contract"], "ticket_id": "T-RETRY", "attempt_id": "T-RETRY:2",
+        "attempt_number": 2, "fence": 2, "target_sha": "a" * 40,
+        "retry_permit_id": record["permit_id"], "replayed": False, "execute_allowed": True,
+    }
+    return effect, signer, transport, record
+
+
+def _effect_state(tmp_path, effect_id):
+    return json.loads((tmp_path / "effects" / f"{effect_id}.json").read_text())
+
+
+class _FakeClock:
+    def __init__(self, t):
+        self.t = t
+    def __call__(self):
+        return self.t
+
+
+def _use_clock(monkeypatch, clock):
+    """Replace the single L6 authority clock for this test only (auto-restored)."""
+    import core.gateway_retry_permit as grp
+    monkeypatch.setattr(grp, "DEFAULT_CLOCK", grp.NonDecreasingClock(clock))
+    return clock
+
+
+class _SlowGatewayTransport:
+    """Gateway accepts the permit, but ``elapse`` seconds pass before AIOS maps it."""
+    def __init__(self, inner, clock, elapse):
+        self.inner, self.clock, self.elapse = inner, clock, elapse
+    def status(self):
+        return self.inner.status()
+    def retry_effect(self, **kw):
+        response = self.inner.retry_effect(**kw)
+        self.clock.t += self.elapse
+        return response
+    @property
+    def retry_calls(self):
+        return self.inner.retry_calls
+
+
+def _retry(transport, tmp_path, effect, record, verifier):
+    return retry_gateway_effect(
+        transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+        actor="aios", provider="try.repair", retry_permit=record, verifier=verifier,
+        retry_keyring=RETRY_KEYRING,
+    )
+
+
+def _assert_unmapped(tmp_path, effect, record):
+    state = _effect_state(tmp_path, effect["effect_id"])
+    assert state["state"] == "UNKNOWN" and state["attempt"] == 1
+    assert record["retry_authorization_id"] not in state.get("consumed_retry_authorizations", [])
+    assert not (tmp_path / "gateway_retry_permits" / f"{record['permit_id']}.consumed.json").exists()
+    assert not list((tmp_path / "retry_authorizations").glob("*.consumed*"))
+
+
+def test_retry_permit_expired_at_301s_is_rejected_while_retry_authorization_is_still_valid(tmp_path, monkeypatch):
+    import time
+    from core.effect_authority import gateway_retry_dispatch
+    from core.mutation import TransitionError
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    auth = json.loads((tmp_path / "retry_authorizations" / f"{record['retry_authorization_id']}.json").read_text())
+    clock = _use_clock(monkeypatch, _FakeClock(now + 301))
+    assert record["expires_at"] == now + 300
+    assert auth["expires_at"] > clock.t                  # 900 s SoD authorization still valid
+    assert signer.verifier().verify_signature(record)    # signature alone is still valid
+    with pytest.raises(GatewayTransportError, match="expired"):
+        _retry(transport, tmp_path, effect, record, signer.verifier())
+    assert transport.retry_calls == 0                    # never reached Gateway
+    with pytest.raises(TransitionError, match="expired"):
+        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+                               transport.retry_response, record, verifier=signer.verifier(),
+                               retry_keyring=RETRY_KEYRING)
+    _assert_unmapped(tmp_path, effect, record)
+    # Control: same permit inside its window dispatches, so the refusal above is the expiry.
+    _use_clock(monkeypatch, _FakeClock(now + 299))
+    result = _retry(transport, tmp_path, effect, record, signer.verifier())
+    assert result["effect"]["state"] == "DISPATCHED" and transport.retry_calls == 1
+
+
+def test_transport_outlasting_permit_expiry_is_rejected_at_l6_mapping(tmp_path, monkeypatch):
+    """TOCTOU: valid when L2 checks, Gateway round-trip reaches expires_at, L6 maps afterwards."""
+    import time
+    from core.mutation import TransitionError
+    now = time.time()
+    effect, signer, inner, record = _issued_retry_permit(tmp_path, now)
+    clock = _use_clock(monkeypatch, _FakeClock(now + 10))
+    slow = _SlowGatewayTransport(inner, clock, elapse=290)          # lands exactly on expires_at
+    with pytest.raises(GatewayTransportError, match="could not be durably mapped") as exc:
+        _retry(slow, tmp_path, effect, record, signer.verifier())
+    assert isinstance(exc.value.__cause__, TransitionError) and "expired" in str(exc.value.__cause__)
+    assert slow.retry_calls == 1                                   # L2 pre-check passed; Gateway was called
+    _assert_unmapped(tmp_path, effect, record)
+    # Replaying the same permit afterwards cannot turn UNKNOWN into DISPATCHED.
+    with pytest.raises(GatewayTransportError, match="expired"):
+        _retry(slow, tmp_path, effect, record, signer.verifier())
+    assert slow.retry_calls == 1
+    _assert_unmapped(tmp_path, effect, record)
+
+
+def test_transport_completing_before_expiry_maps_the_attempt(tmp_path, monkeypatch):
+    import time
+    now = time.time()
+    effect, signer, inner, record = _issued_retry_permit(tmp_path, now)
+    clock = _use_clock(monkeypatch, _FakeClock(now + 10))
+    slow = _SlowGatewayTransport(inner, clock, elapse=289.999)     # mapping at expires_at - 0.001
+    result = _retry(slow, tmp_path, effect, record, signer.verifier())
+    assert result["effect"]["state"] == "DISPATCHED" and result["attempt_fence"] == 2
+    consumed = json.loads((tmp_path / "gateway_retry_permits" / f"{record['permit_id']}.consumed.json").read_text())
+    assert consumed["consumed_at"] == pytest.approx(now + 299.999)  # L6 decision instant
+
+
+def test_permit_expiring_between_mapping_check_and_durable_commit_is_refused(tmp_path, monkeypatch):
+    """Race between the mapping-time check and the commit: the deadline guard runs
+    under the mutation lock right before the journal write."""
+    import time
+    import core.effect_authority as ea
+    now = time.time()
+    effect, signer, inner, record = _issued_retry_permit(tmp_path, now)
+    clock = _use_clock(monkeypatch, _FakeClock(now + 299.5))
+    real_check = ea.GatewayRetryPermitVerifier.check
+    calls = []
+    def check_then_time_passes(self, permit):
+        used = real_check(self, permit)
+        calls.append(used)
+        if len(calls) == 2:                                        # after the L6 mapping-time check
+            clock.t = now + 300                                    # expires before the commit
+        return used
+    monkeypatch.setattr(ea.GatewayRetryPermitVerifier, "check", check_then_time_passes)
+    with pytest.raises(GatewayTransportError, match="expired before durable commit"):
+        _retry(inner, tmp_path, effect, record, signer.verifier())
+    assert inner.retry_calls == 1 and calls == [now + 299.5, now + 299.5]  # L2 pre-check, L6 check
+    _assert_unmapped(tmp_path, effect, record)
+
+
+def test_clock_rollback_during_transport_cannot_revive_an_expired_permit(tmp_path, monkeypatch):
+    import time
+    now = time.time()
+    effect, signer, inner, record = _issued_retry_permit(tmp_path, now)
+    clock = _use_clock(monkeypatch, _FakeClock(now + 301))
+    import core.gateway_retry_permit as grp
+    assert grp.authority_now() == now + 301                        # expiry observed
+    clock.t = now + 100                                            # NTP step / VM restore rolls wall clock back
+    assert grp.authority_now() == now + 301                        # non-decreasing
+    with pytest.raises(GatewayTransportError, match="expired"):
+        _retry(inner, tmp_path, effect, record, signer.verifier())
+    assert inner.retry_calls == 0
+    _assert_unmapped(tmp_path, effect, record)
+
+
+def test_caller_cannot_supply_time_or_clock(tmp_path, monkeypatch):
+    import inspect, time
+    from core.effect_authority import gateway_retry_dispatch
+    from core.gateway_retry_permit import GatewayRetryPermitVerifier
+    from core.mutation import TransitionError
+    for fn in (retry_gateway_effect, gateway_retry_dispatch, GatewayRetryPermitVerifier.check,
+               GatewayRetryPermitVerifier.verify, GatewayRetryPermitVerifier.__init__,
+               GatewayRetryPermitSigner.verifier):
+        params = inspect.signature(fn).parameters
+        assert "now" not in params and "clock" not in params, fn
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    _use_clock(monkeypatch, _FakeClock(now + 301))                 # authoritative time: expired
+    with pytest.raises(TypeError):
+        _retry_kw = dict(ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+                         actor="aios", provider="try.repair", retry_permit=record,
+                         verifier=signer.verifier(), retry_keyring=RETRY_KEYRING)
+        retry_gateway_effect(transport, **_retry_kw, now=now)
+    # A tampered verifier instance (overridden check / subclass) cannot choose the time at L6.
+    tampered = signer.verifier()
+    tampered.check = lambda permit: now + 1
+    tampered.verify = lambda permit: True
+    with pytest.raises(TransitionError, match="expired"):
+        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+                               transport.retry_response, record, verifier=tampered,
+                               retry_keyring=RETRY_KEYRING)
+    class Backdated(GatewayRetryPermitVerifier):
+        def check(self, permit):
+            return now + 1
+    sub = Backdated(signer.public_key_hex, signer.key_id)
+    with pytest.raises(TypeError):
+        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+                               transport.retry_response, record, verifier=sub,
+                               retry_keyring=RETRY_KEYRING)
+    with pytest.raises(TypeError):
+        _retry(transport, tmp_path, effect, record, sub)
+    assert transport.retry_calls == 0
+    _assert_unmapped(tmp_path, effect, record)
+
+
+def test_l2_and_l6_mapping_refuse_a_private_signer(tmp_path):
+    import time
+    from core.effect_authority import gateway_retry_dispatch
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    with pytest.raises(TypeError, match="public-key GatewayRetryPermitVerifier"):
+        retry_gateway_effect(
+            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+            actor="aios", provider="try.repair", retry_permit=record, verifier=signer,
+            retry_keyring=RETRY_KEYRING,
+        )
+    with pytest.raises(TypeError):
+        retry_gateway_effect(
+            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+            actor="aios", provider="try.repair", retry_permit=record, signer=signer,
+            retry_keyring=RETRY_KEYRING,
+        )
+    with pytest.raises(TypeError, match="public-key GatewayRetryPermitVerifier"):
+        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+                               transport.retry_response, record, verifier=signer,
+                               retry_keyring=RETRY_KEYRING)
+
+    class DuckVerifier:  # anything that merely has verify()/check() is not accepted either
+        def verify(self, *_a, **_k): return True
+        def check(self, *_a, **_k): return None
+    with pytest.raises(TypeError):
+        retry_gateway_effect(
+            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+            actor="aios", provider="try.repair", retry_permit=record, verifier=DuckVerifier(),
+            retry_keyring=RETRY_KEYRING,
+        )
+    assert transport.retry_calls == 0
+    assert _effect_state(tmp_path, effect["effect_id"])["state"] == "UNKNOWN"
+
+
+def test_retry_permit_issuance_exception_contract(tmp_path):
+    """Issuance refusals are GatewayRetryPermitError (L6), not GatewayTransportError (L2);
+    a missing Gateway ticket is an L2 transport error. Breaking change vs. the removed
+    prepare_gateway_retry_permit(), documented in contracts/PERMIT_LIFECYCLE.md."""
+    import time
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import core.gateway_effect_adapter as l2
+    _c, _p, effect, dispatched, request_digest, _rd, ticket_state = _gateway_retry_fixture(tmp_path)
+    assert not hasattr(l2, "prepare_gateway_retry_permit")
+    assert not issubclass(GatewayRetryPermitError, GatewayTransportError)
+    transport = _FakeGatewayRetryTransport(ticket_state=ticket_state)
+    with pytest.raises(GatewayTransportError, match="missing from durable status"):
+        gateway_ticket_snapshot(transport, "NO-SUCH-TICKET")
+    now = time.time()
+    receipt = _signed_try_preflight_receipt(
+        request_id=dispatched["attempt_id"], request_digest=request_digest,
+        repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now,
+    )
+    kwargs = dict(ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+                  actor="aios", operation_receipt=receipt, issuer="operator:test", reason="r",
+                  issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+                  signer=GatewayRetryPermitSigner(Ed25519PrivateKey.generate()),
+                  operation_keyring=_try_receipt_keyring(), now=now)
+    with pytest.raises(GatewayRetryPermitError, match="actor's UNKNOWN effect"):
+        issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"),
+                                   **{**kwargs, "actor": "intruder"})
+    with pytest.raises(TypeError):
+        issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"),
+                                   **{**kwargs, "signer": kwargs["signer"].verifier()})
+    with pytest.raises(GatewayRetryPermitError, match="snapshot must be a mapping"):
+        issue_gateway_retry_permit(ticket_state=None, **kwargs)

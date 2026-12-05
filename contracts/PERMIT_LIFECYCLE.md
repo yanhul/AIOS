@@ -201,7 +201,27 @@ Before declaring permit revocation implemented, AIOS MUST have tests demonstrati
 
 ## Gateway RetryPermit v5 (Gateway-backed effects only)
 
-A Gateway-backed `UNKNOWN` effect cannot use the generic `retry_dispatch()` path. The only permitted transition is `prepare_gateway_retry_permit()` followed by `retry_gateway_effect()` and the atomic AIOS mapping boundary.
+A Gateway-backed `UNKNOWN` effect cannot use the generic `retry_dispatch()` path. The only permitted transition is L6 `core.gateway_retry_authority.issue_gateway_retry_permit()` (fed by the L2 query `gateway_ticket_snapshot()`), followed by L2 `retry_gateway_effect()` and the atomic L6 mapping boundary `effect_authority.gateway_retry_dispatch()`.
+
+Ownership: only L6 holds the issuer secret and the Ed25519 `GatewayRetryPermitSigner`. L2 and the mapping boundary accept only a public-key `GatewayRetryPermitVerifier` (`signer.verifier()`); passing a signer or any other object raises `TypeError`.
+
+Validity: a permit is valid only while `issued_at - MAX_CLOCK_SKEW_SECONDS (30) <= now < expires_at`, with finite numeric timestamps, `expires_at > issued_at` and lifetime `<= MAX_PERMIT_TTL_SECONDS (300)`. The window is half-open: at `now == expires_at` the permit is already invalid. It is checked independently of the 900 s retry authorization:
+
+1. L2 `retry_gateway_effect()` — advisory fail-fast check before the permit is sent to Gateway.
+2. L6 `gateway_retry_dispatch()` — the one authoritative signature+window check, with the clock read *at mapping time* (`now = pinned.check(stored_permit)`). The same `now` is used for the retry-authorization check and `consumed_at`. L2 hands down no timestamp or clock, so Gateway/transport latency past `expires_at` is rejected.
+3. Deadline guard `_expect_permit_unexpired` — re-reads only the clock under the L5 mutation lock immediately before the journal write and refuses if `now >= expires_at`.
+
+Any refusal leaves the effect `UNKNOWN`, the retry authorization and the permit unconsumed; a replay of an expired permit is refused at step 1 before transport.
+
+Residual race: after step 3 passes, the durable journal write/fsync/rename still takes time, so the commit can complete up to that duration after `expires_at`. Semantics: the permit was valid at the recorded decision instant (`consumed_at`) and at the start of the locked commit. This cannot be removed without a commit-time clock inside the journal protocol.
+
+Clock: one process-wide authority clock, `gateway_retry_permit.DEFAULT_CLOCK` (a `NonDecreasingClock` over `time.time`), read through `authority_now()` for issuance (`issued_at`, `reconciled_at` when `now` is omitted) and for every validity decision. No API takes a `now` or `clock` for validity (`check()`, `verify()`, `retry_gateway_effect()`, `gateway_retry_dispatch()`, `GatewayRetryPermitVerifier(...)`). L6 accepts only the exact `GatewayRetryPermitVerifier` type and rebuilds it from `public_key_hex`/`key_id`, so subclasses or overridden instance methods do not take part. Tests replace the clock with `monkeypatch.setattr(gateway_retry_permit, "DEFAULT_CLOCK", NonDecreasingClock(fake))`; `authority_now()` refuses any replacement that is not a `NonDecreasingClock`. In-process code can still rebind module globals; that is not a security boundary.
+
+Clock model: permit timestamps are wall-clock epoch seconds, so a monotonic clock cannot be compared with them. `NonDecreasingClock` is a wall clock with a process-local high-water mark, updated under a lock (concurrent callers never observe a decrease). Rollback inside a process cannot revive a permit; rollback across a restart is NOT covered (high-water not persisted). A forward jump is honoured and sticks until the wall clock catches up: permits look expired and newly issued ones are refused (fail closed, availability loss). A failing source or a non-finite/non-numeric value raises `GatewayRetryPermitInvalid` (verify → `False`) and leaves the high-water unchanged.
+
+Not covered here (BLOCKED with the trust model, F-03/F-04): the verifier public key is still supplied by the caller rather than pinned in deployment configuration.
+
+Migration (breaking): `prepare_gateway_retry_permit(transport, ticket=..., ...)` was removed from `core.gateway_effect_adapter`. Call `issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, ticket), ticket=..., ...)`. Issuance refusals now raise `GatewayRetryPermitError` (not a `GatewayTransportError` subclass); a missing ticket in Gateway status still raises `GatewayTransportError`. `retry_gateway_effect(..., signer=..., now=...)` and `gateway_retry_dispatch(..., signer=..., now=...)` became `verifier=` with no `now` parameter; there is no time injection in the API (see Clock above). No in-repository production caller used the removed API.
 
 The preparation step requires: (1) a pre-POST persisted TRY request binding on the current attempt; (2) a valid HMAC-signed TRY operation receipt matching request ID, digest, repository, target SHA and attempt; (3) the receipt's exact `FAILED / NOT_SUBMITTED` classification, currently limited to local provider configuration preflight failures; (4) the exact prior Gateway attempt/fence/receipt digest from Gateway's durable status; and (5) a separate issuer approval from the deployment-pinned retry issuer keyring. `UNKNOWN`, provider HTTP failures, timeouts, `COMPLETED`, and malformed receipts cannot produce a permit.
 
