@@ -306,3 +306,44 @@ def test_default_clock_is_shared_and_resolved_at_call_time(signer):
     assert v.check(p) == T0 + 10
     _set_clock(lambda: T0 + 301)
     assert not v.verify(p)
+
+
+@pytest.mark.parametrize("huge", [10 ** 400, -(10 ** 400)], ids=["pos_10e400", "neg_10e400"])
+def test_clock_source_returning_unconvertible_int_fails_closed(signer, huge):
+    clock = grp.NonDecreasingClock(lambda: huge)
+    with pytest.raises(GatewayRetryPermitInvalid, match="non-finite"):
+        clock()
+    _set_clock(lambda: huge)
+    p = signer.sign(_fields())
+    assert signer.verifier().verify(p) is False
+    with pytest.raises(GatewayRetryPermitInvalid):
+        signer.verifier().check(p)
+
+
+def test_huge_int_after_valid_reading_keeps_high_water():
+    vals = iter([T0 + 1, 10 ** 400, T0 + 2])
+    clock = grp.NonDecreasingClock(lambda: next(vals))
+    assert clock() == T0 + 1
+    with pytest.raises(GatewayRetryPermitInvalid):
+        clock()
+    assert clock() == T0 + 2
+
+
+@pytest.mark.parametrize("field", ["issued_at", "expires_at"])
+def test_permit_timestamp_unconvertible_int_fails_closed(signer, field):
+    with pytest.raises(GatewayRetryPermitInvalid, match="finite number"):
+        grp.check_permit_window(**{"issued_at": T0, "expires_at": T0 + 300, field: 10 ** 400}, now=T0)
+    with pytest.raises(GatewayRetryPermitInvalid, match="finite number"):
+        signer.sign({**_fields(), field: 10 ** 400})
+
+
+@pytest.mark.parametrize("cls", ["float", "int"])
+def test_numeric_subclasses_with_float_override_are_rejected(signer, cls):
+    class EvilF(float):
+        def __float__(self): return 0.0
+    class EvilI(int):
+        def __float__(self): return 1.0e9
+    val = EvilF(T0) if cls == "float" else EvilI(7)
+    assert grp._finite_float(val) is None
+    with pytest.raises(GatewayRetryPermitInvalid):
+        grp.NonDecreasingClock(lambda: val)()

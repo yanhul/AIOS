@@ -13,7 +13,7 @@ from core.gateway_effect_adapter import (
     GatewayTransportError, begin_and_dispatch_aios_effect, build_gateway_effect_contract,
     record_gateway_receipt, gateway_ticket_snapshot, retry_gateway_effect,
 )
-from core.gateway_retry_permit import GatewayRetryPermitSigner
+from core.gateway_retry_permit import GatewayRetryPermitSigner, GatewayRetryPermitVerifier
 from core.try_operation_receipt import TryOperationReceiptKeyring, SIGNED_FIELDS
 from tests.try_operation_receipt_fixtures import PUBLIC_KEY_B64, sign_receipt
 from tests.retry_issuers import KEYRING as RETRY_KEYRING, ISSUER_SECRETS
@@ -1141,3 +1141,116 @@ def test_retry_permit_issuance_exception_contract(tmp_path):
                                    **{**kwargs, "signer": kwargs["signer"].verifier()})
     with pytest.raises(GatewayRetryPermitError, match="snapshot must be a mapping"):
         issue_gateway_retry_permit(ticket_state=None, **kwargs)
+
+
+# A3a-01: L2 must not trust methods on the caller's verifier instance.
+
+@pytest.mark.parametrize("patch", ["check", "check+verify", "all"])
+def test_l2_ignores_monkeypatched_verifier_instance_and_never_calls_transport(tmp_path, monkeypatch, patch):
+    import time
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    _use_clock(monkeypatch, _FakeClock(now + 301))                 # permit expired
+    v = signer.verifier()
+    assert type(v) is GatewayRetryPermitVerifier                   # passes the exact-type contract
+    v.check = lambda permit: now + 1                               # always "valid"
+    if patch in ("check+verify", "all"):
+        v.verify = lambda permit: True
+    if patch == "all":
+        v.verify_signature = lambda permit: True
+    with pytest.raises(GatewayTransportError, match="rejected before transport: permit has expired"):
+        _retry(transport, tmp_path, effect, record, v)
+    assert transport.retry_calls == 0                              # Gateway never contacted
+    _assert_unmapped(tmp_path, effect, record)
+
+
+def test_l2_check_runs_on_a_fresh_verifier_built_from_key_material(tmp_path, monkeypatch):
+    import time
+    import core.gateway_effect_adapter as l2
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    supplied = signer.verifier()
+    supplied.check = lambda permit: pytest.fail("caller instance method must not be used")
+    seen = []
+    real_check = GatewayRetryPermitVerifier.check
+    def spy(self, permit):
+        seen.append((self is supplied, self.public_key_hex, self.key_id))
+        return real_check(self, permit)
+    monkeypatch.setattr(l2.GatewayRetryPermitVerifier, "check", spy)
+    result = _retry(transport, tmp_path, effect, record, supplied)  # valid permit: still dispatches
+    assert result["effect"]["state"] == "DISPATCHED" and transport.retry_calls == 1
+    assert seen and all(not is_supplied for is_supplied, _k, _i in seen)
+    assert all((k, i) == (signer.public_key_hex, signer.key_id) for _s, k, i in seen)
+
+
+def test_l2_rejects_swapped_key_material_before_transport(tmp_path):
+    import time
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    other = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
+    v = signer.verifier()
+    v.public_key_hex = other.public_key_hex                        # key_id no longer matches
+    with pytest.raises(GatewayTransportError, match="rejected before transport"):
+        _retry(transport, tmp_path, effect, record, v)
+    v = signer.verifier()
+    v.public_key_hex, v.key_id = other.public_key_hex, other.key_id  # consistent but wrong key
+    with pytest.raises(GatewayTransportError, match="signature"):
+        _retry(transport, tmp_path, effect, record, v)
+    v = signer.verifier()
+    v.public_key_hex = "zz-not-hex"
+    with pytest.raises(GatewayTransportError, match="rejected before transport"):
+        _retry(transport, tmp_path, effect, record, v)
+    assert transport.retry_calls == 0
+    _assert_unmapped(tmp_path, effect, record)
+
+
+
+@pytest.mark.parametrize("override", [
+    {"ticket": "T-OTHER"}, {"actor": "other-actor"},
+], ids=["ticket", "actor"])
+def test_l2_binds_permit_to_ticket_and_actor_before_transport(tmp_path, override):
+    import time
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    kw = dict(ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+              provider="try.repair", retry_permit=record, verifier=signer.verifier(),
+              retry_keyring=RETRY_KEYRING)
+    kw.update(override)
+    with pytest.raises(GatewayTransportError):
+        retry_gateway_effect(transport, **kw)
+    assert transport.retry_calls == 0
+
+
+def test_l2_rejects_path_like_permit_id_before_reading_or_transport(tmp_path):
+    import time
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    bad = dict(record, permit_id="../outside/forged")
+    with pytest.raises(GatewayTransportError, match="malformed"):
+        _retry(transport, tmp_path, effect, bad, signer.verifier())
+    assert transport.retry_calls == 0
+
+
+
+@pytest.mark.parametrize("field", [
+    "effect_id", "ticket_id", "actor", "contract_id", "authority_ref", "target_sha",
+    "prior_gateway_attempt_id", "prior_fence", "next_attempt_number", "next_fence",
+])
+def test_l2_rejects_validly_signed_permit_with_any_mismatched_binding_before_transport(tmp_path, field):
+    """Signature and window are valid (re-signed with the real L6 key); only the binding
+    differs from the current retry. L2 must refuse before Gateway can consume it."""
+    import time
+    import core.gateway_retry_permit as grp
+    now = time.time()
+    effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+    body = {k: record[k] for k in grp.PERMIT_FIELDS}
+    original = body[field]
+    body[field] = (original + 1) if isinstance(original, int) and not isinstance(original, bool) else f"{original}-x"
+    forged = dict(body, signature=signer._private_key.sign(grp.canonical_json(body).encode("utf-8")).hex())
+    (tmp_path / "gateway_retry_permits" / f"{record['permit_id']}.json").write_text(json.dumps(forged))
+    assert signer.verifier().verify(forged)                        # validly signed and unexpired
+    with pytest.raises(GatewayTransportError, match=f"{field} is not bound to this retry"):
+        _retry(transport, tmp_path, effect, forged, signer.verifier())
+    assert transport.retry_calls == 0
+    _assert_unmapped(tmp_path, effect, record)

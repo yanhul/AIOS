@@ -30,10 +30,23 @@ class GatewayRetryPermitInvalid(ValueError):
     """RetryPermit is malformed, unsigned, outside its validity window or not yet valid."""
 
 
+def _finite_float(value: object) -> float | None:
+    """float(value) if it is a finite real number, else None. Never raises:
+    ints too large for a float (OverflowError) are treated as non-finite."""
+    if type(value) not in (int, float):     # exact types: no bool, no __float__ overrides
+        return None
+    try:
+        result = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
 def _finite_time(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    result = _finite_float(value)
+    if result is None:
         raise GatewayRetryPermitInvalid(f"{name} must be a finite number")
-    return float(value)
+    return result
 
 
 class NonDecreasingClock:
@@ -73,10 +86,11 @@ class NonDecreasingClock:
                 value = self._source()
             except Exception as exc:  # fail closed on any source failure
                 raise GatewayRetryPermitInvalid(f"clock source failed: {exc!r}; now must be a finite number") from exc
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            current = _finite_float(value)
+            if current is None:
                 raise GatewayRetryPermitInvalid("clock returned a non-finite time; now must be a finite number")
-            if value > self._high_water:
-                self._high_water = float(value)
+            if current > self._high_water:
+                self._high_water = current
             return self._high_water
 
 

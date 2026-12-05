@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -393,8 +394,8 @@ def retry_gateway_effect(
     if current.get("state") != "UNKNOWN" or current.get("actor") != actor:
         raise GatewayTransportError("Gateway retry requires the actor's current UNKNOWN effect")
     permit_id = retry_permit.get("permit_id") if isinstance(retry_permit, Mapping) else None
-    if not isinstance(permit_id, str):
-        raise GatewayTransportError("Gateway retry permit ID is missing")
+    if not isinstance(permit_id, str) or not re.fullmatch(r"GRP-[0-9a-f]{32}", permit_id):
+        raise GatewayTransportError("Gateway retry permit ID is missing or malformed")
     permit_path = os.path.join(aios_dir, "gateway_retry_permits", permit_id + ".json")
     try:
         with open(permit_path, "r", encoding="utf-8") as fh:
@@ -403,10 +404,32 @@ def retry_gateway_effect(
         raise GatewayTransportError("Gateway retry permit is not persisted in AIOS") from exc
     if canonical_json(persisted) != canonical_json(dict(retry_permit)):
         raise GatewayTransportError("Gateway retry permit is not the exact signed AIOS record")
+    # Security check uses a verifier rebuilt from the supplied key material only:
+    # the exact-type check above is an API contract, not protection against a
+    # caller patching methods on the instance (e.g. ``verifier.check = ...``).
     try:
-        verifier.check(persisted)
-    except GatewayRetryPermitInvalid as exc:
+        pinned = GatewayRetryPermitVerifier(verifier.public_key_hex, verifier.key_id)
+        pinned.check(persisted)
+    except (GatewayRetryPermitInvalid, ValueError) as exc:
         raise GatewayTransportError(f"Gateway retry permit rejected before transport: {exc}") from exc
+    # Bind the permit to this exact retry before Gateway can consume it: every
+    # field L6 binds at mapping that is already known here must match now
+    # (next_attempt_id only exists in Gateway's response and is bound by L6).
+    try:
+        expected = {
+            "effect_id": effect_id, "ticket_id": ticket, "actor": actor,
+            "contract_id": current["contract_id"], "authority_ref": current["permit_id"],
+            "target_sha": current.get("target_sha"),
+            "prior_gateway_attempt_id": current.get("gateway_attempt_id"),
+            "prior_fence": current.get("attempt_fence"),
+            "next_attempt_number": int(current["attempt"]) + 1,
+            "next_fence": int(current["attempt_fence"]) + 1,
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise GatewayTransportError("current UNKNOWN effect lacks Gateway retry binding fields") from exc
+    for key, value in expected.items():
+        if persisted.get(key) != value or type(persisted.get(key)) is bool:
+            raise GatewayTransportError(f"Gateway retry permit {key} is not bound to this retry")
     response = transport.retry_effect(ticket=ticket, retry_permit=persisted)
     if response.get("effect_id") != effect_id or response.get("ticket_id") != ticket:
         raise GatewayTransportError("Gateway retry response effect/ticket mismatch")
