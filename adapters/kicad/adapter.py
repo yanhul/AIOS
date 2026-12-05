@@ -14,7 +14,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from adapters.bounded_process import OutputLimitExceeded, output_limit_error, run_bounded, timeout_error
+from adapters.bounded_process import OutputLimitExceeded, output_limit_error, provider_env, run_bounded, timeout_error
 
 from core.runtime import ProviderReceipt
 from core.provider_authority import ProviderReceiptSigner, authenticate_receipt
@@ -167,6 +167,7 @@ class KicadAdapter:
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_output_bytes,
                 cwd=str(root),
+                env=provider_env(),
             )
         except subprocess.TimeoutExpired as exc:
             raise timeout_error("KiCad CLI timed out; effect outcome requires reconciliation", exc) from exc
