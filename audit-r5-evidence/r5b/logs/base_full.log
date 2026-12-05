@@ -1,0 +1,235 @@
+........................................................................ [  4%]
+........................................................................ [  8%]
+........................................................................ [ 12%]
+..................................................ss..................s. [ 16%]
+........................................................................ [ 20%]
+........................................................................ [ 24%]
+........................................................................ [ 28%]
+........................................................................ [ 33%]
+........................................................................ [ 37%]
+........................................................................ [ 41%]
+.......................F...F.F...F....F................................. [ 45%]
+....................................................FF.................. [ 49%]
+........................................................................ [ 53%]
+........................................................................ [ 57%]
+........................................................................ [ 61%]
+........................................................................ [ 66%]
+.....................................................................s.. [ 70%]
+..s..........ss......................................................... [ 74%]
+.................................................s...................... [ 78%]
+........................................................................ [ 82%]
+........................................................................ [ 86%]
+...................................F.ssssssssssssssss................... [ 90%]
+........................................................................ [ 95%]
+........................................................................ [ 99%]
+...............                                                          [100%]
+=================================== FAILURES ===================================
+_____ test_ipc_objects_of_one_execution_are_invisible_to_a_concurrent_one ______
+
+tmp_path = PosixPath('/srv/r5/pt-base/test_ipc_objects_of_one_execut0')
+
+    @sandbox
+    def test_ipc_objects_of_one_execution_are_invisible_to_a_concurrent_one(tmp_path):
+        """Audit #1: SysV shm/msg and POSIX mqueues were shared with the host and every other run."""
+        pa, _, ta = _execution(tmp_path, IPC_A, wait=False)
+        try:
+>           assert pa.stdout.readline().strip() == "A-READY", pa.stderr.read()[-500:]
+E           AssertionError: AIOS-ISOLATION-FAILED: candidate setup failed: [Errno 13] Permission denied: '/srv/r5/pt-base/test_ipc_objects_of_one_execut0/aios-repair-tests-i0x0705h/repo'
+E             
+E           assert '' == 'A-READY'
+E             
+E             - A-READY
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_f7_02_run_isolation.py:462: AssertionError
+__ test_pid_and_memory_limits_contain_one_execution_without_starving_another ___
+
+tmp_path = PosixPath('/srv/r5/pt-base/test_pid_and_memory_limits_con0')
+
+    @sandbox
+    def test_pid_and_memory_limits_contain_one_execution_without_starving_another(tmp_path):
+        """Bounded: one execution is capped at 64 pids / 256 MiB inside its own cgroup; a concurrent
+        execution still forks freely."""
+        pa, _, _ = _execution(tmp_path, HOG, limits={"pids": 64, "memory_bytes": 256 * 1024 ** 2}, wait=False)
+        time.sleep(2)
+        probe = ("import os\nok = 0\nfor _ in range(20):\n    pid = os.fork()\n    if pid == 0:\n        os._exit(0)\n"
+                 "    os.waitpid(pid, 0); ok += 1\nprint(ok)\n")
+        rc, out, err, _ = _execution(tmp_path, probe)
+        out_a, err_a = pa.communicate(timeout=120)
+>       assert rc == 0 and out == "20", (out, err)
+E       AssertionError: ('', "AIOS-ISOLATION-FAILED: candidate setup failed: [Errno 13] Permission denied: '/srv/r5/pt-base/test_pid_and_memory_limits_con0/aios-repair-tests-vfsrvawg/repo'")
+E       assert (125 == 0)
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_f7_02_run_isolation.py:567: AssertionError
+________ test_non_ascii_and_space_mount_points_are_remounted_read_only _________
+
+tmp_path = PosixPath('/srv/r5/pt-base/test_non_ascii_and_space_mount0')
+
+    @sandbox
+    def test_non_ascii_and_space_mount_points_are_remounted_read_only(tmp_path):
+        """Audit #8: a non-ASCII host mount point made every sandboxed run fail (mountinfo mis-decoded)."""
+        points = [Path(f"/mnt/aios-é-{os.getpid()}"), Path(f"/mnt/aios sp {os.getpid()}")]
+        mounted = []
+        try:
+            for pt in points:
+                pt.mkdir(parents=True)
+                subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=1777", "aios-test", str(pt)], check=True)
+                mounted.append(pt)
+            code = ("import os, sys\nfor p in sys.argv[1:]:\n    try:\n        open(os.path.join(p, 'x'), 'w')\n"
+                    "        print('WRITABLE')\n    except OSError as e:\n        print(e.errno)\n")
+            rc, out, err, _ = _execution(tmp_path, code.replace("sys.argv[1:]", repr([str(p) for p in points])))
+>           assert rc == 0 and out.split() == ["30", "30"], (rc, out, err)  # EROFS
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: (125, '', "AIOS-ISOLATION-FAILED: candidate setup failed: [Errno 13] Permission denied: '/srv/r5/pt-base/test_non_ascii_and_space_mount0/aios-repair-tests-xihbizvq/repo'")
+E           assert (125 == 0)
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_f7_02_run_isolation.py:595: AssertionError
+__ test_helper_refuses_an_execution_whose_lease_is_missing_reused_or_foreign ___
+
+tmp_path = PosixPath('/srv/r5/pt-base/test_helper_refuses_an_executi0')
+
+    @sandbox
+    def test_helper_refuses_an_execution_whose_lease_is_missing_reused_or_foreign(tmp_path):
+        """F2 at the execution boundary: the helper consumes the lease; a crash after consume never allows
+        a second launch with the same UID, and an unleased or foreign UID never runs."""
+        runner = _launcher()
+        tok = ri.secrets.token_hex(16)
+        uid = runner._lease_ids([tok])[0]
+        rc, out, _, _ = _execution(tmp_path, "print('RAN')", uid=uid, token=tok)
+>       assert rc == 0 and out == "RAN"
+E       assert (125 == 0)
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_f7_02_run_isolation.py:667: AssertionError
+___ test_sweep_never_touches_the_cgroup_of_a_concurrently_running_execution ____
+
+tmp_path = PosixPath('/srv/r5/pt-base/test_sweep_never_touches_the_c0')
+
+    @sandbox
+    def test_sweep_never_touches_the_cgroup_of_a_concurrently_running_execution(tmp_path):
+        pa, _, _ = _execution(tmp_path, "import time\nprint('UP', flush=True)\ntime.sleep(5)\nprint('DONE')", wait=False)
+>       assert pa.stdout.readline().strip() == "UP"
+E       AssertionError: assert '' == 'UP'
+E         
+E         - UP
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_f7_02_run_isolation.py:743: AssertionError
+__________ test_cleanup_is_verified_after_every_outcome[signer-crash] __________
+
+repo_factory = <function repo_factory.<locals>.make at 0x7f7b7520db20>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f7b755efd90>
+tmp_path = PosixPath('/srv/r5/pt-base/test_cleanup_is_verified_after6')
+scenario = 'signer-crash'
+
+    @pytest.mark.parametrize("scenario", ["pass", "fail", "unknown-white-box", "timeout", "worker-crash",
+                                          "oracle-crash", "signer-crash", "partial-init"])
+    def test_cleanup_is_verified_after_every_outcome(repo_factory, monkeypatch, tmp_path, scenario):
+        t_start = time.time()
+        extra = {"tests/test_calc.py": "def test_x():\n    assert True\n"} if scenario == "unknown-white-box" else None
+        repo = repo_factory(extra=extra)
+        files = {"pass": {"calc.py": FIXED}, "fail": {"calc.py": BUGGY + "\n"},
+                 "timeout": {"calc.py": "import time\ndef add(a, b):\n    time.sleep(60)\n" + FIXED[FIXED.index("def div"):]},
+                 "worker-crash": {"calc.py": "import ctypes\nctypes.string_at(0)\n"}}.get(
+            scenario, {"calc.py": FIXED})
+        if scenario == "oracle-crash":
+            _limits(monkeypatch, "ORACLE_LIMITS", memory_bytes=8 * 1024 * 1024)
+        if scenario == "signer-crash":
+            real = io.spawn_signer
+            monkeypatch.setattr(io, "spawn_signer", lambda p, i, req, timeout=300: real(
+                p, i, req, timeout) if req.get("preflight") else real(p, i, {**req, "run_id": "crash"}, timeout))
+        if scenario == "partial-init":
+            monkeypatch.setattr(io, "install_worker_files", lambda d: (_ for _ in ()).throw(RuntimeError("boom")))
+        try:
+            out, _, _ = sup.e2e(repo, files, work_parent=str(tmp_path), timeout=5)
+        except RuntimeError:
+            assert scenario == "partial-init"
+            out = None
+        if out is not None:
+            assert out["cleanup"]["clean"] is True, out["cleanup"]
+            if scenario == "pass":
+                assert out["attestation"]["statement"]["status"] == "PASS"
+            elif scenario == "fail":
+                assert out["attestation"]["statement"]["status"] == "FAIL"
+            else:
+                assert "attestation" not in out, out
+        assert os.listdir(tmp_path) == [], f"residue after {scenario}: {os.listdir(tmp_path)}"
+        assert os.listdir(repo.top / "blockers") == []
+>       assert sup.uid_processes(sup.leased_since(t_start)) == ""
+E       AssertionError: assert '26296 [python3.13] <defunct>' == ''
+E         
+E         + 26296 [python3.13] <defunct>
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_f7_audit_remediation.py:894: AssertionError
+__________ test_cleanup_is_verified_after_every_outcome[partial-init] __________
+
+repo_factory = <function repo_factory.<locals>.make at 0x7f7b748f27a0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f7b755efcb0>
+tmp_path = PosixPath('/srv/r5/pt-base/test_cleanup_is_verified_after7')
+scenario = 'partial-init'
+
+    @pytest.mark.parametrize("scenario", ["pass", "fail", "unknown-white-box", "timeout", "worker-crash",
+                                          "oracle-crash", "signer-crash", "partial-init"])
+    def test_cleanup_is_verified_after_every_outcome(repo_factory, monkeypatch, tmp_path, scenario):
+        t_start = time.time()
+        extra = {"tests/test_calc.py": "def test_x():\n    assert True\n"} if scenario == "unknown-white-box" else None
+        repo = repo_factory(extra=extra)
+        files = {"pass": {"calc.py": FIXED}, "fail": {"calc.py": BUGGY + "\n"},
+                 "timeout": {"calc.py": "import time\ndef add(a, b):\n    time.sleep(60)\n" + FIXED[FIXED.index("def div"):]},
+                 "worker-crash": {"calc.py": "import ctypes\nctypes.string_at(0)\n"}}.get(
+            scenario, {"calc.py": FIXED})
+        if scenario == "oracle-crash":
+            _limits(monkeypatch, "ORACLE_LIMITS", memory_bytes=8 * 1024 * 1024)
+        if scenario == "signer-crash":
+            real = io.spawn_signer
+            monkeypatch.setattr(io, "spawn_signer", lambda p, i, req, timeout=300: real(
+                p, i, req, timeout) if req.get("preflight") else real(p, i, {**req, "run_id": "crash"}, timeout))
+        if scenario == "partial-init":
+            monkeypatch.setattr(io, "install_worker_files", lambda d: (_ for _ in ()).throw(RuntimeError("boom")))
+        try:
+            out, _, _ = sup.e2e(repo, files, work_parent=str(tmp_path), timeout=5)
+        except RuntimeError:
+            assert scenario == "partial-init"
+            out = None
+        if out is not None:
+            assert out["cleanup"]["clean"] is True, out["cleanup"]
+            if scenario == "pass":
+                assert out["attestation"]["statement"]["status"] == "PASS"
+            elif scenario == "fail":
+                assert out["attestation"]["statement"]["status"] == "FAIL"
+            else:
+                assert "attestation" not in out, out
+        assert os.listdir(tmp_path) == [], f"residue after {scenario}: {os.listdir(tmp_path)}"
+        assert os.listdir(repo.top / "blockers") == []
+>       assert sup.uid_processes(sup.leased_since(t_start)) == ""
+E       AssertionError: assert '26389 [python3.13] <defunct>' == ''
+E         
+E         + 26389 [python3.13] <defunct>
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_f7_audit_remediation.py:894: AssertionError
+__________________ test_untrusted_symlink_to_sudo_is_rejected __________________
+
+tmp_path = PosixPath('/srv/r5/pt-base/test_untrusted_symlink_to_sudo0')
+
+    @pytest.mark.skipif(not LINUX, reason="Linux path trust")
+    def test_untrusted_symlink_to_sudo_is_rejected(tmp_path):
+        link = tmp_path / "sudo"
+        os.symlink("/usr/bin/sudo", link)
+>       with pytest.raises(IsolationError):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE IsolationError
+
+/tmp/claude-0/s/235271638641/scratchpad/base/tests/test_minimind_key_isolation.py:125: Failed
+=============================== warnings summary ===============================
+../../../tmp/claude-0/s/235271638641/scratchpad/base/tests/test_kicad_adapter.py:271
+  /tmp/claude-0/s/235271638641/scratchpad/base/tests/test_kicad_adapter.py:271: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.integration
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_f7_02_run_isolation.py::test_ipc_objects_of_one_execution_are_invisible_to_a_concurrent_one
+FAILED tests/test_f7_02_run_isolation.py::test_pid_and_memory_limits_contain_one_execution_without_starving_another
+FAILED tests/test_f7_02_run_isolation.py::test_non_ascii_and_space_mount_points_are_remounted_read_only
+FAILED tests/test_f7_02_run_isolation.py::test_helper_refuses_an_execution_whose_lease_is_missing_reused_or_foreign
+FAILED tests/test_f7_02_run_isolation.py::test_sweep_never_touches_the_cgroup_of_a_concurrently_running_execution
+FAILED tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[signer-crash]
+FAILED tests/test_f7_audit_remediation.py::test_cleanup_is_verified_after_every_outcome[partial-init]
+FAILED tests/test_minimind_key_isolation.py::test_untrusted_symlink_to_sudo_is_rejected
+8 failed, 1711 passed, 24 skipped, 1 warning in 344.32s (0:05:44)

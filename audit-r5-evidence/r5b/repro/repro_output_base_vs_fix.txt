@@ -1,0 +1,28 @@
+=== base
+REPRO R5-F7-01 caller keyring, no deployment anchor: CODE-LEVEL VULNERABLE (signature + every binding accepted with the caller's key; stopped only by final gate F7-RT-01: execution attestation is self-asserted by the runn)
+REPRO R5-F7-01 no caller keyring, no deployment anchor: REJECTED TestEvidenceUnknown: no independent test-runner trust anchor configured; test status is UNKNOWN
+REPRO R5-F7-01 attacker attestation vs deployment anchor: REJECTED TestEvidenceUnknown: test attestation key is not registered
+REPRO R5-F7-01 reconcile_repair forwards a runner keyring: VULNERABLE (test_runner_keyring param)
+REPRO AUTH-CLOCK-01 observe(now=old) on expired receipt: VULNERABLE OBSERVED_SUCCESS
+REPRO AUTH-CLOCK-01 observe() on expired receipt (L6 clock): REJECTED ProviderAuthenticationError: provider receipt has expired
+REPRO AUTH-CLOCK-01 issue_retry_authorization(now=old) caller-chosen issuance time: VULNERABLE issued_at=1793852948
+REPRO AUTH-CLOCK-01 retry_dispatch(now=old) on expired authorization: VULNERABLE DISPATCHED
+REPRO AUTH-CLOCK-01 retry_dispatch() on expired authorization (L6 clock): REJECTED TransitionError: retry requires UNKNOWN effect, got DISPATCHED
+REPRO AUTH-CLOCK-01 verify_try_operation_receipt(now=old) on expired receipt: VULNERABLE proven_not_submitted=True
+REPRO AUTH-CLOCK-01 verify_try_operation_receipt() on expired receipt (L6 clock): REJECTED TryOperationReceiptError: TRY operation receipt is expired or issued in the future
+REPRO AUTH-CLOCK-01 reconcile_repair(now=): VULNERABLE (caller clock decided validity: ProviderAuthenticationError provider receipt has expired)
+6 passed in 0.47s
+=== fix
+REPRO R5-F7-01 caller keyring, no deployment anchor: REJECTED TypeError verify_test_attestation() got an unexpected keyword argument 'keyring'
+REPRO R5-F7-01 no caller keyring, no deployment anchor: REJECTED TestEvidenceUnknown: no independent test-runner trust anchor configured; test status is UNKNOWN
+REPRO R5-F7-01 attacker attestation vs deployment anchor: REJECTED TestEvidenceUnknown: test attestation key is not registered
+REPRO R5-F7-01 reconcile_repair forwards a runner keyring: REJECTED (no param)
+REPRO AUTH-CLOCK-01 observe(now=old) on expired receipt: REJECTED TypeError observe() got an unexpected keyword argument 'now'
+REPRO AUTH-CLOCK-01 observe() on expired receipt (L6 clock): REJECTED ProviderAuthenticationError: provider receipt has expired
+REPRO AUTH-CLOCK-01 issue_retry_authorization(now=old) caller-chosen issuance time: REJECTED TypeError issue_retry_authorization() got an unexpected keyword argument 'now'
+REPRO AUTH-CLOCK-01 retry_dispatch(now=old) on expired authorization: REJECTED TypeError retry_dispatch() got an unexpected keyword argument 'now'
+REPRO AUTH-CLOCK-01 retry_dispatch() on expired authorization (L6 clock): REJECTED TransitionError: retry authorization has expired
+REPRO AUTH-CLOCK-01 verify_try_operation_receipt(now=old) on expired receipt: REJECTED TypeError verify_try_operation_receipt() got an unexpected keyword argument 'now'
+REPRO AUTH-CLOCK-01 verify_try_operation_receipt() on expired receipt (L6 clock): REJECTED TryOperationReceiptError: TRY operation receipt is expired or issued in the future
+REPRO AUTH-CLOCK-01 reconcile_repair(now=): REJECTED TypeError reconcile_repair() got an unexpected keyword argument 'now'
+6 passed in 0.43s

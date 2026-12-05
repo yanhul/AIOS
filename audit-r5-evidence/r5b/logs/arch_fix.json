@@ -1,0 +1,28 @@
+{
+  "baselined_count": 3,
+  "finding_count": 3,
+  "findings": [
+    {
+      "detail": "L2 imports L6 core.provider_authority.ProviderReceiptSigner",
+      "line": 17,
+      "path": "core/repository_patch_adapter.py",
+      "rule": "NO-AUTHORITY-MINT"
+    },
+    {
+      "detail": "L2 imports L6 core.provider_authority.ProviderReceiptSigner",
+      "line": 20,
+      "path": "adapters/kicad/adapter.py",
+      "rule": "NO-AUTHORITY-MINT"
+    },
+    {
+      "detail": "L2 imports L6 core.provider_ed25519.Ed25519ReceiptSigner",
+      "line": 396,
+      "path": "adapters/minimind/isolation.py",
+      "rule": "NO-AUTHORITY-MINT"
+    }
+  ],
+  "gate": "six-layer-boundary",
+  "mode": "strict",
+  "new_findings": [],
+  "stale_baseline_entries": []
+}

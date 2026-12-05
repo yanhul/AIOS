@@ -1,0 +1,1720 @@
+diff --git a/contracts/PERMIT_LIFECYCLE.md b/contracts/PERMIT_LIFECYCLE.md
+index 2b810ff..3e7f4d1 100644
+--- a/contracts/PERMIT_LIFECYCLE.md
++++ b/contracts/PERMIT_LIFECYCLE.md
+@@ -203,25 +203,25 @@ Before declaring permit revocation implemented, AIOS MUST have tests demonstrati
+ 
+ A Gateway-backed `UNKNOWN` effect cannot use the generic `retry_dispatch()` path. The only permitted transition is L6 `core.gateway_retry_authority.issue_gateway_retry_permit()` (fed by the L2 query `gateway_ticket_snapshot()`), followed by L2 `retry_gateway_effect()` and the atomic L6 mapping boundary `effect_authority.gateway_retry_dispatch()`.
+ 
+-Ownership: only L6 holds the issuer secret and the Ed25519 `GatewayRetryPermitSigner`. L2 and the mapping boundary accept only a public-key `GatewayRetryPermitVerifier` (`signer.verifier()`); passing a signer or any other object raises `TypeError`.
++Ownership and trust anchors (R5): L6 selects every trust anchor from deployment configuration; no API on this path accepts a signer, verifier, public key or keyring (passing one raises `TypeError`). Issuance loads the signing key from `AIOS_GATEWAY_RETRY_PRIVATE_KEY_FILE`, the retry-issuer keyring from `AIOS_RETRY_ISSUER_KEYRING` and the TRY receipt keyring from `AIOS_TRY_OPERATION_KEYRING`, and refuses to sign with a key that is not in the pinned public set. L2 and L6 verify only through `check_trusted_permit(permit)`, which looks the permit's `key_id` up in `AIOS_GATEWAY_RETRY_PUBLIC_KEYS` (the same pinned set Gateway uses): an unknown `key_id`, or a missing, malformed or partly invalid set, is refused. Rotation: add the new key to the set before signing with it. Revocation: remove the key from the set. `key_id` in the permit is only a lookup key; cryptographic validity does not imply authorization, which still comes from the issuer keyring and the bound retry authorization.
+ 
+ Validity: a permit is valid only while `issued_at - MAX_CLOCK_SKEW_SECONDS (30) <= now < expires_at`, with finite numeric timestamps, `expires_at > issued_at` and lifetime `<= MAX_PERMIT_TTL_SECONDS (300)`. The window is half-open: at `now == expires_at` the permit is already invalid. It is checked independently of the 900 s retry authorization:
+ 
+ 1. L2 `retry_gateway_effect()` — advisory fail-fast check before the permit is sent to Gateway.
+-2. L6 `gateway_retry_dispatch()` — the one authoritative signature+window check, with the clock read *at mapping time* (`now = pinned.check(stored_permit)`). The same `now` is used for the retry-authorization check and `consumed_at`. L2 hands down no timestamp or clock, so Gateway/transport latency past `expires_at` is rejected.
++2. L6 `gateway_retry_dispatch()` — the one authoritative signature+window check, with the clock read *at mapping time* (`now = check_trusted_permit(stored_permit)`). The same `now` is used for the retry-authorization check and `consumed_at`. L2 hands down no timestamp or clock, so Gateway/transport latency past `expires_at` is rejected.
+ 3. Deadline guard `_expect_permit_unexpired` — re-reads only the clock under the L5 mutation lock immediately before the journal write and refuses if `now >= expires_at`.
+ 
+ Any refusal leaves the effect `UNKNOWN`, the retry authorization and the permit unconsumed; a replay of an expired permit is refused at step 1 before transport.
+ 
+ Residual race: after step 3 passes, the durable journal write/fsync/rename still takes time, so the commit can complete up to that duration after `expires_at`. Semantics: the permit was valid at the recorded decision instant (`consumed_at`) and at the start of the locked commit. This cannot be removed without a commit-time clock inside the journal protocol.
+ 
+-Clock: one process-wide authority clock, `gateway_retry_permit.DEFAULT_CLOCK` (a `NonDecreasingClock` over `time.time`), read through `authority_now()` for issuance (`issued_at`, `reconciled_at` when `now` is omitted) and for every validity decision. No API takes a `now` or `clock` for validity (`check()`, `verify()`, `retry_gateway_effect()`, `gateway_retry_dispatch()`, `GatewayRetryPermitVerifier(...)`). L6 accepts only the exact `GatewayRetryPermitVerifier` type and rebuilds it from `public_key_hex`/`key_id`, so subclasses or overridden instance methods do not take part. Tests replace the clock with `monkeypatch.setattr(gateway_retry_permit, "DEFAULT_CLOCK", NonDecreasingClock(fake))`; `authority_now()` refuses any replacement that is not a `NonDecreasingClock`. In-process code can still rebind module globals; that is not a security boundary.
++Clock: one process-wide authority clock, `gateway_retry_permit.DEFAULT_CLOCK` (a `NonDecreasingClock` over `time.time`), read through `authority_now()` for issuance (`issued_at`, `reconciled_at` when `now` is omitted) and for every validity decision. No API takes a `now` or `clock` for validity (`check()`, `verify()`, `retry_gateway_effect()`, `gateway_retry_dispatch()`, `GatewayRetryPermitVerifier(...)`). No verifier instance is accepted at all, so subclasses or overridden instance methods cannot take part. Tests replace the clock with `monkeypatch.setattr(gateway_retry_permit, "DEFAULT_CLOCK", NonDecreasingClock(fake))`; `authority_now()` refuses any replacement that is not a `NonDecreasingClock`. In-process code can still rebind module globals; that is not a security boundary.
+ 
+ Clock model: permit timestamps are wall-clock epoch seconds, so a monotonic clock cannot be compared with them. `NonDecreasingClock` is a wall clock with a process-local high-water mark, updated under a lock (concurrent callers never observe a decrease). Rollback inside a process cannot revive a permit; rollback across a restart is NOT covered (high-water not persisted). A forward jump is honoured and sticks until the wall clock catches up: permits look expired and newly issued ones are refused (fail closed, availability loss). A failing source or a non-finite/non-numeric value raises `GatewayRetryPermitInvalid` (verify → `False`) and leaves the high-water unchanged.
+ 
+-Not covered here (BLOCKED with the trust model, F-03/F-04): the verifier public key is still supplied by the caller rather than pinned in deployment configuration.
++Not covered here (F-03/F-04, key custody): the private signing key is loaded by the same process (and UID) that verifies; the deployment configuration is read from the process environment and a key file, so code running inside the AIOS process can still change it. That is a process-isolation question, not caller-supplied trust.
+ 
+-Migration (breaking): `prepare_gateway_retry_permit(transport, ticket=..., ...)` was removed from `core.gateway_effect_adapter`. Call `issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, ticket), ticket=..., ...)`. Issuance refusals now raise `GatewayRetryPermitError` (not a `GatewayTransportError` subclass); a missing ticket in Gateway status still raises `GatewayTransportError`. `retry_gateway_effect(..., signer=..., now=...)` and `gateway_retry_dispatch(..., signer=..., now=...)` became `verifier=` with no `now` parameter; there is no time injection in the API (see Clock above). No in-repository production caller used the removed API.
++Migration (breaking): `prepare_gateway_retry_permit(transport, ticket=..., ...)` was removed from `core.gateway_effect_adapter`. Call `issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, ticket), ticket=..., ...)`. Issuance refusals now raise `GatewayRetryPermitError` (not a `GatewayTransportError` subclass); a missing ticket in Gateway status still raises `GatewayTransportError`. `retry_gateway_effect(..., signer=..., now=...)` and `gateway_retry_dispatch(..., signer=..., now=...)` became `verifier=` with no `now` parameter; there is no time injection in the API (see Clock above). No in-repository production caller used the removed API. R5 (breaking): `verifier=` and `retry_keyring=` were removed from `retry_gateway_effect()` and `gateway_retry_dispatch()`, and `signer=`, `retry_keyring=` and `operation_keyring=` from `issue_gateway_retry_permit()`; configure the deployment variables above instead.
+ 
+ The preparation step requires: (1) a pre-POST persisted TRY request binding on the current attempt; (2) a valid HMAC-signed TRY operation receipt matching request ID, digest, repository, target SHA and attempt; (3) the receipt's exact `FAILED / NOT_SUBMITTED` classification, currently limited to local provider configuration preflight failures; (4) the exact prior Gateway attempt/fence/receipt digest from Gateway's durable status; and (5) a separate issuer approval from the deployment-pinned retry issuer keyring. `UNKNOWN`, provider HTTP failures, timeouts, `COMPLETED`, and malformed receipts cannot produce a permit.
+ 
+diff --git a/core/effect_authority.py b/core/effect_authority.py
+index 077ccb5..249f8eb 100644
+--- a/core/effect_authority.py
++++ b/core/effect_authority.py
+@@ -27,7 +27,7 @@ from collections.abc import Mapping
+ from .authority import authorize, load_contract, load_permit
+ from .contract import verify_permit
+ from .evidence import EvidenceRecord, verify_evidence
+-from .gateway_retry_permit import GatewayRetryPermitInvalid, GatewayRetryPermitVerifier, authority_now
++from .gateway_retry_permit import GatewayRetryPermitInvalid, authority_now, check_trusted_permit
+ from .mutation import TransitionError, canonical_json
+ from .authority_store import commit_authority_batch as commit_batch, recover_authority_store as recover_pending
+ from .authority_store import STORE_ID_RE, StoreIdentityError, load_store_identity
+@@ -422,8 +422,7 @@ def bind_try_operation_request(aios_dir, effect_id, actor, *, request_id, reques
+     return updated
+ 
+ 
+-def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt, retry_permit,
+-                           *, verifier, retry_keyring=None):
++def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt, retry_permit):
+     """Map a first-use Gateway v5 retry attempt into AIOS atomically.
+ 
+     This is the only Gateway-backed UNKNOWN -> DISPATCHED transition. It
+@@ -446,14 +445,11 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
+     stored_permit = _load_json_dict(aios_dir, permit_rel, "Gateway retry permit")
+     if canonical_json(stored_permit) != canonical_json(dict(retry_permit)):
+         raise TransitionError("supplied Gateway retry permit differs from persisted AIOS permit")
+-    if type(verifier) is not GatewayRetryPermitVerifier:
+-        raise TypeError("gateway_retry_dispatch accepts only a public-key GatewayRetryPermitVerifier")
+-    # Rebuild from key material only: no caller-supplied object state or
+-    # overridden method takes part in the decision. The time comes from the
+-    # L6 authority clock read here, never from L2.
+-    pinned = GatewayRetryPermitVerifier(verifier.public_key_hex, verifier.key_id)
++    # R5: L6 selects the verification key from the deployment-pinned set; the
++    # caller supplies only the permit. The time comes from the L6 authority
++    # clock read here, never from L2.
+     try:
+-        now = pinned.check(stored_permit)   # the one validity check at the mapping boundary
++        now = check_trusted_permit(stored_permit)   # the one validity check at the mapping boundary
+     except GatewayRetryPermitInvalid as exc:
+         raise TransitionError(f"Gateway retry permit rejected at AIOS mapping boundary: {exc}") from exc
+     evidence_rel = os.path.join("gateway_retry_permits", permit_id + ".evidence.json")
+@@ -518,7 +514,7 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
+     _require_provider_authorized(contract, provider)
+     retry_auth_id = retry_permit.get("retry_authorization_id")
+     auth_rel, auth = _verify_retry_authorization(
+-        aios_dir, retry_auth_id, current, actor, attempt, attempt_id, retry_keyring, now)
++        aios_dir, retry_auth_id, current, actor, attempt, attempt_id, None, now)  # R5: deployment keyring only
+     if (stored_permit.get("issuer") != auth.get("issuer")
+             or stored_permit.get("retry_authorization_id") != auth.get("authorization_id")
+             or stored_permit.get("decision_id") != auth.get("authorization_id")):
+diff --git a/core/gateway_effect_adapter.py b/core/gateway_effect_adapter.py
+index d0e8f15..2f9e217 100644
+--- a/core/gateway_effect_adapter.py
++++ b/core/gateway_effect_adapter.py
+@@ -30,7 +30,7 @@ from .effect_authority import (
+ from .authority_store import recover_authority_store, commit_authority_batch
+ from .mutation import canonical_json
+ from .try_operation_receipt import verify_try_operation_receipt
+-from .gateway_retry_permit import GatewayRetryPermitInvalid, GatewayRetryPermitVerifier
++from .gateway_retry_permit import GatewayRetryPermitInvalid, check_trusted_permit
+ 
+ GATEWAY_PROTOCOL_VERSION = 5
+ REQUIRED_WORKLOAD_FIELDS = (
+@@ -376,20 +376,18 @@ _gateway_ticket_snapshot = gateway_ticket_snapshot
+ 
+ def retry_gateway_effect(
+     transport: GatewayCLITransport, *, ticket: str, aios_dir: str, effect_id: str, actor: str,
+-    provider: str, retry_permit: Mapping[str, object], verifier: GatewayRetryPermitVerifier,
+-    retry_keyring=None,
++    provider: str, retry_permit: Mapping[str, object],
+ ) -> dict[str, object]:
+     """Consume the AIOS permit at Gateway, then persist the same new attempt in AIOS.
+ 
+-    L2 receives only a public-key ``GatewayRetryPermitVerifier``; signing and
++    L2 receives no key material at all (R5): the verification key is selected
++    by ``check_trusted_permit`` from the deployment-pinned set; signing and
+     issuance stay in L6 (``core.gateway_retry_authority``). The permit's
+     signature and validity window are checked (advisory, fail-fast) before the
+     permit is sent to Gateway; L6 makes the authoritative check with its own
+     clock read *at mapping time*. No timestamp or clock is handed down, so
+     transport latency past ``expires_at`` cannot be masked by the earlier check.
+     """
+-    if type(verifier) is not GatewayRetryPermitVerifier:  # exact type: no subclass/duck overrides
+-        raise TypeError("retry_gateway_effect accepts only a public-key GatewayRetryPermitVerifier")
+     current = _load_persisted_effect(aios_dir, effect_id)
+     if current.get("state") != "UNKNOWN" or current.get("actor") != actor:
+         raise GatewayTransportError("Gateway retry requires the actor's current UNKNOWN effect")
+@@ -404,12 +402,9 @@ def retry_gateway_effect(
+         raise GatewayTransportError("Gateway retry permit is not persisted in AIOS") from exc
+     if canonical_json(persisted) != canonical_json(dict(retry_permit)):
+         raise GatewayTransportError("Gateway retry permit is not the exact signed AIOS record")
+-    # Security check uses a verifier rebuilt from the supplied key material only:
+-    # the exact-type check above is an API contract, not protection against a
+-    # caller patching methods on the instance (e.g. ``verifier.check = ...``).
++    # R5: the key comes from deployment configuration, never from the caller.
+     try:
+-        pinned = GatewayRetryPermitVerifier(verifier.public_key_hex, verifier.key_id)
+-        pinned.check(persisted)
++        check_trusted_permit(persisted)
+     except (GatewayRetryPermitInvalid, ValueError) as exc:
+         raise GatewayTransportError(f"Gateway retry permit rejected before transport: {exc}") from exc
+     # Bind the permit to this exact retry before Gateway can consume it: every
+@@ -442,7 +437,6 @@ def retry_gateway_effect(
+     try:
+         updated = map_gateway_retry_dispatch(
+             aios_dir, effect_id, actor, provider, response, persisted,
+-            verifier=verifier, retry_keyring=retry_keyring,
+         )
+     except Exception as exc:
+         raise GatewayTransportError(f"Gateway retry attempt could not be durably mapped in AIOS: {exc}") from exc
+diff --git a/core/gateway_retry_authority.py b/core/gateway_retry_authority.py
+index 2208e67..b127f3e 100644
+--- a/core/gateway_retry_authority.py
++++ b/core/gateway_retry_authority.py
+@@ -14,7 +14,9 @@ from collections.abc import Mapping
+ 
+ from .authority_store import commit_authority_batch, recover_authority_store
+ from .effect_authority import issue_retry_authorization, validate_persisted_effect
+-from .gateway_retry_permit import PERMIT_TTL_SECONDS, GatewayRetryPermitSigner, authority_now
++from .gateway_retry_permit import (
++    PERMIT_TTL_SECONDS, GatewayRetryPermitSigner, authority_now, trusted_verifier,
++)
+ from .mutation import canonical_json
+ from .try_operation_receipt import verify_try_operation_receipt
+ 
+@@ -40,13 +42,18 @@ def _load_effect(aios_dir: str, effect_id: str) -> dict[str, object]:
+ def issue_gateway_retry_permit(
+     *, ticket_state: Mapping[str, object], ticket: str, aios_dir: str, effect_id: str, actor: str,
+     operation_receipt: Mapping[str, object], issuer: str, reason: str, issuer_secret: str,
+-    retry_keyring, signer: GatewayRetryPermitSigner, operation_keyring=None, now: float | None = None,
++    now: float | None = None,
+ ) -> dict[str, object]:
+     """Reconcile a signed TRY operation receipt and issue one Gateway RetryPermit.
+ 
+     This function accepts only a trusted TRY FAILED/NOT_SUBMITTED receipt bound
+     to the current AIOS attempt. UNKNOWN, COMPLETED and ambiguous failures cannot
+     produce a permit, even when a human issuer asks for one.
++
++    R5: every trust anchor is selected here from deployment configuration --
++    the TRY receipt keyring, the retry-issuer keyring and the RetryPermit
++    signing key (which must be in the pinned public set Gateway and L6 verify
++    with). ``issuer_secret`` is the credential being authenticated, not an anchor.
+     """
+     current = _load_effect(aios_dir, effect_id)
+     if current.get("actor") != actor or current.get("state") != "UNKNOWN":
+@@ -61,15 +68,17 @@ def issue_gateway_retry_permit(
+             operation_receipt,
+             request_id=binding["request_id"], request_digest=binding["request_digest"],
+             repository=binding["repository"], sha=binding["sha"], attempt=binding["attempt"],
+-            keyring=operation_keyring,
+         )
+     except Exception as exc:
+         raise GatewayRetryPermitError(f"TRY operation receipt verification failed: {exc}") from exc
+     if not verified["proven_not_submitted"]:
+         raise GatewayRetryPermitError("TRY receipt does not prove Gemini was never submitted; UNKNOWN remains blocked")
+ 
+-    if not isinstance(signer, GatewayRetryPermitSigner):
+-        raise TypeError("issue_gateway_retry_permit requires the L6 GatewayRetryPermitSigner")
++    try:
++        signer = GatewayRetryPermitSigner.from_env()
++        trusted_verifier(signer.key_id)   # fail fast: never sign with a key L6/Gateway will not trust
++    except (OSError, ValueError) as exc:  # GatewayRetryPermitInvalid is a ValueError
++        raise GatewayRetryPermitError(f"deployment RetryPermit signing key unavailable or untrusted: {exc}") from exc
+     if not isinstance(ticket_state, Mapping):
+         raise GatewayRetryPermitError("Gateway ticket snapshot must be a mapping")
+     ticket_state = dict(ticket_state)
+@@ -131,7 +140,7 @@ def issue_gateway_retry_permit(
+     next_attempt = int(current.get("attempt", 0)) + 1
+     retry_auth = issue_retry_authorization(
+         aios_dir, effect_id, actor, next_attempt, issuer, reason,
+-        issuer_secret=issuer_secret, keyring=retry_keyring, now=now,
++        issuer_secret=issuer_secret, now=now,
+     )
+     evidence = {
+         "type": "AIOS_TRY_NON_SUBMISSION_RECONCILIATION_V1",
+diff --git a/core/gateway_retry_permit.py b/core/gateway_retry_permit.py
+index f2b3ce0..b0fc5e7 100644
+--- a/core/gateway_retry_permit.py
++++ b/core/gateway_retry_permit.py
+@@ -2,7 +2,9 @@
+ from __future__ import annotations
+ 
+ import hashlib
++import json
+ import math
++import re
+ import os
+ import stat
+ import threading
+@@ -22,6 +24,12 @@ PERMIT_TYPE = "AIOS_GATEWAY_RETRY_PERMIT_V1"
+ # independently of the (longer, 900 s) separation-of-duties retry
+ # authorization: a valid signature never implies the permit is still valid.
+ PERMIT_TTL_SECONDS = 300
++# R5: the ONLY trust anchor for RetryPermit verification. The same deployment
++# pinned set Gateway verifies with (README, GATEWAY_EFFECT_CONTRACT.md):
++# JSON ``{"<key_id>": "<64 hex raw Ed25519 public key>"}``. Rotation = add the
++# new key before signing with it; revocation = remove the key.
++PUBLIC_KEYS_ENV = "AIOS_GATEWAY_RETRY_PUBLIC_KEYS"
++_PUBLIC_KEY_HEX = re.compile(r"[0-9a-f]{64}")
+ MAX_PERMIT_TTL_SECONDS = 300
+ MAX_CLOCK_SKEW_SECONDS = 30
+ 
+@@ -233,8 +241,48 @@ class GatewayRetryPermitVerifier:
+         return True
+ 
+ 
++def trusted_verifier(key_id: object) -> GatewayRetryPermitVerifier:
++    """L6 selects the verification key from deployment configuration only (R5).
++
++    ``key_id`` is untrusted data taken from the permit; it is only a lookup key
++    into the deployment-pinned set and never brings its own key material. The
++    whole set is validated on every call: a missing, malformed or partially
++    invalid configuration fails closed.
++    """
++    raw = os.environ.get(PUBLIC_KEYS_ENV)
++    if not raw:
++        raise GatewayRetryPermitInvalid(f"{PUBLIC_KEYS_ENV} is not configured; no RetryPermit can be trusted")
++    try:
++        keys = json.loads(raw)
++    except ValueError as exc:
++        raise GatewayRetryPermitInvalid(f"{PUBLIC_KEYS_ENV} is not valid JSON") from exc
++    if not isinstance(keys, dict) or not keys:
++        raise GatewayRetryPermitInvalid(f"{PUBLIC_KEYS_ENV} must be a non-empty object")
++    verifiers = {}
++    for kid, pub in keys.items():
++        if not isinstance(pub, str) or not _PUBLIC_KEY_HEX.fullmatch(pub):
++            raise GatewayRetryPermitInvalid(f"{PUBLIC_KEYS_ENV} entry {kid!r} is not a 32-byte hex public key")
++        try:
++            verifiers[kid] = GatewayRetryPermitVerifier(pub, kid)
++        except ValueError as exc:
++            raise GatewayRetryPermitInvalid(f"{PUBLIC_KEYS_ENV} entry {kid!r} is invalid: {exc}") from exc
++    if not isinstance(key_id, str) or key_id not in verifiers:
++        raise GatewayRetryPermitInvalid("permit key_id is not trusted by the deployment")
++    return verifiers[key_id]
++
++
++def check_trusted_permit(permit: Mapping[str, object]) -> float:
++    """Signature + validity window against the deployment-pinned key (R5).
++
++    The only RetryPermit check L2/L6 use; no verifier, key or clock can be supplied.
++    """
++    key_id = permit.get("key_id") if isinstance(permit, Mapping) else None
++    return trusted_verifier(key_id).check(permit)
++
++
+ __all__ = [
+     "GatewayRetryPermitSigner", "GatewayRetryPermitVerifier", "GatewayRetryPermitInvalid",
++    "PUBLIC_KEYS_ENV", "trusted_verifier", "check_trusted_permit",
+     "PERMIT_TYPE", "PERMIT_FIELDS", "PERMIT_TTL_SECONDS", "MAX_PERMIT_TTL_SECONDS",
+     "MAX_CLOCK_SKEW_SECONDS", "check_permit_window", "NonDecreasingClock", "DEFAULT_CLOCK",
+     "authority_now",
+diff --git a/tests/contracts/INVENTORY.json b/tests/contracts/INVENTORY.json
+index 5271e1a..1b1645d 100644
+--- a/tests/contracts/INVENTORY.json
++++ b/tests/contracts/INVENTORY.json
+@@ -1,5 +1,5 @@
+ {
+- "case_inventory_digest": "fbc1d634b628af7ea68b43e0253f228d92c1b220c37cf398a938737e6782e177",
++ "case_inventory_digest": "3a3f6cfa637bb520b72ec9f50fd4b95dd468213553f524e659c85084d4590c21",
+  "collection": {
+   "algorithm": "aios.static-pytest-case-ids/v1",
+   "collection_config_digest": "872afdcdc9770d4f4846f88fb3ba62b99dd34fa00c893fb02746b6e4fdad147a",
+@@ -7,7 +7,7 @@
+   "method": "STATIC_AST_FROM_TRUSTED_BASE_GIT_BLOBS"
+  },
+  "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
+- "inventory_digest": "e87b33f77536c35e39936201383658fccd6b3bc55eece8889ebcfc98b52ef098",
++ "inventory_digest": "5399e87479157421efd1d5a096cd1ccabee699a6e83c9f13d3fd7a17ad3e6afb",
+  "schema": "aios.test-inventory/v2",
+  "standalone_contracts": [],
+  "tests": [
+@@ -14554,7 +14554,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_builds_gateway_v5_contract_from_current_persisted_authority",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14571,7 +14571,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_caller_cannot_supply_time_or_clock",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14588,7 +14588,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_changed_policy_artifact_is_rejected_fail_closed",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14605,7 +14605,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_clock_rollback_during_transport_cannot_revive_an_expired_permit",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14622,7 +14622,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_contract_a_cannot_cross_effect_b",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14639,7 +14639,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_forged_authority_ref_and_effect_binding_are_rejected",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14656,7 +14656,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_attempt_is_mapped_to_distinct_aios_and_gateway_ids",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14673,7 +14673,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_backed_unknown_effect_cannot_bypass_gateway_for_retry",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14690,7 +14690,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_invalid_fence_never_dispatches_aios",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14707,7 +14707,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_replay_maps_orphaned_attempt_to_unknown_without_execution",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14724,7 +14724,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_retry_replay_crash_gap_never_maps_or_executes",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14741,7 +14741,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_transport_rejects_non_v5_contract_before_io",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14758,7 +14758,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_unknown_receipt_is_persisted_then_reconciled_to_aios_unknown",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14775,7 +14775,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_gateway_v5_cli_restart_replay_and_unknown_receipt",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14792,7 +14792,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_l2_and_l6_mapping_refuse_a_private_signer",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14814,7 +14814,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_l2_binds_permit_to_ticket_and_actor_before_transport",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14831,7 +14831,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_l2_check_runs_on_a_fresh_verifier_built_from_key_material",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14858,7 +14858,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_l2_ignores_monkeypatched_verifier_instance_and_never_calls_transport",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14875,7 +14875,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_l2_rejects_path_like_permit_id_before_reading_or_transport",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14892,7 +14892,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_l2_rejects_swapped_key_material_before_transport",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14954,7 +14954,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_l2_rejects_validly_signed_permit_with_any_mismatched_binding_before_transport",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14971,7 +14971,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_late_signed_gateway_receipt_reconciles_only_same_unknown_attempt",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -14988,7 +14988,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_load_permit_fails_closed_on_malformed_or_mismatched_record",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15005,7 +15005,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_missing_or_undeclared_capability_and_effect_remain_fail_closed",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15022,7 +15022,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_partial_gateway_attempt_binding_is_rejected_on_reload",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15039,7 +15039,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_permit_a_cannot_cross_effect_b",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15056,7 +15056,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_permit_expiring_between_mapping_check_and_durable_commit_is_refused",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15073,7 +15073,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_provider_receipt_must_bind_gateway_attempt_identity",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15090,7 +15090,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_real_gateway_cli_to_aios_effect_mapping_survives_replay",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15107,7 +15107,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_real_gateway_v5_crash_after_allocation_replay_is_never_executable",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15124,7 +15124,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_real_gateway_v5_retry_permit_end_to_end",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15141,7 +15141,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_retry_after_capability_authority_change_is_rejected",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15158,7 +15158,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_retry_permit_expired_at_301s_is_rejected_while_retry_authorization_is_still_valid",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15175,7 +15175,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_retry_permit_issuance_exception_contract",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15192,7 +15192,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_revoked_capability_is_rejected_at_gateway_crossing",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15209,7 +15209,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_stale_attestation_is_rejected",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15226,7 +15226,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_stale_permit_is_rejected",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15243,7 +15243,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_terminal_gateway_receipt_without_aios_evidence_stays_unresolved",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15260,7 +15260,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_transport_completing_before_expiry_maps_the_attempt",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15277,7 +15277,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_transport_outlasting_permit_expiry_is_rejected_at_l6_mapping",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15294,7 +15294,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15311,7 +15311,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_unknown_try_operation_receipt_cannot_issue_gateway_retry_permit",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -15328,7 +15328,7 @@
+    "id": "tests/test_gateway_effect_adapter.py::test_unmapped_later_gateway_attempt_blocks_issuing_another_permit",
+    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+    "security_critical": true,
+-   "source_sha256": "1749cbcd8fde8b50f4a84b38f47cc90eab255504e6690fc68941c7503942702a",
++   "source_sha256": "09ccba0833f61d4e4bb78bdcc709f3b5e047251fed84183d4ae1b05ec0e047f1",
+    "unknown_reason": null
+   },
+   {
+@@ -20311,6 +20311,253 @@
+    "source_sha256": "dc51b9bb988e4b45abd6acb9e4a8965e270420534b9b25559bb792f598f5171f",
+    "unknown_reason": null
+   },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "operator:readonly-readonly-operator-secret",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_authorization_is_still_decided_by_the_deployment_issuer_keyring[operator:readonly-readonly-operator-secret]"
++    },
++    {
++     "case_id": "operator:revoked-revoked-operator-secret",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_authorization_is_still_decided_by_the_deployment_issuer_keyring[operator:revoked-revoked-operator-secret]"
++    },
++    {
++     "case_id": "operator:unknown-unknown-operator-secret-01",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_authorization_is_still_decided_by_the_deployment_issuer_keyring[operator:unknown-unknown-operator-secret-01]"
++    },
++    {
++     "case_id": "operator:test-wrong-secret-for-operator-x",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_authorization_is_still_decided_by_the_deployment_issuer_keyring[operator:test-wrong-secret-for-operator-x]"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_authorization_is_still_decided_by_the_deployment_issuer_keyring",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_deployment_path_still_dispatches"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_deployment_path_still_dispatches",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_issuance_signing_key_outside_pinned_set_is_refused"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_issuance_signing_key_outside_pinned_set_is_refused",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_issuance_without_deployment_signing_key_is_refused"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_issuance_without_deployment_signing_key_is_refused",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_one_invalid_entry_poisons_the_whole_pinned_set"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_one_invalid_entry_poisons_the_whole_pinned_set",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "missing",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[missing]"
++    },
++    {
++     "case_id": "empty",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[empty]"
++    },
++    {
++     "case_id": "not-json",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[not-json]"
++    },
++    {
++     "case_id": "list",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[list]"
++    },
++    {
++     "case_id": "empty-object",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[empty-object]"
++    },
++    {
++     "case_id": "string",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[string]"
++    },
++    {
++     "case_id": "bad-hex",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[bad-hex]"
++    },
++    {
++     "case_id": "id-mismatch",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[id-mismatch]"
++    },
++    {
++     "case_id": "upper",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed[upper]"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_pinned_set_missing_or_malformed_fails_closed",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "UNKNOWN",
++   "cases": [],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_public_gateway_retry_api_takes_no_trust_material",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": "value fn[0] is computed at import time; its pytest id depends on runtime"
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_r5_self_signed_permit_and_self_chosen_anchors_are_refused_end_to_end"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_r5_self_signed_permit_and_self_chosen_anchors_are_refused_end_to_end",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_rotation_both_pinned_keys_verify_and_removal_revokes"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_rotation_both_pinned_keys_verify_and_removal_revokes",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_self_signed_permit_refused_while_deployment_trust_is_configured"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_self_signed_permit_refused_while_deployment_trust_is_configured",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
++  {
++   "case_status": "UNKNOWN",
++   "cases": [],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_unknown_or_non_string_key_id_is_refused",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": "empty string id for key_id[2]"
++  },
++  {
++   "case_status": "STATIC_VERIFIED",
++   "cases": [
++    {
++     "case_id": "",
++     "class": "WHITE_BOX_NOT_CONVERTIBLE",
++     "node_id": "tests/test_r5_trust_anchor.py::test_validity_window_still_enforced_with_trusted_key"
++    }
++   ],
++   "class": "WHITE_BOX_NOT_CONVERTIBLE",
++   "contracts": [],
++   "id": "tests/test_r5_trust_anchor.py::test_validity_window_still_enforced_with_trusted_key",
++   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
++   "security_critical": false,
++   "source_sha256": "ac6d352a6f92abf2afccf2ee01fc24eb9481b98693511e85255e62af73c32893",
++   "unknown_reason": null
++  },
+   {
+    "case_status": "STATIC_VERIFIED",
+    "cases": [
+diff --git a/tests/test_gateway_effect_adapter.py b/tests/test_gateway_effect_adapter.py
+index d809a9a..007a730 100644
+--- a/tests/test_gateway_effect_adapter.py
++++ b/tests/test_gateway_effect_adapter.py
+@@ -25,6 +25,36 @@ SECRET = "unit-test-authority-secret-32"
+ from core.gateway_retry_authority import GatewayRetryPermitError, issue_gateway_retry_permit
+ 
+ 
++# R5: every trust anchor is deployment configuration (environment / key file),
++# never an API argument. This fixture is the deployment for these tests.
++_TRY_KEYRING_SPEC = {"try.repair": {"key_id": "try-op-test-v1", "public_key": PUBLIC_KEY_B64,
++                                    "scopes": ["try.operation.receipt.verify"], "revoked": False}}
++
++
++@pytest.fixture(autouse=True)
++def _deployment_trust(tmp_path_factory, monkeypatch):
++    import os
++    from cryptography.hazmat.primitives import serialization
++    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
++    from tests.retry_issuers import KEYRING_JSON
++    key = Ed25519PrivateKey.generate()
++    path = tmp_path_factory.mktemp("deployment") / "gateway-retry.pem"
++    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
++                                       serialization.NoEncryption()))
++    os.chmod(path, 0o600)
++    monkeypatch.setenv("AIOS_GATEWAY_RETRY_PRIVATE_KEY_FILE", str(path))
++    signer = GatewayRetryPermitSigner(key)
++    monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", json.dumps({signer.key_id: signer.public_key_hex}))
++    monkeypatch.setenv("AIOS_RETRY_ISSUER_KEYRING", KEYRING_JSON)
++    monkeypatch.setenv("AIOS_TRY_OPERATION_KEYRING", json.dumps(_TRY_KEYRING_SPEC))
++    return signer
++
++
++def _deployment_signer():
++    """The deployment's RetryPermit signing key (test-side handle for assertions/forgery tests)."""
++    return GatewayRetryPermitSigner.from_env()
++
++
+ 
+ def _authority(tmp_path):
+     import os
+@@ -631,14 +661,12 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
+         request_id=dispatched["attempt_id"], request_digest=request_digest,
+         repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now,
+     )
+-    private = Ed25519PrivateKey.generate()
+-    signer = GatewayRetryPermitSigner(private)
++    signer = _deployment_signer()
+     transport = _FakeGatewayRetryTransport(ticket_state=ticket_state)
+     permit_record = issue_gateway_retry_permit(
+         ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"), ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+         operation_receipt=receipt, issuer="operator:test", reason="TRY preflight proved no Gemini submission",
+-        issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-        signer=signer, operation_keyring=operation_keyring, now=now,
++        issuer_secret=ISSUER_SECRETS["operator:test"], now=now,
+     )
+     assert signer.verifier().verify(permit_record)
+     assert permit_record["reconciliation_outcome"] == "PROVEN_NOT_SUBMITTED"
+@@ -653,8 +681,7 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
+     transport.retry_response = response
+     result = retry_gateway_effect(
+         transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+-        actor="aios", provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+-        retry_keyring=RETRY_KEYRING,
++        actor="aios", provider="try.repair", retry_permit=permit_record,
+     )
+     assert result["execute_allowed"] is True
+     assert result["attempt_fence"] == 2
+@@ -666,8 +693,7 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
+     with pytest.raises(GatewayTransportError, match="current UNKNOWN effect"):
+         retry_gateway_effect(
+             transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+-            provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+-            retry_keyring=RETRY_KEYRING,
++            provider="try.repair", retry_permit=permit_record,
+         )
+     assert transport.retry_calls == calls_before
+ 
+@@ -686,14 +712,13 @@ def test_unknown_try_operation_receipt_cannot_issue_gateway_retry_permit(tmp_pat
+     receipt["execution_state"] = "IN_PROGRESS_OR_AMBIGUOUS"
+     receipt["failure_code"] = None
+     sign_receipt(receipt, SIGNED_FIELDS)
+-    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    signer = _deployment_signer()
+     with pytest.raises(GatewayRetryPermitError, match="does not prove Gemini was never submitted"):
+         issue_gateway_retry_permit(
+             ticket_state=gateway_ticket_snapshot(_FakeGatewayRetryTransport(ticket_state=ticket_state), "T-RETRY"), ticket="T-RETRY",
+             aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+             operation_receipt=receipt, issuer="operator:test", reason="not enough evidence",
+-            issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-            signer=signer, operation_keyring=operation_keyring, now=now,
++            issuer_secret=ISSUER_SECRETS["operator:test"], now=now,
+         )
+ 
+ 
+@@ -712,14 +737,13 @@ def test_unmapped_later_gateway_attempt_blocks_issuing_another_permit(tmp_path):
+     ticket_state["attempt_history"].append({
+         "attempt_id": "T-RETRY:2", "attempt_number": 2, "fence": 2, "status": "DISPATCHED",
+     })
+-    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    signer = _deployment_signer()
+     with pytest.raises(GatewayRetryPermitError, match="later/unmapped attempt"):
+         issue_gateway_retry_permit(
+             ticket_state=gateway_ticket_snapshot(_FakeGatewayRetryTransport(ticket_state=ticket_state), "T-RETRY"), ticket="T-RETRY",
+             aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+             operation_receipt=receipt, issuer="operator:test", reason="must remain blocked",
+-            issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-            signer=signer, operation_keyring=operation_keyring, now=now,
++            issuer_secret=ISSUER_SECRETS["operator:test"], now=now,
+         )
+     assert not list((tmp_path / "gateway_retry_permits").glob("*.json"))
+ 
+@@ -734,13 +758,12 @@ def test_gateway_retry_replay_crash_gap_never_maps_or_executes(tmp_path):
+         request_id=dispatched["attempt_id"], request_digest=request_digest,
+         repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now,
+     )
+-    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    signer = _deployment_signer()
+     permit_record = issue_gateway_retry_permit(
+         ticket_state=gateway_ticket_snapshot(_FakeGatewayRetryTransport(ticket_state=ticket_state), "T-RETRY"), ticket="T-RETRY",
+         aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+         operation_receipt=receipt, issuer="operator:test", reason="verified not submitted",
+-        issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-        signer=signer, operation_keyring=operation_keyring, now=now,
++        issuer_secret=ISSUER_SECRETS["operator:test"], now=now,
+     )
+     replay = {"effect_id": effect["effect_id"], "ticket_id": "T-RETRY", "attempt_id": "T-RETRY:2",
+              "attempt_number": 2, "fence": 2, "target_sha": "a" * 40,
+@@ -751,7 +774,6 @@ def test_gateway_retry_replay_crash_gap_never_maps_or_executes(tmp_path):
+         retry_gateway_effect(
+             transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+             actor="aios", provider="try.repair", retry_permit=permit_record,
+-            verifier=signer.verifier(), retry_keyring=RETRY_KEYRING,
+         )
+     current = json.loads((tmp_path / "effects" / f"{effect['effect_id']}.json").read_text())
+     assert current["state"] == "UNKNOWN"
+@@ -808,15 +830,11 @@ def _real_gateway_retry_setup(tmp_path, monkeypatch):
+     operation_receipt = _signed_try_preflight_receipt(
+         request_id=current["attempt_id"], request_digest=request_digest,
+         repository="yanhul/AIOS", sha=target_sha, attempt=1, now=now)
+-    private = Ed25519PrivateKey.generate()
+-    signer = GatewayRetryPermitSigner(private)
+-    public_keys = {signer.key_id: signer.public_key_hex}
+-    monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", json.dumps(public_keys))
++    signer = _deployment_signer()
+     permit_record = issue_gateway_retry_permit(
+         ticket_state=gateway_ticket_snapshot(client, "T-RETRY"), ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+         operation_receipt=operation_receipt, issuer="operator:test", reason="verified TRY preflight non-submission",
+-        issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-        signer=signer, operation_keyring=operation_keyring, now=now)
++        issuer_secret=ISSUER_SECRETS["operator:test"], now=now)
+     return client, effect, signer, permit_record, operation_keyring, operation_receipt, now
+ 
+ 
+@@ -824,8 +842,7 @@ def test_real_gateway_v5_retry_permit_end_to_end(tmp_path, monkeypatch):
+     client, effect, signer, permit_record, _operation_keyring, _operation_receipt, now = _real_gateway_retry_setup(tmp_path, monkeypatch)
+     result = retry_gateway_effect(
+         client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+-        provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+-        retry_keyring=RETRY_KEYRING)
++        provider="try.repair", retry_permit=permit_record)
+     assert result["execute_allowed"] is True
+     assert result["effect"]["state"] == "DISPATCHED"
+     assert result["effect"]["attempt"] == 2
+@@ -844,8 +861,7 @@ def test_real_gateway_v5_crash_after_allocation_replay_is_never_executable(tmp_p
+     with pytest.raises(GatewayTransportError, match="replayed/non-executable"):
+         retry_gateway_effect(
+             client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+-            provider="try.repair", retry_permit=permit_record, verifier=signer.verifier(),
+-            retry_keyring=RETRY_KEYRING)
++            provider="try.repair", retry_permit=permit_record)
+     current = json.loads((tmp_path / "effects" / f"{effect['effect_id']}.json").read_text())
+     assert current["state"] == "UNKNOWN"
+     assert current["attempt"] == 1
+@@ -858,8 +874,7 @@ def test_real_gateway_v5_crash_after_allocation_replay_is_never_executable(tmp_p
+         issue_gateway_retry_permit(
+             ticket_state=gateway_ticket_snapshot(client, "T-RETRY"), ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+             operation_receipt=operation_receipt, issuer="operator:test", reason="must stay blocked",
+-            issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-            signer=signer, operation_keyring=operation_keyring, now=now,
++            issuer_secret=ISSUER_SECRETS["operator:test"], now=now,
+         )
+ 
+ 
+@@ -874,14 +889,13 @@ def _issued_retry_permit(tmp_path, now):
+         request_id=dispatched["attempt_id"], request_digest=request_digest,
+         repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now,
+     )
+-    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    signer = _deployment_signer()
+     transport = _FakeGatewayRetryTransport(ticket_state=ticket_state)
+     record = issue_gateway_retry_permit(
+         ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"), ticket="T-RETRY",
+         aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+         operation_receipt=receipt, issuer="operator:test", reason="TRY preflight proved no Gemini submission",
+-        issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-        signer=signer, operation_keyring=_try_receipt_keyring(), now=now,
++        issuer_secret=ISSUER_SECRETS["operator:test"], now=now,
+     )
+     transport.retry_response = {
+         **ticket_state["effect_contract"], "ticket_id": "T-RETRY", "attempt_id": "T-RETRY:2",
+@@ -924,11 +938,10 @@ class _SlowGatewayTransport:
+         return self.inner.retry_calls
+ 
+ 
+-def _retry(transport, tmp_path, effect, record, verifier):
++def _retry(transport, tmp_path, effect, record):
+     return retry_gateway_effect(
+         transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+-        actor="aios", provider="try.repair", retry_permit=record, verifier=verifier,
+-        retry_keyring=RETRY_KEYRING,
++        actor="aios", provider="try.repair", retry_permit=record,
+     )
+ 
+ 
+@@ -952,16 +965,15 @@ def test_retry_permit_expired_at_301s_is_rejected_while_retry_authorization_is_s
+     assert auth["expires_at"] > clock.t                  # 900 s SoD authorization still valid
+     assert signer.verifier().verify_signature(record)    # signature alone is still valid
+     with pytest.raises(GatewayTransportError, match="expired"):
+-        _retry(transport, tmp_path, effect, record, signer.verifier())
++        _retry(transport, tmp_path, effect, record)
+     assert transport.retry_calls == 0                    # never reached Gateway
+     with pytest.raises(TransitionError, match="expired"):
+         gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+-                               transport.retry_response, record, verifier=signer.verifier(),
+-                               retry_keyring=RETRY_KEYRING)
++                               transport.retry_response, record)
+     _assert_unmapped(tmp_path, effect, record)
+     # Control: same permit inside its window dispatches, so the refusal above is the expiry.
+     _use_clock(monkeypatch, _FakeClock(now + 299))
+-    result = _retry(transport, tmp_path, effect, record, signer.verifier())
++    result = _retry(transport, tmp_path, effect, record)
+     assert result["effect"]["state"] == "DISPATCHED" and transport.retry_calls == 1
+ 
+ 
+@@ -974,13 +986,13 @@ def test_transport_outlasting_permit_expiry_is_rejected_at_l6_mapping(tmp_path,
+     clock = _use_clock(monkeypatch, _FakeClock(now + 10))
+     slow = _SlowGatewayTransport(inner, clock, elapse=290)          # lands exactly on expires_at
+     with pytest.raises(GatewayTransportError, match="could not be durably mapped") as exc:
+-        _retry(slow, tmp_path, effect, record, signer.verifier())
++        _retry(slow, tmp_path, effect, record)
+     assert isinstance(exc.value.__cause__, TransitionError) and "expired" in str(exc.value.__cause__)
+     assert slow.retry_calls == 1                                   # L2 pre-check passed; Gateway was called
+     _assert_unmapped(tmp_path, effect, record)
+     # Replaying the same permit afterwards cannot turn UNKNOWN into DISPATCHED.
+     with pytest.raises(GatewayTransportError, match="expired"):
+-        _retry(slow, tmp_path, effect, record, signer.verifier())
++        _retry(slow, tmp_path, effect, record)
+     assert slow.retry_calls == 1
+     _assert_unmapped(tmp_path, effect, record)
+ 
+@@ -991,7 +1003,7 @@ def test_transport_completing_before_expiry_maps_the_attempt(tmp_path, monkeypat
+     effect, signer, inner, record = _issued_retry_permit(tmp_path, now)
+     clock = _use_clock(monkeypatch, _FakeClock(now + 10))
+     slow = _SlowGatewayTransport(inner, clock, elapse=289.999)     # mapping at expires_at - 0.001
+-    result = _retry(slow, tmp_path, effect, record, signer.verifier())
++    result = _retry(slow, tmp_path, effect, record)
+     assert result["effect"]["state"] == "DISPATCHED" and result["attempt_fence"] == 2
+     consumed = json.loads((tmp_path / "gateway_retry_permits" / f"{record['permit_id']}.consumed.json").read_text())
+     assert consumed["consumed_at"] == pytest.approx(now + 299.999)  # L6 decision instant
+@@ -1001,7 +1013,7 @@ def test_permit_expiring_between_mapping_check_and_durable_commit_is_refused(tmp
+     """Race between the mapping-time check and the commit: the deadline guard runs
+     under the mutation lock right before the journal write."""
+     import time
+-    import core.effect_authority as ea
++    import core.gateway_retry_permit as ea   # R5: the class L2/L6 select via check_trusted_permit
+     now = time.time()
+     effect, signer, inner, record = _issued_retry_permit(tmp_path, now)
+     clock = _use_clock(monkeypatch, _FakeClock(now + 299.5))
+@@ -1015,7 +1027,7 @@ def test_permit_expiring_between_mapping_check_and_durable_commit_is_refused(tmp
+         return used
+     monkeypatch.setattr(ea.GatewayRetryPermitVerifier, "check", check_then_time_passes)
+     with pytest.raises(GatewayTransportError, match="expired before durable commit"):
+-        _retry(inner, tmp_path, effect, record, signer.verifier())
++        _retry(inner, tmp_path, effect, record)
+     assert inner.retry_calls == 1 and calls == [now + 299.5, now + 299.5]  # L2 pre-check, L6 check
+     _assert_unmapped(tmp_path, effect, record)
+ 
+@@ -1030,7 +1042,7 @@ def test_clock_rollback_during_transport_cannot_revive_an_expired_permit(tmp_pat
+     clock.t = now + 100                                            # NTP step / VM restore rolls wall clock back
+     assert grp.authority_now() == now + 301                        # non-decreasing
+     with pytest.raises(GatewayTransportError, match="expired"):
+-        _retry(inner, tmp_path, effect, record, signer.verifier())
++        _retry(inner, tmp_path, effect, record)
+     assert inner.retry_calls == 0
+     _assert_unmapped(tmp_path, effect, record)
+ 
+@@ -1038,74 +1050,63 @@ def test_clock_rollback_during_transport_cannot_revive_an_expired_permit(tmp_pat
+ def test_caller_cannot_supply_time_or_clock(tmp_path, monkeypatch):
+     import inspect, time
+     from core.effect_authority import gateway_retry_dispatch
+-    from core.gateway_retry_permit import GatewayRetryPermitVerifier
++    from core.gateway_retry_permit import GatewayRetryPermitVerifier, check_trusted_permit, trusted_verifier
+     from core.mutation import TransitionError
+     for fn in (retry_gateway_effect, gateway_retry_dispatch, GatewayRetryPermitVerifier.check,
+                GatewayRetryPermitVerifier.verify, GatewayRetryPermitVerifier.__init__,
+-               GatewayRetryPermitSigner.verifier):
++               GatewayRetryPermitSigner.verifier, check_trusted_permit, trusted_verifier):
+         params = inspect.signature(fn).parameters
+         assert "now" not in params and "clock" not in params, fn
+     now = time.time()
+     effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+     _use_clock(monkeypatch, _FakeClock(now + 301))                 # authoritative time: expired
+     with pytest.raises(TypeError):
+-        _retry_kw = dict(ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+-                         actor="aios", provider="try.repair", retry_permit=record,
+-                         verifier=signer.verifier(), retry_keyring=RETRY_KEYRING)
+-        retry_gateway_effect(transport, **_retry_kw, now=now)
+-    # A tampered verifier instance (overridden check / subclass) cannot choose the time at L6.
++        retry_gateway_effect(transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
++                             actor="aios", provider="try.repair", retry_permit=record, now=now)
++    # R5: a tampered verifier instance or subclass can no longer even be handed to L2/L6.
+     tampered = signer.verifier()
+     tampered.check = lambda permit: now + 1
+     tampered.verify = lambda permit: True
+-    with pytest.raises(TransitionError, match="expired"):
+-        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+-                               transport.retry_response, record, verifier=tampered,
+-                               retry_keyring=RETRY_KEYRING)
+     class Backdated(GatewayRetryPermitVerifier):
+         def check(self, permit):
+             return now + 1
+     sub = Backdated(signer.public_key_hex, signer.key_id)
+-    with pytest.raises(TypeError):
++    for bad in (tampered, sub):
++        with pytest.raises(TypeError):
++            gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
++                                   transport.retry_response, record, verifier=bad)
++        with pytest.raises(TypeError):
++            retry_gateway_effect(transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
++                                 actor="aios", provider="try.repair", retry_permit=record, verifier=bad)
++    # The L6 decision uses the authority clock: the permit is expired.
++    with pytest.raises(TransitionError, match="expired"):
+         gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+-                               transport.retry_response, record, verifier=sub,
+-                               retry_keyring=RETRY_KEYRING)
+-    with pytest.raises(TypeError):
+-        _retry(transport, tmp_path, effect, record, sub)
++                               transport.retry_response, record)
+     assert transport.retry_calls == 0
+     _assert_unmapped(tmp_path, effect, record)
+ 
+ 
+ def test_l2_and_l6_mapping_refuse_a_private_signer(tmp_path):
++    """R5: no trust material of any kind (signer, verifier, duck, keyring) is accepted."""
+     import time
+-    from core.effect_authority import gateway_retry_dispatch
++    from core.effect_authority import RetryIssuerKeyring, gateway_retry_dispatch
+     now = time.time()
+     effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+-    with pytest.raises(TypeError, match="public-key GatewayRetryPermitVerifier"):
+-        retry_gateway_effect(
+-            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+-            actor="aios", provider="try.repair", retry_permit=record, verifier=signer,
+-            retry_keyring=RETRY_KEYRING,
+-        )
+-    with pytest.raises(TypeError):
+-        retry_gateway_effect(
+-            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+-            actor="aios", provider="try.repair", retry_permit=record, signer=signer,
+-            retry_keyring=RETRY_KEYRING,
+-        )
+-    with pytest.raises(TypeError, match="public-key GatewayRetryPermitVerifier"):
+-        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
+-                               transport.retry_response, record, verifier=signer,
+-                               retry_keyring=RETRY_KEYRING)
+ 
+     class DuckVerifier:  # anything that merely has verify()/check() is not accepted either
+         def verify(self, *_a, **_k): return True
+         def check(self, *_a, **_k): return None
+-    with pytest.raises(TypeError):
+-        retry_gateway_effect(
+-            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+-            actor="aios", provider="try.repair", retry_permit=record, verifier=DuckVerifier(),
+-            retry_keyring=RETRY_KEYRING,
+-        )
++    injections = [{"verifier": signer}, {"signer": signer}, {"verifier": signer.verifier()},
++                  {"verifier": DuckVerifier()}, {"retry_keyring": RetryIssuerKeyring(
++                      {"x": {"secret": "attacker-secret-000001", "scopes": ["effect.retry.approve"]}})}]
++    for extra in injections:
++        with pytest.raises(TypeError):
++            retry_gateway_effect(
++                transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
++                actor="aios", provider="try.repair", retry_permit=record, **extra)
++        with pytest.raises(TypeError):
++            gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
++                                   transport.retry_response, record, **extra)
+     assert transport.retry_calls == 0
+     assert _effect_state(tmp_path, effect["effect_id"])["state"] == "UNKNOWN"
+ 
+@@ -1130,20 +1131,21 @@ def test_retry_permit_issuance_exception_contract(tmp_path):
+     )
+     kwargs = dict(ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
+                   actor="aios", operation_receipt=receipt, issuer="operator:test", reason="r",
+-                  issuer_secret=ISSUER_SECRETS["operator:test"], retry_keyring=RETRY_KEYRING,
+-                  signer=GatewayRetryPermitSigner(Ed25519PrivateKey.generate()),
+-                  operation_keyring=_try_receipt_keyring(), now=now)
++                  issuer_secret=ISSUER_SECRETS["operator:test"], now=now)
+     with pytest.raises(GatewayRetryPermitError, match="actor's UNKNOWN effect"):
+         issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"),
+                                    **{**kwargs, "actor": "intruder"})
+-    with pytest.raises(TypeError):
+-        issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"),
+-                                   **{**kwargs, "signer": kwargs["signer"].verifier()})
++    own = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    for extra in ({"signer": own}, {"signer": own.verifier()}, {"retry_keyring": RETRY_KEYRING},
++                  {"operation_keyring": _try_receipt_keyring()}):
++        with pytest.raises(TypeError):
++            issue_gateway_retry_permit(ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"),
++                                       **{**kwargs, **extra})
+     with pytest.raises(GatewayRetryPermitError, match="snapshot must be a mapping"):
+         issue_gateway_retry_permit(ticket_state=None, **kwargs)
+ 
+ 
+-# A3a-01: L2 must not trust methods on the caller's verifier instance.
++# A3a-01 / R5: L2 never uses a caller's verifier instance; it cannot even receive one.
+ 
+ @pytest.mark.parametrize("patch", ["check", "check+verify", "all"])
+ def test_l2_ignores_monkeypatched_verifier_instance_and_never_calls_transport(tmp_path, monkeypatch, patch):
+@@ -1152,55 +1154,69 @@ def test_l2_ignores_monkeypatched_verifier_instance_and_never_calls_transport(tm
+     effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+     _use_clock(monkeypatch, _FakeClock(now + 301))                 # permit expired
+     v = signer.verifier()
+-    assert type(v) is GatewayRetryPermitVerifier                   # passes the exact-type contract
++    assert type(v) is GatewayRetryPermitVerifier
+     v.check = lambda permit: now + 1                               # always "valid"
+     if patch in ("check+verify", "all"):
+         v.verify = lambda permit: True
+     if patch == "all":
+         v.verify_signature = lambda permit: True
++    with pytest.raises(TypeError):
++        retry_gateway_effect(transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
++                             actor="aios", provider="try.repair", retry_permit=record, verifier=v)
+     with pytest.raises(GatewayTransportError, match="rejected before transport: permit has expired"):
+-        _retry(transport, tmp_path, effect, record, v)
++        _retry(transport, tmp_path, effect, record)
+     assert transport.retry_calls == 0                              # Gateway never contacted
+     _assert_unmapped(tmp_path, effect, record)
+ 
+ 
+ def test_l2_check_runs_on_a_fresh_verifier_built_from_key_material(tmp_path, monkeypatch):
++    """R5: the verifier used by L2 and L6 is built from the deployment-pinned key only."""
+     import time
+-    import core.gateway_effect_adapter as l2
++    import core.gateway_retry_permit as grp
+     now = time.time()
+     effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+-    supplied = signer.verifier()
+-    supplied.check = lambda permit: pytest.fail("caller instance method must not be used")
+     seen = []
+-    real_check = GatewayRetryPermitVerifier.check
++    real_check = grp.GatewayRetryPermitVerifier.check
+     def spy(self, permit):
+-        seen.append((self is supplied, self.public_key_hex, self.key_id))
++        seen.append((self.public_key_hex, self.key_id))
+         return real_check(self, permit)
+-    monkeypatch.setattr(l2.GatewayRetryPermitVerifier, "check", spy)
+-    result = _retry(transport, tmp_path, effect, record, supplied)  # valid permit: still dispatches
++    monkeypatch.setattr(grp.GatewayRetryPermitVerifier, "check", spy)
++    result = _retry(transport, tmp_path, effect, record)            # valid permit: still dispatches
+     assert result["effect"]["state"] == "DISPATCHED" and transport.retry_calls == 1
+-    assert seen and all(not is_supplied for is_supplied, _k, _i in seen)
+-    assert all((k, i) == (signer.public_key_hex, signer.key_id) for _s, k, i in seen)
++    pinned = json.loads(__import__("os").environ["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"])
++    assert len(seen) == 2                                           # L2 advisory + L6 authoritative
++    assert all(pinned.get(i) == k for k, i in seen)
+ 
+ 
+-def test_l2_rejects_swapped_key_material_before_transport(tmp_path):
++def test_l2_rejects_swapped_key_material_before_transport(tmp_path, monkeypatch):
++    """R5: a permit signed by any key outside the deployment-pinned set is refused,
++    whatever key_id it claims; removing a key from the set (revocation) refuses
++    permits it signed."""
+     import time
+     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
++    import core.gateway_retry_permit as grp
+     now = time.time()
+     effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+     other = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
+-    v = signer.verifier()
+-    v.public_key_hex = other.public_key_hex                        # key_id no longer matches
+-    with pytest.raises(GatewayTransportError, match="rejected before transport"):
+-        _retry(transport, tmp_path, effect, record, v)
+-    v = signer.verifier()
+-    v.public_key_hex, v.key_id = other.public_key_hex, other.key_id  # consistent but wrong key
++    path = tmp_path / "gateway_retry_permits" / f"{record['permit_id']}.json"
++    body = {k: record[k] for k in grp.PERMIT_FIELDS}
++    # (a) claims the trusted key_id, signed by another key
++    forged = dict(body, signature=other._private_key.sign(grp.canonical_json(body).encode("utf-8")).hex())
++    path.write_text(json.dumps(forged))
+     with pytest.raises(GatewayTransportError, match="signature"):
+-        _retry(transport, tmp_path, effect, record, v)
+-    v = signer.verifier()
+-    v.public_key_hex = "zz-not-hex"
+-    with pytest.raises(GatewayTransportError, match="rejected before transport"):
+-        _retry(transport, tmp_path, effect, record, v)
++        _retry(transport, tmp_path, effect, forged)
++    # (b) self-consistent foreign key_id + signature
++    body_b = dict(body, key_id=other.key_id)
++    forged_b = dict(body_b, signature=other._private_key.sign(grp.canonical_json(body_b).encode("utf-8")).hex())
++    path.write_text(json.dumps(forged_b))
++    assert other.verifier().verify(forged_b)                        # cryptographically valid...
++    with pytest.raises(GatewayTransportError, match="not trusted by the deployment"):
++        _retry(transport, tmp_path, effect, forged_b)                # ...but not authority-trusted
++    # (c) genuine permit after its key is revoked (removed from the pinned set)
++    path.write_text(json.dumps(record))
++    monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", json.dumps({other.key_id: other.public_key_hex}))
++    with pytest.raises(GatewayTransportError, match="not trusted by the deployment"):
++        _retry(transport, tmp_path, effect, record)
+     assert transport.retry_calls == 0
+     _assert_unmapped(tmp_path, effect, record)
+ 
+@@ -1214,8 +1230,7 @@ def test_l2_binds_permit_to_ticket_and_actor_before_transport(tmp_path, override
+     now = time.time()
+     effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+     kw = dict(ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
+-              provider="try.repair", retry_permit=record, verifier=signer.verifier(),
+-              retry_keyring=RETRY_KEYRING)
++              provider="try.repair", retry_permit=record)
+     kw.update(override)
+     with pytest.raises(GatewayTransportError):
+         retry_gateway_effect(transport, **kw)
+@@ -1228,7 +1243,7 @@ def test_l2_rejects_path_like_permit_id_before_reading_or_transport(tmp_path):
+     effect, signer, transport, record = _issued_retry_permit(tmp_path, now)
+     bad = dict(record, permit_id="../outside/forged")
+     with pytest.raises(GatewayTransportError, match="malformed"):
+-        _retry(transport, tmp_path, effect, bad, signer.verifier())
++        _retry(transport, tmp_path, effect, bad)
+     assert transport.retry_calls == 0
+ 
+ 
+@@ -1251,6 +1266,6 @@ def test_l2_rejects_validly_signed_permit_with_any_mismatched_binding_before_tra
+     (tmp_path / "gateway_retry_permits" / f"{record['permit_id']}.json").write_text(json.dumps(forged))
+     assert signer.verifier().verify(forged)                        # validly signed and unexpired
+     with pytest.raises(GatewayTransportError, match=f"{field} is not bound to this retry"):
+-        _retry(transport, tmp_path, effect, forged, signer.verifier())
++        _retry(transport, tmp_path, effect, forged)
+     assert transport.retry_calls == 0
+     _assert_unmapped(tmp_path, effect, record)
+diff --git a/tests/test_r5_trust_anchor.py b/tests/test_r5_trust_anchor.py
+new file mode 100644
+index 0000000..664e867
+--- /dev/null
++++ b/tests/test_r5_trust_anchor.py
+@@ -0,0 +1,227 @@
++"""R5: L6 selects every Gateway-retry trust anchor from deployment configuration.
++
++The caller supplies only data to be verified (permit, signature, key_id). It can
++no longer pass a signer, verifier, public key, keyring or secret-backed keyring,
++and a permit signed by any key outside the deployment-pinned set is refused.
++"""
++import inspect
++import json
++import os
++import time
++
++import pytest
++from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
++
++import core.gateway_retry_permit as grp
++from core.effect_authority import RETRY_APPROVE_SCOPE, RetryIssuerKeyring, gateway_retry_dispatch
++from core.gateway_effect_adapter import GatewayTransportError, gateway_ticket_snapshot, retry_gateway_effect
++from core.gateway_retry_authority import GatewayRetryPermitError, issue_gateway_retry_permit
++from core.gateway_retry_permit import (
++    PUBLIC_KEYS_ENV, GatewayRetryPermitInvalid, GatewayRetryPermitSigner, check_trusted_permit, trusted_verifier,
++)
++from core.mutation import TransitionError
++from tests.retry_issuers import ISSUER_SECRETS
++from tests.test_gateway_effect_adapter import (  # noqa: F401  (_deployment_trust is a fixture)
++    _FakeGatewayRetryTransport, _deployment_trust, _effect_state, _gateway_retry_fixture,
++    _issued_retry_permit, _signed_try_preflight_receipt, _try_receipt_keyring,
++)
++
++TRUST_PARAMS = {"signer", "verifier", "keyring", "retry_keyring", "operation_keyring", "public_key",
++                "public_key_hex", "public_keyring", "secret", "attestation_secret", "trust", "registry"}
++ANCHOR_ENVS = ("AIOS_RETRY_ISSUER_KEYRING", "AIOS_TRY_OPERATION_KEYRING",
++               PUBLIC_KEYS_ENV, "AIOS_GATEWAY_RETRY_PRIVATE_KEY_FILE")
++
++
++def _sign(signer, body):
++    return dict(body, signature=signer._private_key.sign(grp.canonical_json(body).encode("utf-8")).hex())
++
++
++def _response(ticket_state, permit_id):
++    return {**ticket_state["effect_contract"], "ticket_id": "T-RETRY", "attempt_id": "T-RETRY:2",
++            "attempt_number": 2, "fence": 2, "target_sha": "a" * 40,
++            "retry_permit_id": permit_id, "replayed": False, "execute_allowed": True}
++
++
++# --- API surface -------------------------------------------------------------
++
++@pytest.mark.parametrize("fn", [issue_gateway_retry_permit, retry_gateway_effect, gateway_retry_dispatch,
++                                check_trusted_permit, trusted_verifier])
++def test_public_gateway_retry_api_takes_no_trust_material(fn):
++    assert not TRUST_PARAMS & set(inspect.signature(fn).parameters), fn
++
++
++# --- Reproducer r5_self_signed_permit.py, as a mandatory negative test ---------
++
++def test_r5_self_signed_permit_and_self_chosen_anchors_are_refused_end_to_end(tmp_path, monkeypatch):
++    """Before the fix (43e7a7c) this exact attacker reached DISPATCHED with NO deployment
++    trust configured: own retry keyring + own TRY keyring + own Ed25519 signer/verifier."""
++    for name in ANCHOR_ENVS:
++        monkeypatch.delenv(name, raising=False)
++    _c, _p, effect, dispatched, request_digest, _rd, ticket_state = _gateway_retry_fixture(tmp_path)
++    now = time.time()
++    receipt = _signed_try_preflight_receipt(request_id=dispatched["attempt_id"], request_digest=request_digest,
++                                            repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now)
++    secret = "attacker-chosen-secret-0001"
++    attacker_keyring = RetryIssuerKeyring({"attacker": {"secret": secret, "scopes": [RETRY_APPROVE_SCOPE]}})
++    attacker = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    transport = _FakeGatewayRetryTransport(ticket_state=ticket_state)
++    base = dict(ticket_state=gateway_ticket_snapshot(transport, "T-RETRY"), ticket="T-RETRY",
++                aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
++                operation_receipt=receipt, issuer="attacker", reason="self-approved",
++                issuer_secret=secret, now=now)
++    # 1. the old injection call is not accepted any more
++    with pytest.raises(TypeError):
++        issue_gateway_retry_permit(**base, retry_keyring=attacker_keyring, signer=attacker,
++                                   operation_keyring=_try_receipt_keyring())
++    # 2. without deployment anchors nothing can be issued (fail closed)
++    with pytest.raises(GatewayRetryPermitError):
++        issue_gateway_retry_permit(**base)
++    assert not (tmp_path / "gateway_retry_permits").exists()
++    # 3. a self-signed permit planted in aios_dir is refused by L2 and L6, also when the
++    #    attacker's own public key is the one named in the permit
++    fields = {k: "x" for k in grp.PERMIT_FIELDS}
++    fields.update(type=grp.PERMIT_TYPE, algorithm="Ed25519", key_id=attacker.key_id,
++                  permit_id="GRP-" + "c" * 32, issued_at=now, expires_at=now + 60)
++    planted = _sign(attacker, fields)
++    (tmp_path / "gateway_retry_permits").mkdir()
++    (tmp_path / "gateway_retry_permits" / (planted["permit_id"] + ".json")).write_text(json.dumps(planted))
++    assert attacker.verifier().verify(planted)                    # cryptographically valid
++    with pytest.raises(GatewayRetryPermitInvalid):
++        check_trusted_permit(planted)
++    with pytest.raises(GatewayTransportError, match="rejected before transport"):
++        retry_gateway_effect(transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
++                             actor="aios", provider="try.repair", retry_permit=planted)
++    with pytest.raises(TransitionError, match="rejected at AIOS mapping boundary"):
++        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
++                               _response(ticket_state, planted["permit_id"]), planted)
++    assert transport.retry_calls == 0
++    assert _effect_state(tmp_path, effect["effect_id"])["state"] == "UNKNOWN"
++
++
++def test_self_signed_permit_refused_while_deployment_trust_is_configured(tmp_path, _deployment_trust):
++    """With the real deployment set pinned, an attacker key is still refused at L6 even when
++    the attacker copies every bound field of a genuine permit."""
++    effect, _signer, transport, record = _issued_retry_permit(tmp_path, time.time())
++    attacker = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    body = {k: record[k] for k in grp.PERMIT_FIELDS}
++    body["key_id"] = attacker.key_id
++    forged = _sign(attacker, body)
++    (tmp_path / "gateway_retry_permits" / (record["permit_id"] + ".json")).write_text(json.dumps(forged))
++    with pytest.raises(TransitionError, match="not trusted by the deployment"):
++        gateway_retry_dispatch(str(tmp_path), effect["effect_id"], "aios", "try.repair",
++                               transport.retry_response, forged)
++    assert transport.retry_calls == 0
++    assert _effect_state(tmp_path, effect["effect_id"])["state"] == "UNKNOWN"
++
++
++# --- Deployment-pinned set: fail closed, rotation, revocation ------------------
++
++def _pin(monkeypatch, value):
++    monkeypatch.setenv(PUBLIC_KEYS_ENV, value if isinstance(value, str) else json.dumps(value))
++
++
++@pytest.mark.parametrize("value", [
++    None, "", "not json", "[]", "{}", '"str"',
++    {"ed25519:" + "0" * 32: "zz"},                                     # not hex
++    {"ed25519:" + "0" * 32: "ab" * 32},                                # key_id does not match key
++    {"k": "AB" * 32},                                                   # uppercase / not canonical
++], ids=["missing", "empty", "not-json", "list", "empty-object", "string", "bad-hex", "id-mismatch", "upper"])
++def test_pinned_set_missing_or_malformed_fails_closed(monkeypatch, value):
++    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    if value is None:
++        monkeypatch.delenv(PUBLIC_KEYS_ENV, raising=False)
++    else:
++        _pin(monkeypatch, value)
++    with pytest.raises(GatewayRetryPermitInvalid):
++        trusted_verifier(signer.key_id)
++
++
++def test_one_invalid_entry_poisons_the_whole_pinned_set(monkeypatch):
++    good = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    _pin(monkeypatch, {good.key_id: good.public_key_hex, "ed25519:" + "1" * 32: "ab" * 32})
++    with pytest.raises(GatewayRetryPermitInvalid):
++        trusted_verifier(good.key_id)
++
++
++@pytest.mark.parametrize("key_id", [None, 7, "", "ed25519:" + "f" * 32])
++def test_unknown_or_non_string_key_id_is_refused(monkeypatch, key_id):
++    good = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    _pin(monkeypatch, {good.key_id: good.public_key_hex})
++    with pytest.raises(GatewayRetryPermitInvalid, match="not trusted by the deployment"):
++        trusted_verifier(key_id)
++
++
++def test_rotation_both_pinned_keys_verify_and_removal_revokes(monkeypatch):
++    old, new = (GatewayRetryPermitSigner(Ed25519PrivateKey.generate()) for _ in range(2))
++    now = grp.authority_now()
++    fields = {k: "x" for k in set(grp.PERMIT_FIELDS) - {"key_id", "type", "algorithm", "permit_id"}}
++    fields.update(issued_at=now, expires_at=now + 60)
++    p_old, p_new = old.sign(fields), new.sign(fields)
++    _pin(monkeypatch, {old.key_id: old.public_key_hex, new.key_id: new.public_key_hex})
++    assert check_trusted_permit(p_old) and check_trusted_permit(p_new)
++    _pin(monkeypatch, {new.key_id: new.public_key_hex})          # old key revoked
++    with pytest.raises(GatewayRetryPermitInvalid, match="not trusted"):
++        check_trusted_permit(p_old)
++    assert check_trusted_permit(p_new)
++
++
++def test_validity_window_still_enforced_with_trusted_key(monkeypatch):
++    signer = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    _pin(monkeypatch, {signer.key_id: signer.public_key_hex})
++    now = grp.authority_now()
++    fields = {k: "x" for k in set(grp.PERMIT_FIELDS) - {"key_id", "type", "algorithm", "permit_id"}}
++    fields.update(issued_at=now - 400, expires_at=now - 100)
++    with pytest.raises(GatewayRetryPermitInvalid, match="expired"):
++        check_trusted_permit(signer.sign(fields))
++
++
++# --- Issuance: L6 loads its own signing key and refuses an untrusted one -------
++
++def _issue(tmp_path, issuer="operator:test", secret=None):
++    _c, _p, effect, dispatched, request_digest, _rd, ticket_state = _gateway_retry_fixture(tmp_path)
++    now = time.time()
++    receipt = _signed_try_preflight_receipt(request_id=dispatched["attempt_id"], request_digest=request_digest,
++                                            repository="yanhul/AIOS", sha="a" * 40, attempt=1, now=now)
++    return issue_gateway_retry_permit(
++        ticket_state=gateway_ticket_snapshot(_FakeGatewayRetryTransport(ticket_state=ticket_state), "T-RETRY"),
++        ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
++        operation_receipt=receipt, issuer=issuer, reason="r",
++        issuer_secret=ISSUER_SECRETS.get(issuer, "x" * 24) if secret is None else secret, now=now)
++
++
++def test_issuance_signing_key_outside_pinned_set_is_refused(tmp_path, monkeypatch, _deployment_trust):
++    other = GatewayRetryPermitSigner(Ed25519PrivateKey.generate())
++    _pin(monkeypatch, {other.key_id: other.public_key_hex})
++    with pytest.raises(GatewayRetryPermitError, match="untrusted"):
++        _issue(tmp_path)
++    assert not (tmp_path / "gateway_retry_permits").exists()
++
++
++def test_issuance_without_deployment_signing_key_is_refused(tmp_path, monkeypatch, _deployment_trust):
++    monkeypatch.delenv("AIOS_GATEWAY_RETRY_PRIVATE_KEY_FILE")
++    with pytest.raises(GatewayRetryPermitError, match="signing key"):
++        _issue(tmp_path)
++    assert not (tmp_path / "gateway_retry_permits").exists()
++
++
++@pytest.mark.parametrize("issuer,secret", [
++    ("operator:readonly", "readonly-operator-secret"),     # valid secret, wrong scope
++    ("operator:revoked", "revoked-operator-secret"),       # revoked principal
++    ("operator:unknown", "unknown-operator-secret-01"),    # not in the deployment keyring
++    ("operator:test", "wrong-secret-for-operator-x"),      # wrong credential
++])
++def test_authorization_is_still_decided_by_the_deployment_issuer_keyring(tmp_path, _deployment_trust, issuer, secret):
++    """Valid RetryPermit signing key does not imply authorization: the issuer decision is
++    checked against the deployment keyring (scope / revocation / credential)."""
++    with pytest.raises(Exception) as info:
++        _issue(tmp_path, issuer=issuer, secret=secret)
++    assert not isinstance(info.value, TypeError)
++    assert not (tmp_path / "gateway_retry_permits").exists()
++
++
++def test_deployment_path_still_dispatches(tmp_path, _deployment_trust):
++    effect, signer, transport, record = _issued_retry_permit(tmp_path, time.time())
++    assert record["key_id"] == json.loads(os.environ[PUBLIC_KEYS_ENV]).popitem()[0] == signer.key_id
++    result = retry_gateway_effect(transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
++                                  actor="aios", provider="try.repair", retry_permit=record)
++    assert result["effect"]["state"] == "DISPATCHED" and transport.retry_calls == 1
