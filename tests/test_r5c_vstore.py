@@ -395,3 +395,77 @@ def test_concurrent_commits_serialized(store_root, ka):
 def test_parse_canonical_rejects(raw):
     with pytest.raises(ValueError):
         vs.parse_canonical(raw)
+
+
+# ---------------------------------------------------------------- regression tests for independent R5c findings
+def test_f1_quarantine_collision_fails_startup_closed(store_root, ka):
+    st = recover(store_root, ka, fs=FailAt("fsync_dir", "vstore/hwm", nth=1))
+    with pytest.raises(vs.ClockStateUnavailable):
+        st.commit([{"x": 1}], 2000)
+    st.close()
+    L = lay(store_root)
+    collision = os.path.join(L.quarantine, "hwm.tmp.3.1")
+    with open(collision, "wb") as f:
+        f.write(b"occupied")
+    os.chmod(collision, 0o600)
+    with pytest.raises(vs.ClockStateUnavailable) as ei:
+        recover(store_root, ka)
+    assert ei.value.code == "QUARANTINE_FAILED"
+
+
+@pytest.mark.parametrize("op,suffix", [
+    ("listdir", "ledger/committed"),
+    ("flock", "ledger/LOCK"),
+])
+def test_f2_startup_oserror_is_unavailable(store_root, ka, op, suffix):
+    class Broken(vs.FsOps):
+        def listdir(self, path):
+            if op == "listdir" and path.endswith(suffix):
+                raise PermissionError("injected")
+            return super().listdir(path)
+
+    fs = Broken()
+    srv = vs.VServer(lambda: recover(store_root, ka, fs=fs))
+    if op == "flock":
+        def broken_flock(*args):
+            raise OSError(37, "injected ENOLCK")
+        original = vs.fcntl.flock
+        vs.fcntl.flock = broken_flock
+        try:
+            assert srv.start() == "UNAVAILABLE"
+        finally:
+            vs.fcntl.flock = original
+    else:
+        assert srv.start() == "UNAVAILABLE"
+    assert srv.store is None and srv.served == 0
+    assert srv.handle({"records": [], "decision_time_ms": 1}) == vs.UNAVAILABLE
+
+
+@pytest.mark.parametrize("request,reason", [
+    ("not-a-dict", "INVALID_REQUEST"),
+    (None, "INVALID_REQUEST"),
+    ({"records": "abc", "decision_time_ms": 10}, "INVALID_RECORDS"),
+    ({"records": None, "decision_time_ms": 10}, "INVALID_RECORDS"),
+    ({"records": [], "decision_time_ms": 10, "hwm_override": 1}, "INVALID_REQUEST"),
+    ({"records": []}, "INVALID_REQUEST"),
+])
+def test_f3_malformed_request_rejected_without_commit(store_root, ka, request, reason):
+    srv = vs.VServer(lambda: recover(store_root, ka))
+    assert srv.start() == "SERVING"
+    result = srv.handle(request)
+    assert result == {"status": "REJECTED", "reason_code": reason}
+    assert srv.served == 0 and srv.store.base.seq == 0
+    srv.store.close()
+    st = recover(store_root, ka)
+    assert st.base.seq == 0
+    st.close()
+
+
+@pytest.mark.parametrize("records", ["abc", None, [1.5], [b"x"]])
+def test_commit_rejects_noncanonical_record_inputs_before_write(store_root, ka, records):
+    st = recover(store_root, ka)
+    with pytest.raises(vs.Refusal, match="INVALID_RECORDS"):
+        st.commit(records, 100)
+    assert st.base.seq == 0 and st.fail_stopped is None
+    assert os.listdir(lay(store_root).pending) == []
+    st.close()
