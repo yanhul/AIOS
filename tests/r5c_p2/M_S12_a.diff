@@ -1,0 +1,21 @@
+--- /tmp/vstore.orig	2026-12-06 09:10:51.330708487 +0700
++++ /tmp/vstore.mA	2026-12-06 09:10:51.345768471 +0700
+@@ -560,17 +560,7 @@
+                     raise ClockStateUnavailable("LR4_FINALISE_FAILED", str(exc)) from exc
+                 log.append(("LR-4", cpath))
+ 
+-        # SV-6b: every branch, every startup
+-        fs.ev("step", "SV-6b")
+-        try:
+-            fs.fsync_dir(lay.committed)
+-        except OSError as exc:
+-            raise ClockStateUnavailable("SV6B_FSYNC_COMMITTED_FAILED", str(exc)) from exc
+-        try:
+-            fs.fsync_dir(lay.pending)
+-        except OSError as exc:
+-            raise ClockStateUnavailable("SV6B_FSYNC_PENDING_FAILED", str(exc)) from exc
+-
++        # M-S12(a): SV-6b removed
+         # SV-7 full chain 1…s
+         fs.ev("step", "SV-7")
+         h = h0
