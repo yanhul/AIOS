@@ -441,7 +441,7 @@ def test_f2_startup_oserror_is_unavailable(store_root, ka, op, suffix):
     assert srv.handle({"records": [], "decision_time_ms": 1}) == vs.UNAVAILABLE
 
 
-@pytest.mark.parametrize("request,reason", [
+@pytest.mark.parametrize("req,reason", [
     ("not-a-dict", "INVALID_REQUEST"),
     (None, "INVALID_REQUEST"),
     ({"records": "abc", "decision_time_ms": 10}, "INVALID_RECORDS"),
@@ -449,10 +449,10 @@ def test_f2_startup_oserror_is_unavailable(store_root, ka, op, suffix):
     ({"records": [], "decision_time_ms": 10, "hwm_override": 1}, "INVALID_REQUEST"),
     ({"records": []}, "INVALID_REQUEST"),
 ])
-def test_f3_malformed_request_rejected_without_commit(store_root, ka, request, reason):
+def test_f3_malformed_request_rejected_without_commit(store_root, ka, req, reason):
     srv = vs.VServer(lambda: recover(store_root, ka))
     assert srv.start() == "SERVING"
-    result = srv.handle(request)
+    result = srv.handle(req)
     assert result == {"status": "REJECTED", "reason_code": reason}
     assert srv.served == 0 and srv.store.base.seq == 0
     srv.store.close()
