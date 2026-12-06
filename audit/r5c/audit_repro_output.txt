@@ -1,0 +1,34 @@
+
+## R1 repeated same-seq crash -> quarantine collision
+crash1: commit -> FAIL_STOPPED
+restart1: seq=0 log=['QUARANTINED', 'QUARANTINED']
+crash2: commit -> FAIL_STOPPED
+restart2: seq=0 log=['QUARANTINED', 'QUARANTINE_FAILED']
+quarantine: ['hwm.tmp.3.1', 'pending.seg.3.1.43832c2bc6687cbcd611abdd85c34aba', 'pending.seg.3.1.55f931e2c692dfd199ae6e8cda2cbdf9'] hwm: ['current', 'tmp.3.1']
+first commit after restart2 -> FAIL_STOPPED | FileExistsError: [Errno 17] File exists: '/tmp/audit_r1/hwm/
+restart3 first commit -> FAIL_STOPPED
+
+## R2 non-ClockState exception in startup
+start() raised PermissionError | state: RECOVERING served: 0 | handle -> {'status': 'UNAVAILABLE', 'reason_code': 'CLOCK_STATE_UNAVAILABLE'}
+
+## R2b renameat2 unavailable during LR-4
+start() raised AttributeError | state: RECOVERING served: 0
+
+## R3 unknown files in hwm/
+startup OK seq 0 hwm/: ['current', 'current.bak', 'garbage', 'subdir', 'tmp.3.007']
+
+## R4 LOCK checks
+LOCK mode 0666 accepted: True
+LOCK symlink -> LEDGER_STORE_LAYOUT_INVALID
+LOCK missing -> LEDGER_STORE_LAYOUT_INVALID
+contention -> UNAVAILABLE V_STORE_LOCKED
+
+## R6 foreign-epoch pending (G7)
+foreign-epoch pending -> LEDGER_EPOCH_FOREIGN
+
+## R7 quarantine failure then SERVING
+start -> SERVING | log: ['QUARANTINE_FAILED'] | handle -> {'status': 'OK', 'seq': 1}
+
+## R11 handle(): invalid records / unknown fields
+handle raised ValueError floats not allowed | files: [] | seq 0 | fail_stopped None
+{'status': 'OK', 'seq': 1}
