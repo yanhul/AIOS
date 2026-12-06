@@ -399,7 +399,12 @@ class VStore:
             b = self.base
             if precheck:
                 precheck(b)                                 # Refusal here = clean abort, no file
-            canonical(records)                              # validate before S0a (clean refusal)
+            if not isinstance(records, list):
+                raise Refusal("INVALID_RECORDS")
+            try:
+                canonical(records)                          # validate before S0a (clean refusal)
+            except (TypeError, ValueError, UnicodeError) as exc:
+                raise Refusal("INVALID_RECORDS") from exc
             e, s1 = b.epoch, b.seq + 1
             txid = secrets.token_hex(16)
             lay, fs = self.layout, self.fs
@@ -490,9 +495,9 @@ def startup_recover(root: str, *, seal_key: bytes, epoch_record: bytes, epoch_si
     except BlockingIOError as exc:
         os.close(lock_fd)
         raise StoreLocked("V_STORE_LOCKED") from exc
-    except OSError:
+    except OSError as exc:
         os.close(lock_fd)
-        raise
+        raise ClockStateUnavailable("STORE_LOCK_FAILED", str(exc)) from exc
     try:
         # SV-2 layout (LR-14)
         fs.ev("step", "SV-2")
@@ -609,13 +614,21 @@ def startup_recover(root: str, *, seal_key: bytes, epoch_record: bytes, epoch_si
                 fs.fsync_dir(os.path.dirname(src))
                 fs.fsync_dir(lay.quarantine)
                 log.append(("QUARANTINED", src))
-            except OSError as exc:                                                  # logged; file stays (inert)
-                log.append(("QUARANTINE_FAILED", f"{src}: {exc}"))
+            except OSError as exc:
+                # A failed quarantine is not a successful recovery: the source may
+                # remain live and collide with a later transaction. Never serve.
+                raise ClockStateUnavailable("QUARANTINE_FAILED", f"{src}: {exc}") from exc
 
         # SV-9 initialise base
         fs.ev("step", "SV-9")
         base = Base(e, s, hwm_digest(cur), cur_head, cur["hwm"])
         return VStore(lay, fs, seal_key, base, lock_fd, uid, log)
+    except Exception as exc:
+        os.close(lock_fd)
+        if isinstance(exc, (ClockStateUnavailable, StoreLocked)):
+            raise
+        raise ClockStateUnavailable("STARTUP_RECOVERY_FAILED",
+                                     f"{type(exc).__name__}: {exc}") from exc
     except BaseException:
         os.close(lock_fd)
         raise
@@ -640,18 +653,30 @@ class VServer:
         try:
             self.store = self._recover()
             self.state = "SERVING"
-        except ClockStateUnavailable as exc:
-            self.state, self.diagnostic = "UNAVAILABLE", exc.code
         except StoreLocked:
             self.state, self.diagnostic = "UNAVAILABLE", "V_STORE_LOCKED"
+        except ClockStateUnavailable as exc:
+            self.state, self.diagnostic = "UNAVAILABLE", exc.code
+        except Exception as exc:
+            # Startup failures are always represented as unavailable, never leaked
+            # as raw exceptions and never interpreted as a successful start.
+            self.store = None
+            self.state = "UNAVAILABLE"
+            self.diagnostic = f"STARTUP_RECOVERY_FAILED:{type(exc).__name__}"
         return self.state
 
     def handle(self, request: dict) -> dict:
         with self._lock:
             if self.state != "SERVING" or self.store is None:
                 return dict(UNAVAILABLE)
+        if not isinstance(request, dict) or set(request) - {"records", "decision_time_ms"}:
+            return {"status": "REJECTED", "reason_code": "INVALID_REQUEST"}
+        if "records" not in request or "decision_time_ms" not in request:
+            return {"status": "REJECTED", "reason_code": "INVALID_REQUEST"}
+        if not isinstance(request["records"], list):
+            return {"status": "REJECTED", "reason_code": "INVALID_RECORDS"}
         try:
-            res = self.store.commit(request.get("records", []), request.get("decision_time_ms", -1))
+            res = self.store.commit(request["records"], request["decision_time_ms"])
         except Refusal as r:
             return {"status": "REJECTED", "reason_code": r.reason_code}
         except ClockStateUnavailable as exc:
