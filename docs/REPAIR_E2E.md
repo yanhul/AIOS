@@ -31,9 +31,9 @@ revoke the old public key after the transition.
 
 ## Required GitHub Actions secrets
 
-Configure these repository secrets before dispatching the repair workflow:
+The former `AIOS_AUTHORITY_ATTESTATION_SECRET` is removed and must not be configured or used. Permit authority requires an independently running Ed25519 authority service. The caller expects `AIOS_AUTHORITY_SOCKET`, `AIOS_AUTHORITY_UID`, and `AIOS_AUTHORITY_ED25519_PUBLIC_KEY`, and validates that the socket is live, owned by the configured distinct authority UID, and located under a protected canonical parent.
 
-- `AIOS_AUTHORITY_ATTESTATION_SECRET`: random deployment-held secret, at least 16 characters. It authenticates the issuer attestation bound to the execution contract and permit.
+**Deployment status: BLOCKED.** This workflow does not provision or start the authority daemon, create its protected private-key path, or provision an authority-owned state directory. The current apply caller also creates its state directory as the runner identity, while `run_server()` requires the state directory to be owned by the authority UID. Do not work around this by sharing a worker-writable state directory or placing the private key in GitHub Secrets. Contract/permit creation must move behind authority-owned IPC before this E2E can be enabled.
 - `AIOS_PROVIDER_SIGNING_KEYS`: JSON object containing the `repo_patch` HMAC signer key, for example `{"repo_patch":"<deployment-key>"}`.
 - `AIOS_PROVIDER_KEYRING`: verifier keyring JSON containing `repo_patch` with the same HMAC key and the `provider.receipt.sign` scope, for example `{"repo_patch":{"secret":"<deployment-key>","scopes":["provider.receipt.sign"]}}`.
 
@@ -42,7 +42,7 @@ The provider signer and verifier entries must match because the current `repo_pa
 ## Execution stages
 
 1. The trusted AIOS client stamps the provider proposal with repository, failed CI run ID, base SHA and attempt.
-2. The apply step creates the policy, capability registry, contract, permit and permit attestation in a persistent per-job authority store. It authorizes the permit before mutation.
+2. Intended flow: the authority service validates and commits policy/capability/contract/permit state, issues the Ed25519 attestation, and exposes only public verification material to the worker. **The current workflow does not yet implement this service-owned persistence flow and is therefore not runnable as a successful repair path.**
 3. The `repo_patch` adapter applies the exact proposal through `runtime.execute()`. The apply step stops unless the persisted effect reaches `OBSERVED_SUCCESS` with a provider-authenticated receipt.
 4. Trusted pytest runs in a separate GitHub Actions step. That step receives no authority attestation, provider signing/verifier, TRY, SCM or deployment secrets. The patch adapter also rejects `tests/`, `test/`, test modules, pytest configuration, `conftest.py`, and Python startup hooks, so a proposal cannot rewrite the test suite or its discovery configuration.
 5. The reconciliation step verifies the persisted contract/permit/attestation, effect state, receipt signature and bindings, AIOS-minted evidence, proposal file hashes, test command/result digest and repository/run/base lineage.
@@ -55,4 +55,4 @@ The provider signer and verifier entries must match because the current `repo_pa
 - `REPAIR_E2E_PASS`: receipt/effect, trusted tests and reconciliation all passed for the same repository, run, base SHA and proposal set.
 - `PUBLISHED_CANDIDATE`: verified patch was materialized as a candidate commit/PR. This does not mean the PR's full CI passed, it was merged, or production was deployed.
 
-Missing or invalid authority, receipt, test or reconciliation evidence blocks publication. An ambiguous external effect remains `UNKNOWN`; it is never upgraded from a provider claim or test PASS alone.
+Missing or invalid authority, receipt, test or reconciliation evidence blocks publication. An ambiguous external effect remains `UNKNOWN`; it is never upgraded from a provider claim or test PASS alone. Until the service-owned state path is implemented and independently tested, the apply stage must remain blocked.
