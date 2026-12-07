@@ -10,7 +10,7 @@ import stat
 import socket
 
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
-from core.authority import authorize, persist_contract, persist_permit
+from core.authority import authorize, persist_permit
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import CONTRACT_TYPE
 from core.effect_authority import ProviderKeyring
@@ -100,10 +100,10 @@ def authority(root: Path, actor: str, run_id: int, base_sha: str, repository: st
         "terminal_states": ["OBSERVED_SUCCESS", "OBSERVED_FAILURE"],
         "policy_digest": policy_digest,
     }
-    stored = persist_contract(root, contract)
-    permit = persist_permit(root, stored, issuer="ci-repair-authority")
-    authorize(str(root), stored["contract_id"], permit["permit_id"])
-    return stored["contract_id"], permit["permit_id"]
+    permit = persist_permit(root, contract, issuer="ci-repair-authority")
+    contract_id = permit["contract_id"]
+    authorize(str(root), contract_id, permit["permit_id"])
+    return contract_id, permit["permit_id"]
 
 
 def main() -> int:
