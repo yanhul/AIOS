@@ -66,9 +66,10 @@ def _read_private_key(path: str, owner_uid: int):
         for part in parts[1:-1]:
             nfd = os.open(part, dflags, dir_fd=dfd)
             st = os.fstat(nfd)
-            if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022:
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, owner_uid)
+                    or st.st_mode & 0o022):
                 os.close(nfd)
-                raise AuthorityServiceError("private-key parent is not authority-owned and protected")
+                raise AuthorityServiceError("private-key parent is not root/authority-owned and protected")
             os.close(dfd)
             dfd = nfd
         fd = os.open(parts[-1], flags, dir_fd=dfd)
@@ -235,9 +236,15 @@ class AuthorityUnixServer(socketserver.ThreadingUnixStreamServer):
             raise AuthorityServiceError("SO_PEERCRED is required on this platform")
         if not os.path.isabs(socket_path) or os.path.lexists(socket_path):
             raise AuthorityServiceError("socket path must be absolute and absent")
-        parent = os.path.realpath(os.path.dirname(socket_path))
-        if parent != os.path.dirname(socket_path):
+        parent_path = os.path.dirname(socket_path)
+        parent = os.path.realpath(parent_path)
+        if parent != parent_path:
             raise AuthorityServiceError("socket parent must be canonical")
+        parent_stat = os.stat(parent, follow_symlinks=False)
+        if (not stat.S_ISDIR(parent_stat.st_mode)
+                or parent_stat.st_uid not in (0, authority.authority_uid)
+                or parent_stat.st_mode & 0o022):
+            raise AuthorityServiceError("socket parent must be root/authority-owned and protected")
         self.authority = authority
         super().__init__(socket_path, _Handler)
         os.chmod(socket_path, 0o660)
