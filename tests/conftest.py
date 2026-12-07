@@ -1,6 +1,12 @@
+import os
+
 import pytest
 
 from core.effect_authority import PROVIDER_KEYRING_ENV, RETRY_KEYRING_ENV
+from core import authority
+from core.authority_service import AuthorityService, PROTOCOL
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from core.provider_authority import PROVIDER_SIGNING_KEYS_ENV
 from core.provider_ed25519 import ED25519_KEYRING_ENV
 from tests.provider_keys import ED25519_PUBLIC_KEYRING_JSON, KEYRING_JSON as PROVIDER_KEYRING_JSON, SIGNING_KEYS_JSON
@@ -13,7 +19,23 @@ def _deployment_trust_anchors(monkeypatch):
     monkeypatch.setenv(RETRY_KEYRING_ENV, KEYRING_JSON)
     monkeypatch.setenv(PROVIDER_KEYRING_ENV, PROVIDER_KEYRING_JSON)
     monkeypatch.setenv(PROVIDER_SIGNING_KEYS_ENV, SIGNING_KEYS_JSON)
-    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "unit-test-authority-secret-32")
+    # Test-only in-process authority service. Production still requires Unix
+    # socket IPC; the seam is injected by pytest and is never selected by env.
+    private_key = Ed25519PrivateKey.generate()
+    public_key = private_key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    monkeypatch.setenv("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", public_key)
+    monkeypatch.setenv("AIOS_AUTHORITY_SOCKET", "/tmp/aios-test-authority.sock")
+    def _test_attest(aios_dir, socket_path, permit_id, request_id):
+        service = AuthorityService(aios_dir, private_key, 65534, {os.getuid()})
+        response = service.handle(os.getuid(), {
+            "protocol": PROTOCOL, "request_id": request_id,
+            "operation": "ATTEST_EXECUTION_PERMIT", "permit_id": permit_id,
+        })
+        if response.get("status") != "ATTESTED":
+            raise RuntimeError("test authority rejected permit")
+        return response["attestation"]
+    monkeypatch.setattr(authority, "_request_permit_attestation", _test_attest)
     monkeypatch.setenv("AIOS_EVIDENCE_SIGNING_SECRET", "unit-test-evidence-secret-32")
     if ED25519_PUBLIC_KEYRING_JSON is not None:
         monkeypatch.setenv(ED25519_KEYRING_ENV, ED25519_PUBLIC_KEYRING_JSON)
