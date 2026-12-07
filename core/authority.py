@@ -84,17 +84,8 @@ def persist_contract(aios_dir, contract):
     return record
 
 
-def _request_permit_attestation(aios_dir, socket_path, permit_id, request_id):
-    """Request a permit attestation from the independently running service."""
-    from .authority_service import request_permit_attestation
-    return request_permit_attestation(socket_path, permit_id, request_id)
-
-
-def persist_permit(aios_dir, contract, issuer):
-    # Validate the authority boundary before persisting either the contract or
-    # permit. The caller may still fail after this preflight (for example, if
-    # the daemon exits between validation and IPC); such a permit remains
-    # unattested and authorize() will reject it.
+def persist_permit(aios_dir, contract, issuer=None):
+    """Request service-owned contract/permit issuance; cache only signed output locally."""
     mode = os.environ.get(AUTHORITY_ATTESTATION_MODE_ENV, "ed25519")
     if mode != "ed25519":
         raise TransitionError("legacy or unsupported authority attestation mode is disabled")
@@ -110,36 +101,37 @@ def persist_permit(aios_dir, contract, issuer):
         raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} must be exactly 32-byte hex")
 
     canonical = _canonical_contract(contract)
-    stored = persist_contract(aios_dir, canonical)
-    canonical = _canonical_contract(stored)
-    permit = issue_permit(canonical, issuer)
-    recover_pending(aios_dir)
-    path = _path(aios_dir, PERMITS_DIR, permit["permit_id"])
-    if os.path.exists(path):
-        existing = _load(path)
-        if canonical_json(existing) != canonical_json(permit):
-            raise TransitionError("existing permit identity has different content")
-        verify_permit(canonical, existing)
-        permit = existing
-    else:
-        commit_batch(aios_dir, [(os.path.join(AUTHORITY_DIR, PERMITS_DIR, permit["permit_id"] + ".json"), permit)])
-    # In Ed25519 mode, permit attestation is requested from the dedicated
-    # authority process. The worker sends only the immutable permit identifier;
-    # it never receives or supplies signing material. Missing IPC configuration
-    # is a hard failure and never falls back to the legacy HMAC path.
-    from .authority_service import verify_permit_attestation
+    from .authority_service import request_execution_permit, verify_permit_attestation
     try:
-        attestation = _request_permit_attestation(
-            aios_dir, socket_path, permit["permit_id"], secrets.token_hex(16))
-        verify_permit_attestation(canonical, permit, attestation, public_key)
+        bundle = request_execution_permit(
+            socket_path, canonical, secrets.token_hex(16))
+        issued_contract = _canonical_contract(bundle["contract"])
+        permit = bundle["permit"]
+        attestation = bundle["attestation"]
+        if issued_contract != canonical:
+            raise TransitionError("authority returned a contract different from the request")
+        verify_permit(issued_contract, permit)
+        verify_permit_attestation(issued_contract, permit, attestation, public_key)
     except (OSError, TypeError, ValueError, RuntimeError) as exc:
-        raise TransitionError(f"independent authority did not attest permit: {exc}") from exc
+        raise TransitionError(f"independent authority did not issue permit: {exc}") from exc
+
+    # Local files are explicitly a cache of service-signed output, never an
+    # authority input. The service has already committed the authoritative bundle.
+    cid = permit["contract_id"]
+    pid = permit["permit_id"]
+    cache_payloads = [
+        (os.path.join(AUTHORITY_DIR, "cache", "contracts", cid + ".json"),
+         {**issued_contract, "record_type": "EXECUTION_CONTRACT", "contract_id": cid}),
+        (os.path.join(AUTHORITY_DIR, "cache", "permits", pid + ".json"), permit),
+        (os.path.join(AUTHORITY_DIR, "attestations_ed25519", pid + ".json"), attestation),
+    ]
+    commit_batch(aios_dir, cache_payloads)
     return permit
 
 
 def load_contract(aios_dir, contract_id):
     _require_id(contract_id, "contract_id")
-    record = _load(_path(aios_dir, CONTRACTS_DIR, contract_id))
+    record = _load(os.path.join(aios_dir, AUTHORITY_DIR, "cache", CONTRACTS_DIR, contract_id + ".json"))
     contract = {k: record[k] for k in _CONTRACT_FIELDS}
     if contract_identity(contract) != contract_id:
         raise TransitionError("stored contract identity mismatch")
@@ -150,7 +142,7 @@ def load_contract(aios_dir, contract_id):
 
 def load_permit(aios_dir, permit_id):
     _require_id(permit_id, "permit_id")
-    return _load(_path(aios_dir, PERMITS_DIR, permit_id))
+    return _load(os.path.join(aios_dir, AUTHORITY_DIR, "cache", PERMITS_DIR, permit_id + ".json"))
 
 
 def authorize_ed25519(aios_dir, contract_id, permit_id, public_key_hex):
@@ -158,8 +150,6 @@ def authorize_ed25519(aios_dir, contract_id, permit_id, public_key_hex):
     from .authority_service import verify_permit_attestation
 
     contract = load_contract(aios_dir, contract_id)
-    _resolve_capabilities(aios_dir, contract)
-    _resolve_policy(aios_dir, contract)
     permit = load_permit(aios_dir, permit_id)
     verify_permit(contract, permit)
     path = os.path.join(aios_dir, AUTHORITY_DIR, "attestations_ed25519", permit_id + ".json")
