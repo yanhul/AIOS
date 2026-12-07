@@ -241,3 +241,65 @@ class AuthorityUnixServer(socketserver.ThreadingUnixStreamServer):
         self.authority = authority
         super().__init__(socket_path, _Handler)
         os.chmod(socket_path, 0o660)
+
+
+def run_server(*, aios_dir: str, socket_path: str, private_key_path: str,
+               authority_uid: int, allowed_worker_uids: set[int]) -> None:
+    """Run the daemon under its dedicated UID; intended for a system service unit."""
+    if os.getuid() != authority_uid:
+        raise AuthorityServiceError("daemon must run as the configured authority UID")
+    if authority_uid in allowed_worker_uids:
+        raise AuthorityServiceError("authority UID cannot also be a worker UID")
+    state = os.stat(aios_dir, follow_symlinks=False)
+    if not stat.S_ISDIR(state.st_mode) or state.st_uid != authority_uid or state.st_mode & 0o022:
+        raise AuthorityServiceError("authority state directory must be authority-owned and not group/world writable")
+    key = _read_private_key(private_key_path, authority_uid)
+    service = AuthorityService(aios_dir, key, authority_uid, allowed_worker_uids)
+    server = AuthorityUnixServer(socket_path, service)
+    os.chown(socket_path, authority_uid, -1)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    finally:
+        server.server_close()
+        try:
+            os.unlink(socket_path)
+        except FileNotFoundError:
+            pass
+
+
+def request_permit_attestation(socket_path: str, permit_id: str,
+                               request_id: str, timeout: float = 5.0) -> dict:
+    """Worker-side IPC client. It sends an identifier, never a payload or secret."""
+    if not os.path.isabs(socket_path) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError("invalid authority socket path or timeout")
+    request = {"protocol": PROTOCOL, "request_id": request_id,
+               "operation": "ATTEST_EXECUTION_PERMIT", "permit_id": permit_id}
+    encoded = canonical_json(request).encode("utf-8")
+    if not encoded or len(encoded) > MAX_FRAME:
+        raise ValueError("authority request exceeds frame limit")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        client.connect(socket_path)
+        client.sendall(struct.pack("!I", len(encoded)) + encoded)
+        header = _recv_exact(client, 4)
+        size = struct.unpack("!I", header)[0]
+        if size <= 0 or size > MAX_FRAME:
+            raise AuthorityServiceError("authority response frame length rejected")
+        response = json.loads(_recv_exact(client, size).decode("utf-8"),
+                              object_pairs_hook=_no_duplicate_pairs)
+    if (not isinstance(response, dict) or response.get("protocol") != PROTOCOL
+            or response.get("request_id") != request_id or response.get("status") != "ATTESTED"):
+        raise AuthorityServiceError("authority did not attest the permit")
+    return response["attestation"]
+
+
+def _recv_exact(sock, size: int) -> bytes:
+    chunks = []
+    remaining = size
+    while remaining:
+        chunk = sock.recv(remaining)
+        if not chunk:
+            raise AuthorityServiceError("truncated authority response")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
