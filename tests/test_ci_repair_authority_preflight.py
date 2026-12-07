@@ -55,6 +55,7 @@ def test_authority_preflight_rejects_malformed_public_key(tmp_path, monkeypatch)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         server.bind(str(path))
+        os.chmod(path, 0o660)
         server.listen(1)
         uid = os.stat(path).st_uid
         _configure_endpoint(monkeypatch, path, uid)
