@@ -6,7 +6,6 @@ against a deployment-pinned public key.
 """
 import os
 import json
-import secrets
 import hashlib
 from .contract import contract_identity, issue_permit, validate_contract, verify_permit
 from .capabilities import CapabilityError, CapabilityRegistry
