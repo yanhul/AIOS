@@ -80,7 +80,17 @@ def _service_fixture(tmp_path):
         "policy_digest": policy_digest,
     }
     key = Ed25519PrivateKey.generate()
-    service = AuthorityService(state, key, 0, {1000})
+    issuer_policy = {1000: {
+        "actors": ["worker"],
+        "scopes": ["repo:AIOS"],
+        "policy_digests": [policy_digest],
+        "capabilities": ["read@1"],
+        "allowed_effects": ["read"],
+        "evidence_required": ["verification"],
+        "terminal_states": ["SUCCESS", "FAILURE"],
+        "max_attempts": 2,
+    }}
+    service = AuthorityService(state, key, 0, {1000}, issuer_policy)
     request = {
         "protocol": PROTOCOL,
         "request_id": "request-issuance-001",
@@ -147,6 +157,7 @@ def test_daemon_cli_passes_explicit_uid_and_path_configuration(monkeypatch):
         "--aios-dir", "/srv/aios-authority",
         "--socket", "/run/aios-authority.sock",
         "--private-key", "/etc/aios-authority/ed25519.pem",
+        "--issuer-policy", "/etc/aios-authority/issuer-policy.json",
         "--authority-uid", "991",
         "--worker-uid", "1000",
         "--worker-uid", "1001",
@@ -155,6 +166,7 @@ def test_daemon_cli_passes_explicit_uid_and_path_configuration(monkeypatch):
         "aios_dir": "/srv/aios-authority",
         "socket_path": "/run/aios-authority.sock",
         "private_key_path": "/etc/aios-authority/ed25519.pem",
+        "issuer_policy_path": "/etc/aios-authority/issuer-policy.json",
         "authority_uid": 991,
         "allowed_worker_uids": {1000, 1001},
     }
