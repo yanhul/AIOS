@@ -34,7 +34,18 @@ env:
   SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch || inputs.source_branch || github.ref_name }}
 
 jobs:
+  authority_boundary_preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Block repair campaign until independent authority is deployable
+        run: |
+          echo "::error::BLOCKED: authority daemon, authority-owned state persistence, and cross-job IPC are not provisioned"
+          exit 1
+
   propose1:
+    needs: authority_boundary_preflight
     if: >-
       ${{ (github.event_name == 'workflow_dispatch' ||
            (github.event_name == 'push' && github.ref_name == 'aios/autorepair/g4a-live') ||
