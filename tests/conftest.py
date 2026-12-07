@@ -4,6 +4,7 @@ import pytest
 
 from core.effect_authority import PROVIDER_KEYRING_ENV, RETRY_KEYRING_ENV
 from core import authority
+from core import authority_service
 from core.authority_service import AuthorityService, PROTOCOL
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -26,16 +27,27 @@ def _deployment_trust_anchors(monkeypatch):
         serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
     monkeypatch.setenv("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", public_key)
     monkeypatch.setenv("AIOS_AUTHORITY_SOCKET", "/tmp/aios-test-authority.sock")
-    def _test_attest(aios_dir, socket_path, permit_id, request_id):
-        service = AuthorityService(aios_dir, private_key, 65534, {os.getuid()})
+    def _test_issue(socket_path, contract, request_id, timeout=5.0):
+        # Test-only in-process transport seam. The service still performs
+        # policy/capability validation, derives the permit, signs it, and
+        # commits the complete issuance bundle to the service-owned test tree.
+        service = AuthorityService(
+            os.path.dirname(os.path.dirname(contract.get("_test_state_path", "/tmp/aios/test"))),
+            private_key, 65534, {os.getuid()})
+        raise AssertionError("test seam must receive state directory explicitly")
+    def _test_issue_for_state(socket_path, contract, request_id, timeout=5.0):
+        state_dir = os.environ.get("AIOS_TEST_AUTHORITY_STATE_DIR")
+        if not state_dir:
+            raise RuntimeError("test authority state directory missing")
+        service = AuthorityService(state_dir, private_key, 65534, {os.getuid()})
         response = service.handle(os.getuid(), {
             "protocol": PROTOCOL, "request_id": request_id,
-            "operation": "ATTEST_EXECUTION_PERMIT", "permit_id": permit_id,
+            "operation": "ISSUE_EXECUTION_PERMIT", "contract": contract,
         })
-        if response.get("status") != "ATTESTED":
-            raise RuntimeError("test authority rejected permit")
-        return response["attestation"]
-    monkeypatch.setattr(authority, "_request_permit_attestation", _test_attest)
+        if response.get("status") != "ISSUED":
+            raise RuntimeError("test authority rejected issuance")
+        return response
+    monkeypatch.setattr(authority_service, "request_execution_permit", _test_issue_for_state)
     monkeypatch.setenv("AIOS_EVIDENCE_SIGNING_SECRET", "unit-test-evidence-secret-32")
     if ED25519_PUBLIC_KEYRING_JSON is not None:
         monkeypatch.setenv(ED25519_KEYRING_ENV, ED25519_PUBLIC_KEYRING_JSON)
