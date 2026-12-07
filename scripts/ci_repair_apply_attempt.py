@@ -125,6 +125,10 @@ def main() -> int:
         if not isinstance(proposal.get("files"), list) or not proposal["files"]:
             raise SystemExit("repair proposal contains no files")
 
+    # Fail before creating even an empty authority-state directory or reading
+    # provider credentials when the independent authority is not available.
+    _require_independent_authority()
+
     authority_dir = Path(os.environ["AIOS_REPAIR_AUTHORITY_DIR"]).resolve()
     authority_dir.mkdir(parents=True, exist_ok=True)
     if any(authority_dir.iterdir()):
