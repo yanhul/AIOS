@@ -35,3 +35,17 @@ def test_domain_api_rejects_generic_sign_and_unknown_fields():
     with pytest.raises(AuthorityServiceError, match="not authorized"):
         service.handle(1001, {"protocol": PROTOCOL, "request_id": "r",
                               "operation": "ATTEST_EXECUTION_PERMIT", "permit_id": "p"})
+
+
+@pytest.mark.skipif(Ed25519PrivateKey is None, reason="cryptography unavailable")
+@pytest.mark.parametrize("permit_id", ["../escape", "/tmp/escape", "PT-" + "A" * 64, "PT-" + "0" * 63])
+def test_service_rejects_noncanonical_permit_ids_before_state_access(permit_id):
+    key = Ed25519PrivateKey.generate()
+    service = AuthorityService("/tmp/aios", key, 0, {1000})
+    with pytest.raises(AuthorityServiceError, match="invalid request"):
+        service.handle(1000, {
+            "protocol": PROTOCOL,
+            "request_id": "request-1",
+            "operation": "ATTEST_EXECUTION_PERMIT",
+            "permit_id": permit_id,
+        })
