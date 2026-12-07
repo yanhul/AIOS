@@ -20,6 +20,7 @@ def test_product_e2e_crash_harness_blocks_before_temp_state_without_service(monk
 
 def test_product_e2e_child_mode_cannot_bypass_authority_preflight(tmp_path):
     env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(product_e2e.__file__).resolve().parents[1])
     for key in (
         "AIOS_AUTHORITY_ATTESTATION_MODE",
         "AIOS_AUTHORITY_SOCKET",
