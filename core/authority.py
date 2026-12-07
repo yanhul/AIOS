@@ -7,6 +7,7 @@ against a deployment-pinned public key.
 import os
 import json
 import secrets
+import hashlib
 from .contract import contract_identity, issue_permit, validate_contract, verify_permit
 from .capabilities import CapabilityError, CapabilityRegistry
 from .policy_registry import resolve_policy
@@ -90,7 +91,7 @@ def _request_execution_permit(aios_dir, socket_path, contract, request_id):
     return request_execution_permit(socket_path, contract, request_id)
 
 
-def persist_permit(aios_dir, contract, issuer=None):
+def persist_permit(aios_dir, contract, issuer=None, request_id=None):
     """Request service-owned contract/permit issuance; cache only signed output locally."""
     mode = os.environ.get(AUTHORITY_ATTESTATION_MODE_ENV, "ed25519")
     if mode != "ed25519":
@@ -107,10 +108,15 @@ def persist_permit(aios_dir, contract, issuer=None):
         raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} must be exactly 32-byte hex")
 
     canonical = _canonical_contract(contract)
+    if request_id is None:
+        request_id = "issue-" + hashlib.sha256(
+            canonical_json(canonical).encode("utf-8")).hexdigest()
+    if not isinstance(request_id, str) or not request_id:
+        raise TransitionError("authority issuance request_id must be a non-empty string")
     from .authority_service import verify_permit_attestation
     try:
         bundle = _request_execution_permit(
-            aios_dir, socket_path, canonical, secrets.token_hex(16))
+            aios_dir, socket_path, canonical, request_id)
         issued_contract = _canonical_contract(bundle["contract"])
         permit = bundle["permit"]
         attestation = bundle["attestation"]
