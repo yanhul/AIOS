@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import stat
+import socket
 
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
 from core.authority import authorize, persist_contract, persist_permit
@@ -26,22 +27,57 @@ def _require_independent_authority() -> None:
     mode = os.environ.get("AIOS_AUTHORITY_ATTESTATION_MODE", "ed25519")
     if mode != "ed25519":
         raise SystemExit("legacy or unsupported authority attestation mode is disabled")
+
     socket_path = os.environ.get("AIOS_AUTHORITY_SOCKET", "")
     if not socket_path or not os.path.isabs(socket_path):
         raise SystemExit("AIOS_AUTHORITY_SOCKET must name an absolute Unix socket path")
+    if os.path.realpath(socket_path) != socket_path:
+        raise SystemExit("AIOS_AUTHORITY_SOCKET must be canonical and symlink-free")
+
+    raw_uid = os.environ.get("AIOS_AUTHORITY_UID", "")
+    try:
+        authority_uid = int(raw_uid, 10)
+    except (TypeError, ValueError) as exc:
+        raise SystemExit("AIOS_AUTHORITY_UID must identify the dedicated authority UID") from exc
+    if authority_uid < 0 or authority_uid == os.getuid():
+        raise SystemExit("authority UID must be distinct from the worker UID")
+
     try:
         socket_stat = os.stat(socket_path, follow_symlinks=False)
     except OSError as exc:
         raise SystemExit(f"independent authority socket is unavailable: {exc}") from exc
-    if not stat.S_ISSOCK(socket_stat.st_mode):
-        raise SystemExit("AIOS_AUTHORITY_SOCKET does not identify a Unix socket")
-    public_key = os.environ.get("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", "")
-    if len(public_key) != 64:
-        raise SystemExit("AIOS_AUTHORITY_ED25519_PUBLIC_KEY must be 32-byte hex")
+    if not stat.S_ISSOCK(socket_stat.st_mode) or socket_stat.st_uid != authority_uid:
+        raise SystemExit("authority socket type or owner does not match the configured authority UID")
+    if stat.S_IMODE(socket_stat.st_mode) & 0o007:
+        raise SystemExit("authority socket must not grant world access")
+
+    parent = os.path.dirname(socket_path)
+    if os.path.realpath(parent) != parent:
+        raise SystemExit("authority socket parent must be canonical and symlink-free")
     try:
-        bytes.fromhex(public_key)
-    except ValueError as exc:
-        raise SystemExit("AIOS_AUTHORITY_ED25519_PUBLIC_KEY must be 32-byte hex") from exc
+        parent_stat = os.stat(parent, follow_symlinks=False)
+    except OSError as exc:
+        raise SystemExit(f"authority socket parent is unavailable: {exc}") from exc
+    if (not stat.S_ISDIR(parent_stat.st_mode)
+            or parent_stat.st_uid not in (0, authority_uid)
+            or stat.S_IMODE(parent_stat.st_mode) & 0o022):
+        raise SystemExit("authority socket parent must be root/authority-owned and protected")
+
+    public_key = os.environ.get("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", "")
+    try:
+        public_key_bytes = bytes.fromhex(public_key)
+    except (TypeError, ValueError) as exc:
+        raise SystemExit("AIOS_AUTHORITY_ED25519_PUBLIC_KEY must be exactly 32-byte hex") from exc
+    if len(public_key_bytes) != 32 or len(public_key) != 64:
+        raise SystemExit("AIOS_AUTHORITY_ED25519_PUBLIC_KEY must be exactly 32-byte hex")
+
+    # A filesystem socket inode alone is not evidence that the daemon is listening.
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(socket_path)
+    except OSError as exc:
+        raise SystemExit(f"independent authority service is not accepting IPC: {exc}") from exc
 
 
 def authority(root: Path, actor: str, run_id: int, base_sha: str, repository: str):
