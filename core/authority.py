@@ -136,7 +136,6 @@ def load_contract(aios_dir, contract_id):
     if contract_identity(contract) != contract_id:
         raise TransitionError("stored contract identity mismatch")
     validate_contract(contract)
-    _resolve_policy(aios_dir, contract)
     return contract
 
 
