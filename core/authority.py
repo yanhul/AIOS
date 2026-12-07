@@ -16,7 +16,6 @@ from .authority_store import commit_authority_batch as commit_batch, recover_aut
 AUTHORITY_DIR = "authority"
 CONTRACTS_DIR = "contracts"
 PERMITS_DIR = "permits"
-ATTESTATIONS_DIR = "attestations"
 AUTHORITY_ATTESTATION_MODE_ENV = "AIOS_AUTHORITY_ATTESTATION_MODE"
 AUTHORITY_ED25519_PUBLIC_KEY_ENV = "AIOS_AUTHORITY_ED25519_PUBLIC_KEY"
 AUTHORITY_SOCKET_ENV = "AIOS_AUTHORITY_SOCKET"
@@ -154,11 +153,6 @@ def load_permit(aios_dir, permit_id):
     return _load(_path(aios_dir, PERMITS_DIR, permit_id))
 
 
-def load_attestation(aios_dir, permit_id):
-    _require_id(permit_id, "permit_id")
-    return _load(_path(aios_dir, ATTESTATIONS_DIR, permit_id))
-
-
 def authorize_ed25519(aios_dir, contract_id, permit_id, public_key_hex):
     """Verify an authority-service Ed25519 attestation using public material only."""
     from .authority_service import verify_permit_attestation
@@ -192,6 +186,6 @@ def authorize(aios_dir, contract_id, permit_id):
 
 __all__ = [
     "AUTHORITY_ATTESTATION_MODE_ENV", "AUTHORITY_ED25519_PUBLIC_KEY_ENV", "AUTHORITY_SOCKET_ENV",
-    "persist_contract", "persist_permit", "load_contract", "load_permit", "load_attestation",
+    "persist_contract", "persist_permit", "load_contract", "load_permit",
     "authorize_ed25519", "authorize",
 ]
