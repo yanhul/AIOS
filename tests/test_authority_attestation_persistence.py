@@ -42,6 +42,7 @@ def test_persist_permit_blocks_legacy_mode_without_fallback(tmp_path, monkeypatc
     with pytest.raises(TransitionError, match="legacy or unsupported"):
         persist_permit(str(tmp_path), contract, "AIOS_AUTHORITY")
     assert not (tmp_path / "authority" / "attestations").exists()
+    assert not (tmp_path / "authority" / "permits").exists()
 
 
 def test_persist_permit_requires_independent_authority_configuration(tmp_path, monkeypatch):
@@ -53,6 +54,17 @@ def test_persist_permit_requires_independent_authority_configuration(tmp_path, m
     with pytest.raises(TransitionError, match="AIOS_AUTHORITY_SOCKET"):
         persist_permit(str(tmp_path), contract, "AIOS_AUTHORITY")
     assert not (tmp_path / "authority" / "attestations").exists()
+    assert not (tmp_path / "authority" / "permits").exists()
+
+
+def test_persist_permit_rejects_malformed_public_key_before_persisting(tmp_path, monkeypatch):
+    contract = setup_authority(str(tmp_path))
+    monkeypatch.delenv("AIOS_AUTHORITY_ATTESTATION_MODE", raising=False)
+    monkeypatch.setenv("AIOS_AUTHORITY_SOCKET", "/tmp/aios-test-authority.sock")
+    monkeypatch.setenv("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", "ab" * 31 + " ")
+    with pytest.raises(TransitionError, match="exactly 32-byte hex"):
+        persist_permit(str(tmp_path), contract, "AIOS_AUTHORITY")
+    assert not (tmp_path / "authority" / "permits").exists()
 
 
 def test_authorize_requires_public_key_and_ignores_legacy_secret(tmp_path, monkeypatch):
