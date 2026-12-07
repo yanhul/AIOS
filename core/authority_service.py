@@ -13,6 +13,7 @@ import stat
 import struct
 import hashlib
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,12 +30,12 @@ try:
 except ImportError:  # fail closed
     serialization = Ed25519PrivateKey = Ed25519PublicKey = None
 
-PROTOCOL = "aios.authority.ipc/v1"
+PROTOCOL = "aios.authority.ipc/v2"
 ATTESTATION_TYPE = "AIOS_EXECUTION_PERMIT_ATTESTATION"
 ALGORITHM = "Ed25519"
 MAX_FRAME = 65536
 _PERMIT_ID = re.compile(r"^PT-[0-9a-f]{64}$")
-_FIELDS = {"protocol", "request_id", "operation", "permit_id"}
+_FIELDS = {"protocol", "request_id", "operation", "contract"}
 
 
 class AuthorityServiceError(RuntimeError):
@@ -136,7 +137,7 @@ def verify_permit_attestation(contract: dict, permit: dict, attestation: dict,
 
 
 class AuthorityService:
-    """Domain-specific issuer; state and policy are loaded by the service itself."""
+    """Authority-owned issuer. The worker submits a contract request, never a permit ID."""
 
     def __init__(self, aios_dir: str, private_key, authority_uid: int,
                  allowed_worker_uids: set[int]):
@@ -151,55 +152,109 @@ class AuthorityService:
         self.authority_uid = authority_uid
         self.allowed_worker_uids = frozenset(allowed_worker_uids)
         self.key_id = _key_id(private_key)
+        # ThreadingUnixStreamServer is multi-threaded. Serialize issuance so
+        # duplicate request IDs cannot race within the single daemon process.
+        self._issuance_lock = threading.RLock()
+
+    @staticmethod
+    def _request_paths(request_id: str) -> tuple[str, str]:
+        token = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+        return (
+            os.path.join("authority", "issuance_requests", token + ".json"),
+            os.path.join("authority", "issuance_audit", token + ".json"),
+        )
+
+    def _response_from_ledger(self, ledger: dict, request_id: str) -> dict:
+        contract = authority_records.load_contract(self.aios_dir, ledger["contract_id"])
+        permit = authority_records.load_permit(self.aios_dir, ledger["permit_id"])
+        verify_permit(contract, permit)
+        attestation_path = os.path.join(
+            self.aios_dir, "authority", "attestations_ed25519", permit["permit_id"] + ".json")
+        with open(attestation_path, "r", encoding="utf-8") as stream:
+            attestation = json.load(stream)
+        verify_permit_attestation(contract, permit, attestation,
+                                  self.private_key.public_key().public_bytes(
+                                      serialization.Encoding.Raw,
+                                      serialization.PublicFormat.Raw).hex())
+        return {"protocol": PROTOCOL, "request_id": request_id, "status": "ISSUED",
+                "contract": contract, "permit": permit, "attestation": attestation,
+                "replayed": True}
 
     def handle(self, peer_uid: int, request: Any) -> dict:
         if peer_uid not in self.allowed_worker_uids:
             raise AuthorityServiceError("peer UID is not authorized")
         if not isinstance(request, dict) or set(request) != _FIELDS:
             raise AuthorityServiceError("request schema mismatch")
-        if request["protocol"] != PROTOCOL or request["operation"] != "ATTEST_EXECUTION_PERMIT":
+        if request["protocol"] != PROTOCOL or request["operation"] != "ISSUE_EXECUTION_PERMIT":
             raise AuthorityServiceError("unsupported protocol or operation")
         request_id = request["request_id"]
-        permit_id = request["permit_id"]
-        if (not isinstance(request_id, str) or not request_id or len(request_id) > 128
-                or not isinstance(permit_id, str) or not _PERMIT_ID.fullmatch(permit_id)):
-            raise AuthorityServiceError("invalid request or permit identity")
+        if (not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_id)):
+            raise AuthorityServiceError("invalid request identity")
+        try:
+            canonical = authority_records._canonical_contract(request["contract"])
+        except (TypeError, ValueError, TransitionError) as exc:
+            raise AuthorityServiceError("contract request rejected") from exc
 
-        recover_authority_store(self.aios_dir)
-        contract = authority_records.load_contract(
-            self.aios_dir, self._contract_id_for_permit(permit_id))
-        permit = authority_records.load_permit(self.aios_dir, permit_id)
-        verify_permit(contract, permit)
-        authority_records._resolve_capabilities(self.aios_dir, contract)
-        authority_records._resolve_policy(self.aios_dir, contract)
+        # Caller identity is derived from kernel SO_PEERCRED, not a caller-supplied issuer.
+        issuer = f"aios-authority:worker-uid:{peer_uid}"
+        request_digest = hashlib.sha256(canonical_json({
+            "operation": "ISSUE_EXECUTION_PERMIT", "peer_uid": peer_uid,
+            "contract": canonical,
+        }).encode("utf-8")).hexdigest()
+        ledger_rel, audit_rel = self._request_paths(request_id)
 
-        payload_obj = {
-            "type": ATTESTATION_TYPE, "algorithm": ALGORITHM, "key_id": self.key_id,
-            "contract_id": permit["contract_id"], "permit_id": permit["permit_id"],
-            "issuer": permit["issuer"],
-        }
-        payload = canonical_json(payload_obj).encode("utf-8")
-        signature = self.private_key.sign(payload).hex()
-        attestation = {**payload_obj, "signature": signature}
-        relpath = os.path.join("authority", "attestations_ed25519", permit_id + ".json")
-        target = os.path.join(self.aios_dir, relpath)
-        if os.path.exists(target):
-            with open(target, "r", encoding="utf-8") as stream:
-                existing = json.load(stream)
-            if canonical_json(existing) != canonical_json(attestation):
-                raise TransitionError("existing Ed25519 attestation conflicts")
-            attestation = existing
-        else:
-            commit_authority_batch(self.aios_dir, [(relpath, attestation)])
-        return {"protocol": PROTOCOL, "request_id": request_id,
-                "status": "ATTESTED", "attestation": attestation}
+        with self._issuance_lock:
+            recover_authority_store(self.aios_dir)
+            ledger_path = os.path.join(self.aios_dir, ledger_rel)
+            if os.path.exists(ledger_path):
+                with open(ledger_path, "r", encoding="utf-8") as stream:
+                    ledger = json.load(stream)
+                if ledger.get("request_digest") != request_digest:
+                    raise AuthorityServiceError("request ID replay with different content")
+                return self._response_from_ledger(ledger, request_id)
 
-    def _contract_id_for_permit(self, permit_id: str) -> str:
-        permit = authority_records.load_permit(self.aios_dir, permit_id)
-        cid = permit.get("contract_id") if isinstance(permit, dict) else None
-        if not isinstance(cid, str) or not cid:
-            raise AuthorityServiceError("stored permit has no contract binding")
-        return cid
+            # Policy and capability roots are read only from the service-owned tree.
+            authority_records._resolve_capabilities(self.aios_dir, canonical)
+            authority_records._resolve_policy(self.aios_dir, canonical)
+            contract_id = authority_records.contract_identity(canonical)
+            contract_record = dict(canonical)
+            contract_record.update({"record_type": "EXECUTION_CONTRACT",
+                                    "contract_id": contract_id})
+            permit = authority_records.issue_permit(canonical, issuer)
+            verify_permit(canonical, permit)
+
+            payload_obj = {
+                "type": ATTESTATION_TYPE, "algorithm": ALGORITHM, "key_id": self.key_id,
+                "contract_id": contract_id, "permit_id": permit["permit_id"],
+                "issuer": issuer,
+            }
+            signature = self.private_key.sign(
+                canonical_json(payload_obj).encode("utf-8")).hex()
+            attestation = {**payload_obj, "signature": signature}
+            ledger = {
+                "record_type": "AUTHORITY_ISSUANCE_REQUEST",
+                "request_id": request_id, "request_digest": request_digest,
+                "contract_id": contract_id, "permit_id": permit["permit_id"],
+                "status": "COMMITTED",
+            }
+            audit = {
+                "record_type": "AUTHORITY_ISSUANCE_AUDIT",
+                "request_id": request_id, "request_digest": request_digest,
+                "peer_uid": peer_uid, "issuer": issuer,
+                "contract_id": contract_id, "permit_id": permit["permit_id"],
+                "key_id": self.key_id, "status": "ISSUED",
+            }
+            payloads = [
+                (os.path.join("authority", "contracts", contract_id + ".json"), contract_record),
+                (os.path.join("authority", "permits", permit["permit_id"] + ".json"), permit),
+                (os.path.join("authority", "attestations_ed25519", permit["permit_id"] + ".json"), attestation),
+                (ledger_rel, ledger),
+                (audit_rel, audit),
+            ]
+            commit_authority_batch(self.aios_dir, payloads)
+            return {"protocol": PROTOCOL, "request_id": request_id, "status": "ISSUED",
+                    "contract": canonical, "permit": permit, "attestation": attestation,
+                    "replayed": False}
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -275,13 +330,13 @@ def run_server(*, aios_dir: str, socket_path: str, private_key_path: str,
             pass
 
 
-def request_permit_attestation(socket_path: str, permit_id: str,
-                               request_id: str, timeout: float = 5.0) -> dict:
-    """Worker-side IPC client. It sends an identifier, never a payload or secret."""
+def request_execution_permit(socket_path: str, contract: dict,
+                             request_id: str, timeout: float = 5.0) -> dict:
+    """Ask the independent service to validate and atomically issue a full bundle."""
     if not os.path.isabs(socket_path) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ValueError("invalid authority socket path or timeout")
     request = {"protocol": PROTOCOL, "request_id": request_id,
-               "operation": "ATTEST_EXECUTION_PERMIT", "permit_id": permit_id}
+               "operation": "ISSUE_EXECUTION_PERMIT", "contract": contract}
     encoded = canonical_json(request).encode("utf-8")
     if not encoded or len(encoded) > MAX_FRAME:
         raise ValueError("authority request exceeds frame limit")
@@ -296,9 +351,18 @@ def request_permit_attestation(socket_path: str, permit_id: str,
         response = json.loads(_recv_exact(client, size).decode("utf-8"),
                               object_pairs_hook=_no_duplicate_pairs)
     if (not isinstance(response, dict) or response.get("protocol") != PROTOCOL
-            or response.get("request_id") != request_id or response.get("status") != "ATTESTED"):
-        raise AuthorityServiceError("authority did not attest the permit")
-    return response["attestation"]
+            or response.get("request_id") != request_id or response.get("status") != "ISSUED"
+            or not isinstance(response.get("contract"), dict)
+            or not isinstance(response.get("permit"), dict)
+            or not isinstance(response.get("attestation"), dict)):
+        raise AuthorityServiceError("authority did not issue a complete bundle")
+    return response
+
+
+def request_permit_attestation(socket_path: str, permit_id: str,
+                               request_id: str, timeout: float = 5.0) -> dict:
+    """Removed v1 API: callers cannot ask the daemon to sign worker-created permits."""
+    raise AuthorityServiceError("v1 ATTEST_EXECUTION_PERMIT is disabled; use ISSUE_EXECUTION_PERMIT")
 
 
 def _recv_exact(sock, size: int) -> bytes:
