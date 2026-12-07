@@ -8,7 +8,7 @@ Status: **WIP CODE IMPLEMENTED / SOFTWARE TEST JOB PASS / DEPLOYMENT BLOCKED / N
 - Source branch: `wip/r5b-round1-no-hmac`
 - Code/docs HEAD immediately before this status report: `583f7a6874c2b714908137b33099cf66abb9f18d`.
 - This status report was then committed as `fd2427d1fb0173418eca2deacb9220b08263be2b`.
-- Exact source SHA tested by GitLab: `6d8db26666003f99e52b672b2a941e81f7469875`
+- Exact source SHA tested by final GitLab run: `1cb9175074d4deef2ed59e99bec19293677dc1a8`
 - The difference between tested SHA and current HEAD is documentation-only (`docs/R5B_INDEPENDENT_AUTHORITY_MIGRATION.md`).
 - `main` baseline remains `665e73a1c4a9a8c283d28becd0a15adc6efd0f17`; WIP compare is ahead-only, no main changes.
 - No PR created, no merge, no deployment, no provider/TRY side effects.
@@ -29,10 +29,10 @@ Status: **WIP CODE IMPLEMENTED / SOFTWARE TEST JOB PASS / DEPLOYMENT BLOCKED / N
 
 - GitLab project: `msc-group3811244/AIOS`
 - CI harness branch: `wip/r5b-ff225894-ci`
-- Pipeline: `3164704870`
-- Tested source SHA: `6d8db26666003f99e52b672b2a941e81f7469875`
-- Job: `18721036465` (`r5b-round1-no-hmac`) — **SUCCESS**
-- Full pytest: **947 passed, 25 skipped, 0 failed, 1 warning**
+- Final pipeline: `3164721518`
+- Tested source SHA: `1cb9175074d4deef2ed59e99bec19293677dc1a8`
+- Job: `18721181322` (`r5b-round1-no-hmac`) — **SUCCESS**
+- Full pytest: **948 passed, 25 skipped, 0 failed, 1 warning**
 - `compileall`: passed
 - GitHub workflow YAML parsing: both workflows valid
 - Source identity check: expected SHA equals checked-out SHA.
