@@ -311,3 +311,28 @@ def _recv_exact(sock, size: int) -> bytes:
         chunks.append(chunk)
         remaining -= len(chunk)
     return b"".join(chunks)
+
+
+def main(argv=None) -> int:
+    """CLI entrypoint; deployment must supply distinct service/worker UIDs."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="AIOS independent authority service")
+    parser.add_argument("--aios-dir", required=True)
+    parser.add_argument("--socket", required=True)
+    parser.add_argument("--private-key", required=True)
+    parser.add_argument("--authority-uid", required=True, type=int)
+    parser.add_argument("--worker-uid", required=True, type=int, action="append")
+    args = parser.parse_args(argv)
+    run_server(
+        aios_dir=args.aios_dir,
+        socket_path=args.socket,
+        private_key_path=args.private_key,
+        authority_uid=args.authority_uid,
+        allowed_worker_uids=set(args.worker_uid),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
