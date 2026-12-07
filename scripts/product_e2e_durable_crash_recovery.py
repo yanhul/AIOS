@@ -11,7 +11,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from core.authority import load_contract, persist_contract, persist_permit
+from core.authority import load_contract, persist_permit
 from scripts.ci_repair_apply_attempt import _require_independent_authority
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import contract_identity
@@ -58,9 +58,8 @@ def child_main(root: Path, marker: Path) -> None:
     })
     contract = contract_fixture()
     contract["policy_digest"] = policy
-    cid = contract_identity(contract)
-    persist_contract(str(root), contract)
     permit = persist_permit(str(root), contract, "root")
+    cid = permit["contract_id"]
     pid = permit["permit_id"]
 
     effect = create_effect(str(root), cid, "crash-recovery-op", ACTOR, pid, "external_effect")
