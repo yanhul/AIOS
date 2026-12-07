@@ -26,9 +26,7 @@ def _issue_test_ed25519_permit(tmp_path, contract, issuer):
     import os
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from core.authority_store import commit_authority_batch
     from core.authority_service import AuthorityService, PROTOCOL
-    from core.contract import issue_permit
 
     global _TEST_PRIVATE_KEY
     if _TEST_PRIVATE_KEY is None:
@@ -36,24 +34,29 @@ def _issue_test_ed25519_permit(tmp_path, contract, issuer):
     public = _TEST_PRIVATE_KEY.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
     os.environ["AIOS_AUTHORITY_ED25519_PUBLIC_KEY"] = public
-    # persist_contract() returns a storage envelope; permit issuance accepts only
-    # the canonical contract fields, never record metadata.
     canonical_contract = {
         key: value for key, value in contract.items()
         if key not in {"record_type", "contract_id"}
     }
-    permit = issue_permit(canonical_contract, issuer)
-    commit_authority_batch(str(tmp_path), [
-        (f"authority/permits/{permit['permit_id']}.json", permit),
-    ])
-    service = AuthorityService(str(tmp_path), _TEST_PRIVATE_KEY, 0, {1000})
+    issuer_policy = {1000: {
+        "actors": [canonical_contract["actor"]],
+        "scopes": [canonical_contract["scope"]],
+        "policy_digests": [canonical_contract["policy_digest"]],
+        "capabilities": list(canonical_contract["capabilities"]),
+        "allowed_effects": list(canonical_contract["allowed_effects"]),
+        "evidence_required": list(canonical_contract["evidence_required"]),
+        "terminal_states": list(canonical_contract["terminal_states"]),
+        "max_attempts": canonical_contract["max_attempts"],
+    }}
+    service = AuthorityService(str(tmp_path), _TEST_PRIVATE_KEY, 0, {1000}, issuer_policy)
     response = service.handle(1000, {
-        "protocol": PROTOCOL, "request_id": "test-" + permit["permit_id"],
-        "operation": "ATTEST_EXECUTION_PERMIT", "permit_id": permit["permit_id"],
+        "protocol": PROTOCOL,
+        "request_id": "test-" + contract_identity(canonical_contract),
+        "operation": "ISSUE_EXECUTION_PERMIT",
+        "contract": canonical_contract,
     })
-    assert response["status"] == "ATTESTED"
-    return permit, response["attestation"]
-
+    assert response["status"] == "ISSUED"
+    return response["permit"], response["attestation"]
 
 def _authority(tmp_path):
     import os
