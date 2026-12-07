@@ -36,7 +36,13 @@ def _issue_test_ed25519_permit(tmp_path, contract, issuer):
     public = _TEST_PRIVATE_KEY.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
     os.environ["AIOS_AUTHORITY_ED25519_PUBLIC_KEY"] = public
-    permit = issue_permit(contract, issuer)
+    # persist_contract() returns a storage envelope; permit issuance accepts only
+    # the canonical contract fields, never record metadata.
+    canonical_contract = {
+        key: value for key, value in contract.items()
+        if key not in {"record_type", "contract_id"}
+    }
+    permit = issue_permit(canonical_contract, issuer)
     commit_authority_batch(str(tmp_path), [
         (f"authority/permits/{permit['permit_id']}.json", permit),
     ])
