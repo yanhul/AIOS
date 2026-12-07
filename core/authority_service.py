@@ -243,6 +243,8 @@ class AuthorityService:
                     raise AuthorityServiceError("request ID replay with different content")
                 return self._response_from_ledger(ledger, request_id)
 
+            # Caller authority is constrained by a per-UID policy owned by the service.
+            self._authorize_contract(peer_uid, canonical)
             # Policy and capability roots are read only from the service-owned tree.
             authority_records._resolve_capabilities(self.aios_dir, canonical)
             authority_records._resolve_policy(self.aios_dir, canonical)
