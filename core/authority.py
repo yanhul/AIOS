@@ -84,6 +84,12 @@ def persist_contract(aios_dir, contract):
     return record
 
 
+def _request_execution_permit(aios_dir, socket_path, contract, request_id):
+    """Transport seam; production uses the Unix-socket client."""
+    from .authority_service import request_execution_permit
+    return request_execution_permit(socket_path, contract, request_id)
+
+
 def persist_permit(aios_dir, contract, issuer=None):
     """Request service-owned contract/permit issuance; cache only signed output locally."""
     mode = os.environ.get(AUTHORITY_ATTESTATION_MODE_ENV, "ed25519")
@@ -101,10 +107,10 @@ def persist_permit(aios_dir, contract, issuer=None):
         raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} must be exactly 32-byte hex")
 
     canonical = _canonical_contract(contract)
-    from .authority_service import request_execution_permit, verify_permit_attestation
+    from .authority_service import verify_permit_attestation
     try:
-        bundle = request_execution_permit(
-            socket_path, canonical, secrets.token_hex(16))
+        bundle = _request_execution_permit(
+            aios_dir, socket_path, canonical, secrets.token_hex(16))
         issued_contract = _canonical_contract(bundle["contract"])
         permit = bundle["permit"]
         attestation = bundle["attestation"]
