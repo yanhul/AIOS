@@ -84,6 +84,12 @@ def persist_contract(aios_dir, contract):
     return record
 
 
+def _request_permit_attestation(aios_dir, socket_path, permit_id, request_id):
+    """Request a permit attestation from the independently running service."""
+    from .authority_service import request_permit_attestation
+    return request_permit_attestation(socket_path, permit_id, request_id)
+
+
 def persist_permit(aios_dir, contract, issuer):
     canonical = _canonical_contract(contract)
     stored = persist_contract(aios_dir, canonical)
@@ -109,13 +115,13 @@ def persist_permit(aios_dir, contract, issuer):
     socket_path = os.environ.get(AUTHORITY_SOCKET_ENV, "")
     if not socket_path:
         raise TransitionError(f"{AUTHORITY_SOCKET_ENV} is required in Ed25519 mode")
-    from .authority_service import request_permit_attestation, verify_permit_attestation
+    from .authority_service import verify_permit_attestation
     public_key = os.environ.get(AUTHORITY_ED25519_PUBLIC_KEY_ENV, "")
     if not public_key:
         raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} is required in Ed25519 mode")
     try:
-        attestation = request_permit_attestation(
-            socket_path, permit["permit_id"], secrets.token_hex(16))
+        attestation = _request_permit_attestation(
+            aios_dir, socket_path, permit["permit_id"], secrets.token_hex(16))
         verify_permit_attestation(canonical, permit, attestation, public_key)
     except (OSError, TypeError, ValueError, RuntimeError) as exc:
         raise TransitionError(f"independent authority did not attest permit: {exc}") from exc
