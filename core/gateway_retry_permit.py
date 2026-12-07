@@ -39,6 +39,48 @@ class GatewayRetryPermitSigner:
             raise ValueError("Gateway retry permit key_id does not match private key")
         self.key_id = expected_id
 
+    @staticmethod
+    def _read_root_owned_private_key(path):
+        """Open the key without following a leaf symlink and validate the opened inode.
+
+        The owner check is deliberately pinned to root: neither the caller nor
+        its environment may nominate a different trusted owner. All checks are
+        performed with fstat() on the descriptor actually read, avoiding the
+        stat()/open() replacement race.
+        """
+        if not isinstance(path, str) or not path or not os.path.isabs(path):
+            raise ValueError("AIOS Gateway retry key path must be absolute")
+        # Reject non-canonical paths, including symlinked parent components.
+        if os.path.realpath(path) != path:
+            raise ValueError("AIOS Gateway retry key path must not traverse symlinks")
+        parent, name = os.path.split(path)
+        if not name or name in {".", ".."}:
+            raise ValueError("AIOS Gateway retry key path is invalid")
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+        file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        dir_fd = os.open(parent, directory_flags)
+        fd = None
+        try:
+            fd = os.open(name, file_flags, dir_fd=dir_fd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("AIOS Gateway retry key must be a regular file")
+            if info.st_uid != 0:
+                raise ValueError("AIOS Gateway retry key must be root-owned")
+            if stat.S_IMODE(info.st_mode) not in {0o400, 0o600}:
+                raise ValueError("AIOS Gateway retry key mode must be 0400 or 0600")
+            if info.st_nlink != 1:
+                raise ValueError("AIOS Gateway retry key must not have hard links")
+            if info.st_size <= 0 or info.st_size > 16384:
+                raise ValueError("AIOS Gateway retry key size is invalid")
+            with os.fdopen(fd, "rb", closefd=True) as stream:
+                fd = None
+                return stream.read(16385)
+        finally:
+            if fd is not None:
+                os.close(fd)
+            os.close(dir_fd)
+
     @classmethod
     def from_env(cls, environ=None):
         env = os.environ if environ is None else environ
@@ -47,11 +89,13 @@ class GatewayRetryPermitSigner:
             raise ValueError("AIOS_GATEWAY_RETRY_PRIVATE_KEY_FILE is not configured")
         if serialization is None:
             raise ValueError("cryptography Ed25519 support unavailable")
-        mode = stat.S_IMODE(os.stat(path).st_mode)
-        if mode & 0o077:
-            raise ValueError("AIOS Gateway retry private-key file must not be group/world accessible")
-        with open(path, "rb") as fh:
-            key = serialization.load_pem_private_key(fh.read(), password=None)
+        pem = cls._read_root_owned_private_key(path)
+        if len(pem) > 16384:
+            raise ValueError("AIOS Gateway retry key size is invalid")
+        try:
+            key = serialization.load_pem_private_key(pem, password=None)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("AIOS Gateway retry private-key file is invalid") from exc
         return cls(key)
 
     def verify(self, permit: Mapping[str, object]) -> bool:
