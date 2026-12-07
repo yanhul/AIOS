@@ -131,7 +131,13 @@ def persist_permit(aios_dir, contract, issuer=None):
 
 def load_contract(aios_dir, contract_id):
     _require_id(contract_id, "contract_id")
-    record = _load(os.path.join(aios_dir, AUTHORITY_DIR, "cache", CONTRACTS_DIR, contract_id + ".json"))
+    cache_path = os.path.join(aios_dir, AUTHORITY_DIR, "cache", CONTRACTS_DIR, contract_id + ".json")
+    try:
+        record = _load(cache_path)
+    except FileNotFoundError:
+        # Legacy/local draft records remain readable for non-authorizing workflows.
+        # authorize_ed25519 still requires a service signature and will reject them.
+        record = _load(_path(aios_dir, CONTRACTS_DIR, contract_id))
     contract = {k: record[k] for k in _CONTRACT_FIELDS}
     if contract_identity(contract) != contract_id:
         raise TransitionError("stored contract identity mismatch")
@@ -141,7 +147,13 @@ def load_contract(aios_dir, contract_id):
 
 def load_permit(aios_dir, permit_id):
     _require_id(permit_id, "permit_id")
-    return _load(os.path.join(aios_dir, AUTHORITY_DIR, "cache", PERMITS_DIR, permit_id + ".json"))
+    cache_path = os.path.join(aios_dir, AUTHORITY_DIR, "cache", PERMITS_DIR, permit_id + ".json")
+    try:
+        return _load(cache_path)
+    except FileNotFoundError:
+        # Legacy/local draft permits are not authority: authorization still requires
+        # a matching independently signed Ed25519 attestation.
+        return _load(_path(aios_dir, PERMITS_DIR, permit_id))
 
 
 def authorize_ed25519(aios_dir, contract_id, permit_id, public_key_hex):
