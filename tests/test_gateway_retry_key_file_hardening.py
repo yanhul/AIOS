@@ -8,7 +8,10 @@ import tempfile
 
 import pytest
 
-from core.gateway_retry_permit import GatewayRetryPermitSigner, serialization
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from core.gateway_retry_permit import GatewayRetryPermitSigner
 
 
 pytestmark = pytest.mark.skipif(
@@ -18,7 +21,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _key_file(directory, mode=0o600):
-    key = serialization.generate_private_key()
+    key = Ed25519PrivateKey.generate()
     pem = key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
