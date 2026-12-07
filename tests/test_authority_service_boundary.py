@@ -121,6 +121,18 @@ def test_service_owns_contract_and_permit_issuance_atomically(tmp_path):
 
 
 @pytest.mark.skipif(Ed25519PrivateKey is None, reason="cryptography unavailable")
+def test_contract_outside_worker_allowlist_is_rejected_before_any_authority_write(tmp_path):
+    import os
+    state, service, request, _ = _service_fixture(tmp_path)
+    changed = dict(request["contract"])
+    changed["actor"] = "untrusted-actor"
+    with pytest.raises(AuthorityServiceError, match="exceeds service-owned"):
+        service.handle(1000, {**request, "contract": changed})
+    assert not (tmp_path / "authority-state" / "authority" / "issuance_requests").exists()
+    assert not (tmp_path / "authority-state" / "authority" / "permits").exists()
+
+
+@pytest.mark.skipif(Ed25519PrivateKey is None, reason="cryptography unavailable")
 def test_service_replay_returns_original_bundle_and_rejects_changed_body(tmp_path):
     state, service, request, contract = _service_fixture(tmp_path)
     first = service.handle(1000, request)
