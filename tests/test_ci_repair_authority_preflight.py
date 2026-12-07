@@ -134,3 +134,37 @@ def test_main_blocks_before_creating_authority_state_without_service(tmp_path, m
     with pytest.raises(SystemExit, match="absolute Unix socket"):
         repair.main()
     assert not authority_dir.exists()
+
+
+def test_authority_uses_service_issued_contract_identity_without_local_persist(tmp_path, monkeypatch):
+    captured = {}
+    class Registry:
+        def register(self, capability):
+            captured["capability"] = capability
+        def persist(self, root, actor):
+            captured["registry_actor"] = actor
+
+    monkeypatch.setattr(repair, "_require_independent_authority", lambda: None)
+    monkeypatch.setattr(repair, "CapabilityRegistry", Registry)
+    monkeypatch.setattr(repair, "persist_policy", lambda root, policy: "sha256:" + "a" * 64)
+
+    def issue(root, contract, issuer):
+        captured["root"] = root
+        captured["contract"] = dict(contract)
+        captured["issuer_hint"] = issuer
+        return {"contract_id": "CT-service-issued", "permit_id": "PT-service-issued"}
+
+    monkeypatch.setattr(repair, "persist_permit", issue)
+    monkeypatch.setattr(repair, "authorize", lambda root, cid, pid: captured.update(
+        authorized=(root, cid, pid)))
+
+    result = repair.authority(tmp_path / "worker-cache", "ci-repair", 7, "b" * 40, "owner/repo")
+
+    assert result == ("CT-service-issued", "PT-service-issued")
+    assert captured["contract"]["task_id"] == "ci-repair-ci-repair-7"
+    assert "contract_id" not in captured["contract"]
+    assert "record_type" not in captured["contract"]
+    assert captured["issuer_hint"] == "ci-repair-authority"
+    assert captured["authorized"] == (
+        str(tmp_path / "worker-cache"), "CT-service-issued", "PT-service-issued")
+    assert not hasattr(repair, "persist_contract")
