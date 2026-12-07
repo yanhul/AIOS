@@ -147,6 +147,27 @@ def test_service_replay_returns_original_bundle_and_rejects_changed_body(tmp_pat
 
 
 @pytest.mark.skipif(Ed25519PrivateKey is None, reason="cryptography unavailable")
+def test_commit_then_lost_response_replays_committed_bundle(tmp_path, monkeypatch):
+    import core.authority_service as module
+    state, service, request, _ = _service_fixture(tmp_path)
+    real_commit = module.commit_authority_batch
+    calls = {"count": 0}
+    def commit_then_disconnect(aios_dir, payloads):
+        result = real_commit(aios_dir, payloads)
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("simulated response loss after durable commit")
+        return result
+    monkeypatch.setattr(module, "commit_authority_batch", commit_then_disconnect)
+    with pytest.raises(RuntimeError, match="response loss"):
+        service.handle(1000, request)
+    replay = service.handle(1000, request)
+    assert replay["status"] == "ISSUED"
+    assert replay["replayed"] is True
+    assert calls["count"] == 1
+
+
+@pytest.mark.skipif(Ed25519PrivateKey is None, reason="cryptography unavailable")
 def test_concurrent_duplicate_issuance_serializes_to_one_ledger_entry(tmp_path):
     import os
     state, service, request, _ = _service_fixture(tmp_path)
