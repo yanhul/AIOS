@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import stat
 
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
 from core.authority import authorize, persist_contract, persist_permit
@@ -21,7 +22,31 @@ def git(*args: str) -> str:
     return p.stdout.strip()
 
 
+def _require_independent_authority() -> None:
+    mode = os.environ.get("AIOS_AUTHORITY_ATTESTATION_MODE", "ed25519")
+    if mode != "ed25519":
+        raise SystemExit("legacy or unsupported authority attestation mode is disabled")
+    socket_path = os.environ.get("AIOS_AUTHORITY_SOCKET", "")
+    if not socket_path or not os.path.isabs(socket_path):
+        raise SystemExit("AIOS_AUTHORITY_SOCKET must name an absolute Unix socket path")
+    try:
+        socket_stat = os.stat(socket_path, follow_symlinks=False)
+    except OSError as exc:
+        raise SystemExit(f"independent authority socket is unavailable: {exc}") from exc
+    if not stat.S_ISSOCK(socket_stat.st_mode):
+        raise SystemExit("AIOS_AUTHORITY_SOCKET does not identify a Unix socket")
+    public_key = os.environ.get("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", "")
+    if len(public_key) != 64:
+        raise SystemExit("AIOS_AUTHORITY_ED25519_PUBLIC_KEY must be 32-byte hex")
+    try:
+        bytes.fromhex(public_key)
+    except ValueError as exc:
+        raise SystemExit("AIOS_AUTHORITY_ED25519_PUBLIC_KEY must be 32-byte hex") from exc
+
+
 def authority(root: Path, actor: str, run_id: int, base_sha: str, repository: str):
+    # Validate the independent trust boundary before writing contracts or permits.
+    _require_independent_authority()
     registry = CapabilityRegistry()
     registry.register(Capability("repo_patch", "1", "AIOS", "external_effect",
                                  inputs=("patch",), outputs=("observation",), status="ACTIVE"))
@@ -68,9 +93,6 @@ def main() -> int:
     authority_dir.mkdir(parents=True, exist_ok=True)
     if any(authority_dir.iterdir()):
         raise SystemExit("AIOS_REPAIR_AUTHORITY_DIR must be empty at the start of an apply job")
-    authority_secret = os.environ.get("AIOS_AUTHORITY_ATTESTATION_SECRET", "")
-    if len(authority_secret) < 16:
-        raise SystemExit("AIOS_AUTHORITY_ATTESTATION_SECRET is required (minimum 16 characters)")
     signing_spec = json.loads(os.environ.get("AIOS_PROVIDER_SIGNING_KEYS", "{}"))
     verifier_spec = json.loads(os.environ.get("AIOS_PROVIDER_KEYRING", "{}"))
     signing_secret = signing_spec.get("repo_patch") if isinstance(signing_spec, dict) else None
