@@ -41,33 +41,33 @@ class GatewayRetryPermitSigner:
 
     @staticmethod
     def _read_root_owned_private_key(path):
-        """Open the key without following a leaf symlink and validate the opened inode.
-
-        The owner check is deliberately pinned to root: neither the caller nor
-        its environment may nominate a different trusted owner. All checks are
-        performed with fstat() on the descriptor actually read, avoiding the
-        stat()/open() replacement race.
-        """
+        """Open and validate the exact root-owned inode that will be read."""
         if not isinstance(path, str) or not path or not os.path.isabs(path):
             raise ValueError("AIOS Gateway retry key path must be absolute")
-        # Reject non-canonical paths, including symlinked parent components.
-        if os.path.realpath(path) != path:
-            raise ValueError("AIOS Gateway retry key path must not traverse symlinks")
-        parent, name = os.path.split(path)
-        if not name or name in {".", ".."}:
+        if os.path.normpath(path) != path or os.path.realpath(path) != path:
+            raise ValueError("AIOS Gateway retry key path must be canonical and symlink-free")
+        components = path.split("/")[1:]
+        if not components or any(part in {"", ".", ".."} for part in components):
             raise ValueError("AIOS Gateway retry key path is invalid")
-        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-        file_flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |\n                      getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
-        if not getattr(os, "O_NOFOLLOW", 0):
-            raise ValueError("AIOS Gateway retry key loading requires O_NOFOLLOW")
-        dir_fd = os.open(parent, directory_flags)
+        name = components.pop()
+        directory_flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) |
+                           getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0))
+        file_flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
+                      getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+        if not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0):
+            raise ValueError("AIOS Gateway retry key loading requires O_NOFOLLOW and O_DIRECTORY")
+        dir_fd = os.open("/", directory_flags)
         fd = None
         try:
-            directory_info = os.fstat(dir_fd)
-            if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != 0:
-                raise ValueError("AIOS Gateway retry key directory must be root-owned")
-            if stat.S_IMODE(directory_info.st_mode) & 0o022:
-                raise ValueError("AIOS Gateway retry key directory must not be group/world writable")
+            for component in components:
+                next_fd = os.open(component, directory_flags, dir_fd=dir_fd)
+                current_info = os.fstat(next_fd)
+                if (not stat.S_ISDIR(current_info.st_mode) or current_info.st_uid != 0
+                        or stat.S_IMODE(current_info.st_mode) & 0o022):
+                    os.close(next_fd)
+                    raise ValueError("AIOS Gateway retry key ancestors must be root-owned and not group/world writable")
+                os.close(dir_fd)
+                dir_fd = next_fd
             fd = os.open(name, file_flags, dir_fd=dir_fd)
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
