@@ -2,8 +2,7 @@ import json
 
 import pytest
 
-from core.attestation import issue_attestation
-from core.authority import load_permit, persist_attestation, persist_contract, persist_permit
+from core.authority import persist_contract
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import contract_identity, issue_permit
 from core.effect_authority import (
@@ -20,11 +19,38 @@ from tests.retry_issuers import KEYRING as RETRY_KEYRING, ISSUER_SECRETS
 from core.policy_registry import persist_policy
 
 SECRET = "unit-test-authority-secret-32"
+_TEST_PRIVATE_KEY = None
+
+
+def _issue_test_ed25519_permit(tmp_path, contract, issuer):
+    import os
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from core.authority_store import commit_authority_batch
+    from core.authority_service import AuthorityService, PROTOCOL
+    from core.contract import issue_permit
+
+    global _TEST_PRIVATE_KEY
+    if _TEST_PRIVATE_KEY is None:
+        _TEST_PRIVATE_KEY = Ed25519PrivateKey.generate()
+    public = _TEST_PRIVATE_KEY.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    os.environ["AIOS_AUTHORITY_ED25519_PUBLIC_KEY"] = public
+    permit = issue_permit(contract, issuer)
+    commit_authority_batch(str(tmp_path), [
+        (f"authority/permits/{permit['permit_id']}.json", permit),
+    ])
+    service = AuthorityService(str(tmp_path), _TEST_PRIVATE_KEY, 0, {1000})
+    response = service.handle(1000, {
+        "protocol": PROTOCOL, "request_id": "test-" + permit["permit_id"],
+        "operation": "ATTEST_EXECUTION_PERMIT", "permit_id": permit["permit_id"],
+    })
+    assert response["status"] == "ATTESTED"
+    return permit, response["attestation"]
 
 
 def _authority(tmp_path):
     import os
-    os.environ["AIOS_AUTHORITY_ATTESTATION_SECRET"] = SECRET
     registry = CapabilityRegistry()
     registry.register(Capability("try.research", "1", "test", "research", status="ACTIVE"))
     registry.register(Capability("try.repair", "1", "test", "repair", status="ACTIVE"))
@@ -38,8 +64,7 @@ def _authority(tmp_path):
         "terminal_states": ["PASS", "BLOCKED", "INCONCLUSIVE"], "policy_digest": policy,
     }
     stored = persist_contract(str(tmp_path), contract)
-    permit = persist_permit(str(tmp_path), stored, "AIOS_AUTHORITY")
-    attestation = persist_attestation(str(tmp_path), stored, permit, SECRET)
+    permit, attestation = _issue_test_ed25519_permit(tmp_path, stored, "AIOS_AUTHORITY")
     effect = create_effect(str(tmp_path), contract_identity(contract), "op-1", "aios", permit["permit_id"], "run_research")
     return contract, permit, attestation, effect
 
@@ -50,7 +75,7 @@ def _build(tmp_path, contract, permit, attestation, effect, **overrides):
         "effect_id": effect["effect_id"], "action": "run_research",
         "capability_ref": "try.research@1", "authority_ref": permit["permit_id"],
         "authority_permit": permit, "authority_attestation": attestation,
-        "attestation_secret": SECRET, "evidence_ref": "EV-1",
+        "evidence_ref": "EV-1",
         "lineage_ref": "LIN-1", "idempotency_key": "idem-1",
     }
     args.update(overrides)
@@ -76,7 +101,7 @@ def test_stale_permit_is_rejected(tmp_path):
 
 def test_stale_attestation_is_rejected(tmp_path):
     contract, permit, attestation, effect = _authority(tmp_path)
-    stale = issue_attestation(contract, issue_permit(contract, "OLD_AUTHORITY"), SECRET)
+    stale = dict(attestation, issuer="OLD_AUTHORITY")
     with pytest.raises(ValueError, match="attestation"):
         _build(tmp_path, contract, permit, stale, effect)
 
@@ -102,8 +127,7 @@ def test_changed_policy_artifact_is_rejected_fail_closed(tmp_path):
 
 def test_permit_a_cannot_cross_effect_b(tmp_path):
     contract, permit_a, attestation_a, _effect_a = _authority(tmp_path)
-    permit_b = persist_permit(str(tmp_path), contract, "SECOND_AUTHORITY")
-    attestation_b = persist_attestation(str(tmp_path), contract, permit_b, SECRET)
+    permit_b, attestation_b = _issue_test_ed25519_permit(tmp_path, contract, "SECOND_AUTHORITY")
     effect_b = create_effect(str(tmp_path), contract_identity(contract), "op-2", "aios", permit_b["permit_id"], "run_research")
     with pytest.raises(ValueError, match="persisted effect permit"):
         _build(tmp_path, contract, permit_a, attestation_a, effect_b)
@@ -114,8 +138,7 @@ def test_contract_a_cannot_cross_effect_b(tmp_path):
     contract_a, _permit_a, _attestation_a, _effect_a = _authority(tmp_path)
     contract_b = dict(contract_a, task_id="task-2", input_digest="sha256:other")
     stored_b = persist_contract(str(tmp_path), contract_b)
-    permit_b = persist_permit(str(tmp_path), stored_b, "AIOS_AUTHORITY")
-    attestation_b = persist_attestation(str(tmp_path), stored_b, permit_b, SECRET)
+    permit_b, attestation_b = _issue_test_ed25519_permit(tmp_path, stored_b, "AIOS_AUTHORITY")
     effect_b = create_effect(str(tmp_path), contract_identity(contract_b), "op-2", "aios", permit_b["permit_id"], "run_research")
     with pytest.raises(ValueError, match="workload contract"):
         _build(tmp_path, contract_a, permit_b, attestation_b, effect_b)
