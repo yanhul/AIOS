@@ -12,6 +12,7 @@ import socketserver
 import stat
 import struct
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ PROTOCOL = "aios.authority.ipc/v1"
 ATTESTATION_TYPE = "AIOS_EXECUTION_PERMIT_ATTESTATION"
 ALGORITHM = "Ed25519"
 MAX_FRAME = 65536
+_PERMIT_ID = re.compile(r"^PT-[0-9a-f]{64}$")
 _FIELDS = {"protocol", "request_id", "operation", "permit_id"}
 
 
@@ -160,7 +162,7 @@ class AuthorityService:
         request_id = request["request_id"]
         permit_id = request["permit_id"]
         if (not isinstance(request_id, str) or not request_id or len(request_id) > 128
-                or not isinstance(permit_id, str) or not permit_id or len(permit_id) > 256):
+                or not isinstance(permit_id, str) or not _PERMIT_ID.fullmatch(permit_id)):
             raise AuthorityServiceError("invalid request or permit identity")
 
         recover_authority_store(self.aios_dir)
@@ -181,7 +183,6 @@ class AuthorityService:
         attestation = {**payload_obj, "signature": signature}
         relpath = os.path.join("authority", "attestations_ed25519", permit_id + ".json")
         target = os.path.join(self.aios_dir, relpath)
-        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
         if os.path.exists(target):
             with open(target, "r", encoding="utf-8") as stream:
                 existing = json.load(stream)
