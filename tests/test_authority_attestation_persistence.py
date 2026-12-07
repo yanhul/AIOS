@@ -31,6 +31,7 @@ def setup_authority(td):
 
 def test_authority_module_exposes_no_shared_secret_signing_api():
     assert not hasattr(authority, "persist_attestation")
+    assert not hasattr(authority, "load_attestation")
     assert not hasattr(authority, "AUTHORITY_ATTESTATION_SECRET_ENV")
     assert "secret" not in inspect.signature(authorize).parameters
 
