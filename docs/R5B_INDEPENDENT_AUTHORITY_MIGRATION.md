@@ -32,13 +32,15 @@ Use a local Unix-domain socket with a versioned, length-bounded, canonical JSON 
 7. Return a signed, domain-specific attestation; never expose a `sign arbitrary payload` or `get secret` operation.
 8. Fail closed on unavailable policy, key, store, clock, peer credentials, or recovery.
 
-Proposed operations are domain commands, not generic crypto:
-- `ISSUE_EXECUTION_PERMIT`: authority loads/validates the canonical contract and capability/policy records itself; caller cannot supply a verdict.
-- `ATTEST_EXECUTION_PERMIT`: authority verifies the persisted permit and issuer authorization, then signs the canonical permit binding.
-- `ATTEST_EVIDENCE`: authority validates evidence provenance and permitted level transition before signing.
-- `AUTHORIZE_EFFECT`: authority validates effect type, actor, contract, permit, and current lifecycle state.
-- `AUTHORIZE_RETRY`: authority validates Gateway receipt, exact prior attempt/fence, issuer decision, nonce, and one-time consumption before issuing a retry permit.
-- `VERIFY_* `: verification can be performed by public-key-only verifier code; it must not call back into a private-key API.
+Implemented in WIP:
+- `ISSUE_EXECUTION_PERMIT` on `aios.authority.ipc/v2`: the service receives a canonical contract request, derives the issuer from `SO_PEERCRED`, enforces a service-owned per-UID allowlist, resolves policy/capabilities from its own state tree, derives the permit, signs it, and atomically commits the contract, permit, attestation, request ledger, and audit event.
+- Protocol v1 `ATTEST_EXECUTION_PERMIT` is disabled. The service no longer accepts a worker-created permit ID for signing.
+
+Still planned, not implemented:
+- `ATTEST_EVIDENCE`: validate evidence provenance and permitted level transition before signing.
+- `AUTHORIZE_EFFECT`: validate effect type, actor, contract, permit, and current lifecycle state.
+- `AUTHORIZE_RETRY`: validate Gateway receipt, exact prior attempt/fence, issuer decision, nonce, and one-time consumption before issuing a retry permit.
+- `VERIFY_*`: public-key-only verification; it must not call back into a private-key API.
 
 Every response binds protocol version, operation, request ID, issuer/key ID, subject digest, policy digest, issued-at/expiry, and a unique attestation ID where applicable. Canonicalization rules must be shared and versioned.
 
@@ -62,7 +64,7 @@ The following existing modules are in scope and must not retain worker-accessibl
 
 | Module | Existing concern | Required destination |
 |---|---|---|
-| `core/authority.py` | Legacy HMAC API removed on WIP; caller still persists contract/permit before IPC attestation | Service-owned contract/permit creation and durable commit over domain IPC |
+| `core/authority.py` | v2 issuance client and signed local cache on WIP; legacy draft persistence remains for non-authorizing compatibility | Deploy the daemon, provision service-owned policy/capability state, and prove distinct-UID issuance on target |
 | `core/attestation.py` | Legacy HMAC API disabled on WIP | Ed25519 domain attestation + public verifier; retain only explicit disabled compatibility surface |
 | `core/evidence.py` | `attest_evidence(record, secret)` | Authority evidence-attestation command |
 | `core/evidence_gate.py` | Secret kwarg/environment fallback | Public-key-only verification |
@@ -110,4 +112,6 @@ R5b remains **BLOCKED** until all of the following are demonstrated on the actua
 
 ## 10. Current implementation status
 
-The WIP cutover has removed the legacy HMAC permit-attestation API and unused legacy attestation loader from `core/authority.py`, disabled the old `core/attestation.py` API, and disabled the obsolete single-shot `scripts/ci_repair_apply.py` entrypoint. The product crash/recovery harness now performs the same authority preflight before creating temporary state, and its workflow gates that job until the service-owned state boundary is deployed. The active multi-attempt CI repair caller no longer reads `AIOS_AUTHORITY_ATTESTATION_SECRET`; its workflow no longer injects that secret and now has a root preflight job that blocks the campaign before any TRY/provider side effect. The caller itself requires a live, protected, distinct-UID authority socket and pinned Ed25519 public key when that gate is eventually replaced by a real deployment. This is not a completed deployment: `persist_permit()` still persists the contract/permit in the caller process before requesting service attestation, while `run_server()` requires the shared state directory to be authority-UID-owned. The current repair workflow creates that directory as the runner and does not launch/provision the service. This ownership/IPC mismatch must be resolved by moving contract/permit creation and commit behind the authority service, then tested with distinct UIDs on the actual target. Evidence/effect/provider/artifact/retry signing migrations remain separate later work. Therefore Round 1 remains **BLOCKED** and R5b remains **NOT PROMOTABLE**.
+The WIP now implements service-owned contract/permit issuance in `core/authority_service.py` using protocol v2. The worker submits only a canonical contract request; the daemon derives the issuer from peer UID, enforces a protected per-UID issuer-policy allowlist, resolves policy and capabilities from its own state tree, and atomically commits contract, permit, Ed25519 attestation, request-ID ledger, and audit event. Exact replay returns the committed bundle; altered same-ID replay is rejected. `core/authority.py` verifies the pinned public-key signature and stores only a local cache of the signed service output. The active repair and product crash/recovery callers no longer call `persist_contract()` before requesting a permit. In-process tests cover service-owned issuance, allowlist rejection, replay, lost response after commit, concurrent duplicate requests, gateway binding, and existing revocation checks.
+
+This remains a WIP implementation, not a deployed independent authority. The daemon still uses same-host Unix socket/`SO_PEERCRED`; it has not been provisioned with a distinct service UID, protected private key, issuer-policy file, or service-owned state tree on an actual target. The current GitHub repair workflow spans separate ephemeral hosted runners, so this local socket cannot serve its proposal/apply/publish jobs. A cross-host authenticated transport with workload identity and durable shared service is still required before those workflow gates can be opened. The latest GitLab run tests an immutable source SHA and must be evaluated by both job and aggregate pipeline status; an in-process fixture is not proof of OS isolation. Evidence/effect/provider/artifact/retry signing migrations remain separate later rounds. Round 1 therefore remains **BLOCKED / NOT VERIFIED**, and R5b remains **NOT PROMOTABLE**.
