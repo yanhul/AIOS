@@ -140,7 +140,8 @@ class AuthorityService:
     """Authority-owned issuer. The worker submits a contract request, never a permit ID."""
 
     def __init__(self, aios_dir: str, private_key, authority_uid: int,
-                 allowed_worker_uids: set[int]):
+                 allowed_worker_uids: set[int],
+                 issuer_policy: dict[int, dict] | None = None):
         if not os.path.isabs(aios_dir):
             raise ValueError("authority state directory must be absolute")
         if not isinstance(private_key, Ed25519PrivateKey):
@@ -151,6 +152,7 @@ class AuthorityService:
         self.private_key = private_key
         self.authority_uid = authority_uid
         self.allowed_worker_uids = frozenset(allowed_worker_uids)
+        self.issuer_policy = dict(issuer_policy or {})
         self.key_id = _key_id(private_key)
         # ThreadingUnixStreamServer is multi-threaded. Serialize issuance so
         # duplicate request IDs cannot race within the single daemon process.
@@ -179,6 +181,34 @@ class AuthorityService:
         return {"protocol": PROTOCOL, "request_id": request_id, "status": "ISSUED",
                 "contract": contract, "permit": permit, "attestation": attestation,
                 "replayed": True}
+
+    def _authorize_contract(self, peer_uid: int, contract: dict) -> None:
+        """Apply service-owned per-UID issuance limits; missing rules deny issuance."""
+        rule = self.issuer_policy.get(peer_uid)
+        if not isinstance(rule, dict):
+            raise AuthorityServiceError("worker UID has no service-owned issuance policy")
+        required = {"actors", "scopes", "policy_digests", "capabilities",
+                    "allowed_effects", "evidence_required", "terminal_states",
+                    "max_attempts"}
+        if set(rule) != required:
+            raise AuthorityServiceError("service-owned issuance policy schema mismatch")
+        for field in required - {"max_attempts"}:
+            values = rule[field]
+            if (not isinstance(values, list) or not values
+                    or any(not isinstance(value, str) or not value.strip() for value in values)):
+                raise AuthorityServiceError("service-owned issuance policy contains invalid allowlist")
+        maximum = rule["max_attempts"]
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or maximum < 1:
+            raise AuthorityServiceError("service-owned issuance policy max_attempts is invalid")
+        if (contract["actor"] not in rule["actors"]
+                or contract["scope"] not in rule["scopes"]
+                or contract["policy_digest"] not in rule["policy_digests"]
+                or not set(contract["capabilities"]).issubset(rule["capabilities"])
+                or not set(contract["allowed_effects"]).issubset(rule["allowed_effects"])
+                or not set(contract["evidence_required"]).issubset(rule["evidence_required"])
+                or not set(contract["terminal_states"]).issubset(rule["terminal_states"])
+                or contract["max_attempts"] > maximum):
+            raise AuthorityServiceError("contract exceeds service-owned worker issuance policy")
 
     def handle(self, peer_uid: int, request: Any) -> dict:
         if peer_uid not in self.allowed_worker_uids:
@@ -306,8 +336,56 @@ class AuthorityUnixServer(socketserver.ThreadingUnixStreamServer):
         os.chmod(socket_path, 0o660)
 
 
+def _read_issuer_policy(path: str, owner_uid: int) -> dict[int, dict]:
+    """Read a protected service-owned UID-to-contract allowlist."""
+    if not os.path.isabs(path) or os.path.realpath(path) != path:
+        raise AuthorityServiceError("issuer-policy path must be absolute, canonical and symlink-free")
+    parent = os.path.dirname(path)
+    if os.path.realpath(parent) != parent:
+        raise AuthorityServiceError("issuer-policy parent must be canonical")
+    parent_stat = os.stat(parent, follow_symlinks=False)
+    if (not stat.S_ISDIR(parent_stat.st_mode)
+            or parent_stat.st_uid not in (0, owner_uid)
+            or parent_stat.st_mode & 0o022):
+        raise AuthorityServiceError("issuer-policy parent must be root/authority-owned and protected")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if not getattr(os, "O_NOFOLLOW", 0):
+        raise AuthorityServiceError("platform lacks safe no-follow file opens")
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid
+                or stat.S_IMODE(st.st_mode) not in (0o400, 0o600)
+                or st.st_nlink != 1 or st.st_size <= 0 or st.st_size > 65536):
+            raise AuthorityServiceError("issuer-policy ownership, mode, link count or size rejected")
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=True) as stream:
+            fd = -1
+            raw = stream.read(65537)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    try:
+        document = json.loads(raw, object_pairs_hook=_no_duplicate_pairs)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise AuthorityServiceError("issuer-policy JSON rejected") from exc
+    if (not isinstance(document, dict) or set(document) != {"schema", "workers"}
+            or document.get("schema") != "aios.authority-issuer-policy/v1"
+            or not isinstance(document.get("workers"), dict)):
+        raise AuthorityServiceError("issuer-policy document schema mismatch")
+    parsed = {}
+    for raw_uid, rule in document["workers"].items():
+        if not isinstance(raw_uid, str) or not raw_uid.isdigit():
+            raise AuthorityServiceError("issuer-policy worker UID key is invalid")
+        uid = int(raw_uid)
+        if uid in parsed or not isinstance(rule, dict):
+            raise AuthorityServiceError("issuer-policy worker entry is invalid")
+        parsed[uid] = rule
+    return parsed
+
+
 def run_server(*, aios_dir: str, socket_path: str, private_key_path: str,
-               authority_uid: int, allowed_worker_uids: set[int]) -> None:
+               issuer_policy_path: str, authority_uid: int,
+               allowed_worker_uids: set[int]) -> None:
     """Run the daemon under its dedicated UID; intended for a system service unit."""
     if os.getuid() != authority_uid:
         raise AuthorityServiceError("daemon must run as the configured authority UID")
@@ -317,7 +395,10 @@ def run_server(*, aios_dir: str, socket_path: str, private_key_path: str,
     if not stat.S_ISDIR(state.st_mode) or state.st_uid != authority_uid or state.st_mode & 0o022:
         raise AuthorityServiceError("authority state directory must be authority-owned and not group/world writable")
     key = _read_private_key(private_key_path, authority_uid)
-    service = AuthorityService(aios_dir, key, authority_uid, allowed_worker_uids)
+    issuer_policy = _read_issuer_policy(issuer_policy_path, authority_uid)
+    if set(issuer_policy) != set(allowed_worker_uids):
+        raise AuthorityServiceError("issuer-policy worker UID set must exactly match configured worker UIDs")
+    service = AuthorityService(aios_dir, key, authority_uid, allowed_worker_uids, issuer_policy)
     server = AuthorityUnixServer(socket_path, service)
     os.chown(socket_path, authority_uid, -1)
     try:
@@ -385,6 +466,7 @@ def main(argv=None) -> int:
     parser.add_argument("--aios-dir", required=True)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--private-key", required=True)
+    parser.add_argument("--issuer-policy", required=True)
     parser.add_argument("--authority-uid", required=True, type=int)
     parser.add_argument("--worker-uid", required=True, type=int, action="append")
     args = parser.parse_args(argv)
@@ -392,6 +474,7 @@ def main(argv=None) -> int:
         aios_dir=args.aios_dir,
         socket_path=args.socket,
         private_key_path=args.private_key,
+        issuer_policy_path=args.issuer_policy,
         authority_uid=args.authority_uid,
         allowed_worker_uids=set(args.worker_uid),
     )
