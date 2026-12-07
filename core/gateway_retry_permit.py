@@ -57,10 +57,17 @@ class GatewayRetryPermitSigner:
         if not name or name in {".", ".."}:
             raise ValueError("AIOS Gateway retry key path is invalid")
         directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-        file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        file_flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |\n                      getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+        if not getattr(os, "O_NOFOLLOW", 0):
+            raise ValueError("AIOS Gateway retry key loading requires O_NOFOLLOW")
         dir_fd = os.open(parent, directory_flags)
         fd = None
         try:
+            directory_info = os.fstat(dir_fd)
+            if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != 0:
+                raise ValueError("AIOS Gateway retry key directory must be root-owned")
+            if stat.S_IMODE(directory_info.st_mode) & 0o022:
+                raise ValueError("AIOS Gateway retry key directory must not be group/world writable")
             fd = os.open(name, file_flags, dir_fd=dir_fd)
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
