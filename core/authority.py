@@ -167,6 +167,8 @@ def authorize_ed25519(aios_dir, contract_id, permit_id, public_key_hex):
     from .authority_service import verify_permit_attestation
 
     contract = load_contract(aios_dir, contract_id)
+    _resolve_capabilities(aios_dir, contract)
+    _resolve_policy(aios_dir, contract)
     permit = load_permit(aios_dir, permit_id)
     verify_permit(contract, permit)
     path = os.path.join(aios_dir, AUTHORITY_DIR, "attestations_ed25519", permit_id + ".json")
