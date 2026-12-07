@@ -49,9 +49,9 @@ Initial workload registrations live in `capabilities/registry.yaml`.
 
 ## Security deployment requirements
 
-- Set `AIOS_AUTHORITY_ATTESTATION_SECRET` to a deployment-held secret of at least 16 characters. Permit creation persists an HMAC attestation when this secret is present; `authorize()` rejects execution when the secret or matching attestation is absent or invalid. Never expose this secret to agents or workload code.
+- Execution-permit authority uses Ed25519 attestations from the independent authority service. The worker receives only `AIOS_AUTHORITY_SOCKET`, `AIOS_AUTHORITY_UID`, and the pinned `AIOS_AUTHORITY_ED25519_PUBLIC_KEY`; the private key remains readable only by the dedicated authority UID. Legacy HMAC authority mode and `AIOS_AUTHORITY_ATTESTATION_SECRET` are disabled. The autonomous repair workflow is BLOCKED until the service and authority-owned state-store provisioning are deployed; the workflow does not start the daemon.
 - Set `AIOS_EVIDENCE_SIGNING_SECRET` to a separate deployment-held secret of at least 16 characters. Only the trusted verifier should receive it to attest evidence; promotion verifies the attestation and rejects caller-declared levels without it.
-- Keep both secrets in the deployment secret manager / GitHub Actions secrets. Do not commit values to the repository, artifacts, logs, or test fixtures. Unit-test fixtures are non-production only.
+- Keep evidence-signing and provider-signing material in their separate trust domains; do not reuse it as authority key material. Never commit secrets to the repository or expose them to untrusted workers. Unit-test fixtures are non-production only.
 - Absorption verification, runtime proof, promotion, and apply artifacts must all carry the same current `GITHUB_RUN_ID`. A missing or mismatched run ID blocks promotion and materialization.
 
 ## Current implementation
