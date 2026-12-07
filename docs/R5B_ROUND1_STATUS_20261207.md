@@ -6,7 +6,8 @@ Status: **WIP CODE IMPLEMENTED / SOFTWARE TEST JOB PASS / DEPLOYMENT BLOCKED / N
 
 - Repository: `yanhul/AIOS`
 - Source branch: `wip/r5b-round1-no-hmac`
-- Current source HEAD at this status record: `583f7a6874c2b714908137b33099cf66abb9f18d`
+- Code/docs HEAD immediately before this status report: `583f7a6874c2b714908137b33099cf66abb9f18d`.
+- This status report was then committed as `fd2427d1fb0173418eca2deacb9220b08263be2b`.
 - Exact source SHA tested by GitLab: `6d8db26666003f99e52b672b2a941e81f7469875`
 - The difference between tested SHA and current HEAD is documentation-only (`docs/R5B_INDEPENDENT_AUTHORITY_MIGRATION.md`).
 - `main` baseline remains `665e73a1c4a9a8c283d28becd0a15adc6efd0f17`; WIP compare is ahead-only, no main changes.
