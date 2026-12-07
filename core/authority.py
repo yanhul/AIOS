@@ -199,3 +199,11 @@ def authorize(aios_dir, contract_id, permit_id):
     return True
 
 
+
+
+__all__ = [
+    "AUTHORITY_ATTESTATION_SECRET_ENV", "AUTHORITY_ATTESTATION_MODE_ENV",
+    "AUTHORITY_ED25519_PUBLIC_KEY_ENV", "persist_contract", "persist_permit",
+    "persist_attestation", "load_contract", "load_permit", "load_attestation",
+    "authorize_ed25519", "authorize",
+]
