@@ -38,7 +38,8 @@ def _issue_test_ed25519_permit(tmp_path, contract, issuer):
         key: value for key, value in contract.items()
         if key not in {"record_type", "contract_id"}
     }
-    issuer_policy = {1000: {
+    worker_uid = 1001 if issuer == "SECOND_AUTHORITY" else 1000
+    issuer_policy = {worker_uid: {
         "actors": [canonical_contract["actor"]],
         "scopes": [canonical_contract["scope"]],
         "policy_digests": [canonical_contract["policy_digest"]],
@@ -48,10 +49,10 @@ def _issue_test_ed25519_permit(tmp_path, contract, issuer):
         "terminal_states": list(canonical_contract["terminal_states"]),
         "max_attempts": canonical_contract["max_attempts"],
     }}
-    service = AuthorityService(str(tmp_path), _TEST_PRIVATE_KEY, 0, {1000}, issuer_policy)
-    response = service.handle(1000, {
+    service = AuthorityService(str(tmp_path), _TEST_PRIVATE_KEY, 0, {worker_uid}, issuer_policy)
+    response = service.handle(worker_uid, {
         "protocol": PROTOCOL,
-        "request_id": "test-" + contract_identity(canonical_contract),
+        "request_id": "test-" + contract_identity(canonical_contract) + f"-{worker_uid}",
         "operation": "ISSUE_EXECUTION_PERMIT",
         "contract": canonical_contract,
     })
