@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import stat
@@ -103,3 +104,32 @@ def test_authority_caller_blocks_before_creating_state_without_service(tmp_path,
     with pytest.raises(SystemExit, match="absolute Unix socket"):
         repair.authority(root, "test-worker", 1, "a" * 40, "owner/repo")
     assert not root.exists()
+
+
+
+def test_main_blocks_before_creating_authority_state_without_service(tmp_path, monkeypatch):
+    base = "a" * 40
+    proposal_path = tmp_path / "proposal.json"
+    proposal_path.write_text(json.dumps({
+        "schema": 2,
+        "base_sha": base,
+        "run_id": 7,
+        "repository": "owner/repo",
+        "attempt": 1,
+        "files": [{"path": "README.md", "content": "candidate"}],
+    }), encoding="utf-8")
+    authority_dir = tmp_path / "authority-state"
+    monkeypatch.setenv("AIOS_REPAIR_SHA", base)
+    monkeypatch.setenv("AIOS_REPAIR_RUN_ID", "7")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("AIOS_REPAIR_PROPOSALS", str(proposal_path))
+    monkeypatch.setenv("AIOS_REPAIR_AUTHORITY_DIR", str(authority_dir))
+    monkeypatch.delenv("AIOS_AUTHORITY_ATTESTATION_MODE", raising=False)
+    monkeypatch.delenv("AIOS_AUTHORITY_SOCKET", raising=False)
+    monkeypatch.delenv("AIOS_AUTHORITY_UID", raising=False)
+    monkeypatch.delenv("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", raising=False)
+    monkeypatch.setattr(repair, "git", lambda *args: base)
+
+    with pytest.raises(SystemExit, match="absolute Unix socket"):
+        repair.main()
+    assert not authority_dir.exists()
