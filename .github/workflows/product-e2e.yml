@@ -11,7 +11,18 @@ permissions:
   contents: read
 
 jobs:
+  durable-authority-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Block durable crash proof until independent authority is deployable
+        run: |
+          echo "::error::BLOCKED: durable crash/recovery harness still creates worker-owned temporary authority state; authority-owned IPC service is not provisioned"
+          exit 1
+
   durable-crash-recovery:
+    needs: durable-authority-preflight
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
