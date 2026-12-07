@@ -1,7 +1,8 @@
 """Durable authority records for AIOS contract/permit enforcement.
 
 Permit hashes bind fields but do not authenticate the issuer. Every production
-authorization therefore requires a deployment-held HMAC attestation secret.
+authorization therefore requires an independently issued Ed25519 attestation verified
+against a deployment-pinned public key.
 """
 import os
 import json
