@@ -46,6 +46,9 @@ def contract_fixture():
 
 
 def child_main(root: Path, marker: Path) -> None:
+    # The child-mode entrypoint is also callable directly; never let it
+    # bypass the authority preflight performed by the parent harness.
+    _require_independent_authority()
     registry = CapabilityRegistry()
     registry.register(Capability(PROVIDER, "1", "product-e2e", "product-e2e", status="ACTIVE"))
     registry.persist(str(root), "product-e2e")
