@@ -92,6 +92,24 @@ def _request_permit_attestation(aios_dir, socket_path, permit_id, request_id):
 
 
 def persist_permit(aios_dir, contract, issuer):
+    # Validate the authority boundary before persisting either the contract or
+    # permit. The caller may still fail after this preflight (for example, if
+    # the daemon exits between validation and IPC); such a permit remains
+    # unattested and authorize() will reject it.
+    mode = os.environ.get(AUTHORITY_ATTESTATION_MODE_ENV, "ed25519")
+    if mode != "ed25519":
+        raise TransitionError("legacy or unsupported authority attestation mode is disabled")
+    socket_path = os.environ.get(AUTHORITY_SOCKET_ENV, "")
+    if not socket_path or not os.path.isabs(socket_path) or os.path.realpath(socket_path) != socket_path:
+        raise TransitionError(f"{AUTHORITY_SOCKET_ENV} must be an absolute canonical path in Ed25519 mode")
+    public_key = os.environ.get(AUTHORITY_ED25519_PUBLIC_KEY_ENV, "")
+    try:
+        public_key_bytes = bytes.fromhex(public_key)
+    except (TypeError, ValueError) as exc:
+        raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} must be exactly 32-byte hex") from exc
+    if len(public_key) != 64 or len(public_key_bytes) != 32:
+        raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} must be exactly 32-byte hex")
+
     canonical = _canonical_contract(contract)
     stored = persist_contract(aios_dir, canonical)
     canonical = _canonical_contract(stored)
@@ -110,16 +128,7 @@ def persist_permit(aios_dir, contract, issuer):
     # authority process. The worker sends only the immutable permit identifier;
     # it never receives or supplies signing material. Missing IPC configuration
     # is a hard failure and never falls back to the legacy HMAC path.
-    mode = os.environ.get(AUTHORITY_ATTESTATION_MODE_ENV, "ed25519")
-    if mode != "ed25519":
-        raise TransitionError("legacy or unsupported authority attestation mode is disabled")
-    socket_path = os.environ.get(AUTHORITY_SOCKET_ENV, "")
-    if not socket_path:
-        raise TransitionError(f"{AUTHORITY_SOCKET_ENV} is required in Ed25519 mode")
     from .authority_service import verify_permit_attestation
-    public_key = os.environ.get(AUTHORITY_ED25519_PUBLIC_KEY_ENV, "")
-    if not public_key:
-        raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} is required in Ed25519 mode")
     try:
         attestation = _request_permit_attestation(
             aios_dir, socket_path, permit["permit_id"], secrets.token_hex(16))
