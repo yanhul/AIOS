@@ -49,3 +49,28 @@ def test_service_rejects_noncanonical_permit_ids_before_state_access(permit_id):
             "operation": "ATTEST_EXECUTION_PERMIT",
             "permit_id": permit_id,
         })
+
+
+def test_daemon_cli_passes_explicit_uid_and_path_configuration(monkeypatch):
+    import core.authority_service as module
+
+    captured = {}
+    def fake_run_server(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(module, "run_server", fake_run_server)
+    assert module.main([
+        "--aios-dir", "/srv/aios-authority",
+        "--socket", "/run/aios-authority.sock",
+        "--private-key", "/etc/aios-authority/ed25519.pem",
+        "--authority-uid", "991",
+        "--worker-uid", "1000",
+        "--worker-uid", "1001",
+    ]) == 0
+    assert captured == {
+        "aios_dir": "/srv/aios-authority",
+        "socket_path": "/run/aios-authority.sock",
+        "private_key_path": "/etc/aios-authority/ed25519.pem",
+        "authority_uid": 991,
+        "allowed_worker_uids": {1000, 1001},
+    }
