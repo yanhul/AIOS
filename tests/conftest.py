@@ -31,10 +31,6 @@ def _deployment_trust_anchors(monkeypatch):
         # Test-only in-process transport seam. The service still performs
         # policy/capability validation, derives the permit, signs it, and
         # commits the complete issuance bundle to the test authority tree.
-        from core.capabilities import CapabilityRegistry
-        from core.policy_registry import resolve_policy
-        policy = resolve_policy(aios_dir, contract["policy_digest"])
-        registry = CapabilityRegistry.load(aios_dir)
         service = AuthorityService(aios_dir, private_key, 65534, {os.getuid()}, {
             os.getuid(): {
                 "actors": [contract["actor"]],
