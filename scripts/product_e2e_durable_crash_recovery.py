@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from core.authority import load_contract, persist_contract, persist_permit
+from scripts.ci_repair_apply_attempt import _require_independent_authority
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import contract_identity
 from core.effect_authority import PROVIDER_RECEIPT_SCOPE, ProviderKeyring, create_effect, dispatch
@@ -108,6 +109,9 @@ class Provider:
 
 
 def main() -> int:
+    # This harness must not create a temporary worker-owned authority store
+    # before the independent service boundary has been provisioned.
+    _require_independent_authority()
     ap = argparse.ArgumentParser()
     ap.add_argument("--artifact", default="artifacts/conformance/durable-crash-recovery.json")
     args = ap.parse_args()
