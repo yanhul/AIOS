@@ -1,10 +1,9 @@
-import json
+import inspect
 import os
-import tempfile
 import pytest
 
-from core.authority import (authorize, persist_attestation, persist_contract,
-                            persist_permit, load_attestation)
+import core.authority as authority
+from core.authority import authorize, persist_contract, persist_permit
 from core.capabilities import Capability, CapabilityRegistry
 from core.mutation import TransitionError
 from core.policy_registry import persist_policy
@@ -27,39 +26,37 @@ def setup_authority(td):
     policy = persist_policy(td, {"policy_type": "GOVERNING_POLICY", "name": "research-fixture"})
     contract = make_contract(policy)
     persist_contract(td, contract)
-    permit = persist_permit(td, contract, "AIOS_AUTHORITY")
-    return contract, permit
+    return contract
 
 
-def test_persist_and_reload_attestation():
-    with tempfile.TemporaryDirectory() as td:
-        c, p = setup_authority(td)
-        a = load_attestation(td, p["permit_id"])
-        from core.contract import contract_identity
-        assert a["contract_id"] == contract_identity(c)
-        assert authorize(td, contract_identity(c), p["permit_id"])
+def test_authority_module_exposes_no_shared_secret_signing_api():
+    assert not hasattr(authority, "persist_attestation")
+    assert not hasattr(authority, "AUTHORITY_ATTESTATION_SECRET_ENV")
+    assert "secret" not in inspect.signature(authorize).parameters
 
 
-def test_authorize_fails_closed_without_deployment_secret(tmp_path, monkeypatch):
-    c, p = setup_authority(str(tmp_path))
-    monkeypatch.delenv("AIOS_AUTHORITY_ATTESTATION_SECRET")
-    from core.contract import contract_identity
-    with pytest.raises(TransitionError, match="deployment secret"):
-        authorize(str(tmp_path), contract_identity(c), p["permit_id"])
+def test_persist_permit_blocks_legacy_mode_without_fallback(tmp_path, monkeypatch):
+    contract = setup_authority(str(tmp_path))
+    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_MODE", "legacy-hmac")
+    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "legacy-test-secret-that-must-not-be-used")
+    with pytest.raises(TransitionError, match="legacy or unsupported"):
+        persist_permit(str(tmp_path), contract, "AIOS_AUTHORITY")
+    assert not (tmp_path / "authority" / "attestations").exists()
 
 
-def test_authorize_rejects_tampered_issuer_attestation(tmp_path):
-    c, p = setup_authority(str(tmp_path))
-    path = tmp_path / "authority" / "attestations" / (p["permit_id"] + ".json")
-    attestation = json.loads(path.read_text())
-    attestation["signature"] = "0" * 64
-    path.write_text(json.dumps(attestation))
-    from core.contract import contract_identity
-    with pytest.raises(TransitionError, match="attestation rejected"):
-        authorize(str(tmp_path), contract_identity(c), p["permit_id"])
+def test_persist_permit_requires_independent_authority_configuration(tmp_path, monkeypatch):
+    contract = setup_authority(str(tmp_path))
+    monkeypatch.delenv("AIOS_AUTHORITY_ATTESTATION_MODE", raising=False)
+    monkeypatch.delenv("AIOS_AUTHORITY_SOCKET", raising=False)
+    monkeypatch.delenv("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", raising=False)
+    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "legacy-test-secret-that-must-not-be-used")
+    with pytest.raises(TransitionError, match="AIOS_AUTHORITY_SOCKET"):
+        persist_permit(str(tmp_path), contract, "AIOS_AUTHORITY")
+    assert not (tmp_path / "authority" / "attestations").exists()
 
 
-def test_persist_attestation_rejects_short_secret(tmp_path):
-    c, p = setup_authority(str(tmp_path))
-    with pytest.raises(TransitionError, match="at least 16 characters"):
-        persist_attestation(str(tmp_path), c, p, "short")
+def test_authorize_requires_public_key_and_ignores_legacy_secret(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "legacy-test-secret-that-must-not-be-used")
+    monkeypatch.delenv("AIOS_AUTHORITY_ED25519_PUBLIC_KEY", raising=False)
+    with pytest.raises(TransitionError, match="AIOS_AUTHORITY_ED25519_PUBLIC_KEY"):
+        authorize(str(tmp_path), "contract-id", "permit-id")
