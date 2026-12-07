@@ -1,6 +1,6 @@
 # R5b Independent Authority Service Migration
 
-Status: **PROPOSED / NOT IMPLEMENTED / NOT VERIFIED**
+Status: **WIP PARTIAL CUTOVER / DEPLOYMENT NOT IMPLEMENTED / NOT VERIFIED**
 Branch: `fix/r5b-authority-boundary`
 Baseline: `665e73a1c4a9a8c283d28becd0a15adc6efd0f17`
 
@@ -62,8 +62,8 @@ The following existing modules are in scope and must not retain worker-accessibl
 
 | Module | Existing concern | Required destination |
 |---|---|---|
-| `core/authority.py` | Environment HMAC secret; direct `persist_attestation(..., secret)` | Authority service commands |
-| `core/attestation.py` | HMAC issue/verify API takes shared secret | Ed25519 domain attestation + public verifier |
+| `core/authority.py` | Legacy HMAC API removed on WIP; caller still persists contract/permit before IPC attestation | Service-owned contract/permit creation and durable commit over domain IPC |
+| `core/attestation.py` | Legacy HMAC API disabled on WIP | Ed25519 domain attestation + public verifier; retain only explicit disabled compatibility surface |
 | `core/evidence.py` | `attest_evidence(record, secret)` | Authority evidence-attestation command |
 | `core/evidence_gate.py` | Secret kwarg/environment fallback | Public-key-only verification |
 | `core/effect_authority.py` | In-process authorization; keyring returns secrets | Authority effect/retry commands |
@@ -110,4 +110,4 @@ R5b remains **BLOCKED** until all of the following are demonstrated on the actua
 
 ## 10. Current implementation status
 
-This document records the required architecture and migration gates only. The current branch still contains in-process HMAC APIs and caller-visible signer paths listed above. The existing root-owned retry-key file hardening is a narrow file-loading improvement, not authority isolation. Therefore this ADR does not change the R5b verdict: **BLOCKED / NOT PROMOTABLE**.
+The WIP cutover has removed the legacy HMAC permit-attestation API from `core/authority.py` and disabled the old `core/attestation.py` API. The CI repair caller no longer reads `AIOS_AUTHORITY_ATTESTATION_SECRET`; its workflow no longer injects that secret and now fails closed unless a live, protected, distinct-UID authority socket and pinned Ed25519 public key are configured. This is not a completed deployment: `persist_permit()` still persists the contract/permit in the caller process before requesting service attestation, while `run_server()` requires the shared state directory to be authority-UID-owned. The current repair workflow creates that directory as the runner and does not launch/provision the service. This ownership/IPC mismatch must be resolved by moving contract/permit creation and commit behind the authority service, then tested with distinct UIDs on the actual target. Evidence/effect/provider/artifact/retry signing migrations remain separate later work. Therefore Round 1 remains **BLOCKED** and R5b remains **NOT PROMOTABLE**.
