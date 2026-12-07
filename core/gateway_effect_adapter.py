@@ -18,8 +18,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from .attestation import verify_attestation
-from .authority import authorize, load_attestation, load_contract, load_permit
+from .authority import authorize, load_contract, load_permit
 from .contract import verify_permit
 from .effect_authority import (
     dispatch as dispatch_aios_effect, observe as observe_aios_effect,
@@ -89,7 +88,6 @@ def build_gateway_effect_contract(
     authority_ref: str,
     authority_permit: Mapping[str, object],
     authority_attestation: Mapping[str, object],
-    attestation_secret: str,
     evidence_ref: str,
     lineage_ref: str,
     idempotency_key: str,
@@ -134,9 +132,13 @@ def build_gateway_effect_contract(
     authorize(aios_dir, stored_contract_id, stored_permit_id)
     current_contract = load_contract(aios_dir, stored_contract_id)
     current_permit = load_permit(aios_dir, stored_permit_id)
-    current_attestation = load_attestation(aios_dir, stored_permit_id)
     verify_permit(current_contract, current_permit)
-    verify_attestation(current_contract, current_permit, current_attestation, attestation_secret)
+    # authorize() verifies the independent Ed25519 attestation with the
+    # deployment-pinned public key. Load it only for exact assertion matching.
+    attestation_path = os.path.join(
+        aios_dir, "authority", "attestations_ed25519", stored_permit_id + ".json")
+    with open(attestation_path, "r", encoding="utf-8") as stream:
+        current_attestation = json.load(stream)
 
     if dict(current_contract) != dict(workload_contract):
         raise ValueError("workload contract does not match persisted authority contract")
