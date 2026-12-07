@@ -5,6 +5,7 @@ authorization therefore requires a deployment-held HMAC attestation secret.
 """
 import os
 import json
+import secrets
 from .contract import contract_identity, issue_permit, validate_contract, verify_permit
 from .attestation import issue_attestation, verify_attestation
 from .capabilities import CapabilityError, CapabilityRegistry
@@ -19,6 +20,7 @@ ATTESTATIONS_DIR = "attestations"
 AUTHORITY_ATTESTATION_SECRET_ENV = "AIOS_AUTHORITY_ATTESTATION_SECRET"
 AUTHORITY_ATTESTATION_MODE_ENV = "AIOS_AUTHORITY_ATTESTATION_MODE"
 AUTHORITY_ED25519_PUBLIC_KEY_ENV = "AIOS_AUTHORITY_ED25519_PUBLIC_KEY"
+AUTHORITY_SOCKET_ENV = "AIOS_AUTHORITY_SOCKET"
 _CONTRACT_FIELDS = ("contract_type", "task_id", "scope", "actor", "capabilities", "input_digest",
                     "allowed_effects", "evidence_required", "max_attempts", "terminal_states", "policy_digest")
 
@@ -99,11 +101,32 @@ def persist_permit(aios_dir, contract, issuer):
         permit = existing
     else:
         commit_batch(aios_dir, [(os.path.join(AUTHORITY_DIR, PERMITS_DIR, permit["permit_id"] + ".json"), permit)])
-    # Attestation is created only by the trusted deployment process. Without
-    # the secret the permit may be recorded, but authorize() will fail closed.
-    secret = os.environ.get(AUTHORITY_ATTESTATION_SECRET_ENV)
-    if secret:
-        persist_attestation(aios_dir, canonical, permit, secret)
+    # In Ed25519 mode, permit attestation is requested from the dedicated
+    # authority process. The worker sends only the immutable permit identifier;
+    # it never receives or supplies signing material. Missing IPC configuration
+    # is a hard failure and never falls back to the legacy HMAC path.
+    mode = os.environ.get(AUTHORITY_ATTESTATION_MODE_ENV, "legacy-hmac")
+    if mode == "ed25519":
+        socket_path = os.environ.get(AUTHORITY_SOCKET_ENV, "")
+        if not socket_path:
+            raise TransitionError(f"{AUTHORITY_SOCKET_ENV} is required in Ed25519 mode")
+        from .authority_service import request_permit_attestation, verify_permit_attestation
+        public_key = os.environ.get(AUTHORITY_ED25519_PUBLIC_KEY_ENV, "")
+        if not public_key:
+            raise TransitionError(f"{AUTHORITY_ED25519_PUBLIC_KEY_ENV} is required in Ed25519 mode")
+        try:
+            attestation = request_permit_attestation(
+                socket_path, permit["permit_id"], secrets.token_hex(16))
+            verify_permit_attestation(canonical, permit, attestation, public_key)
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+            raise TransitionError(f"independent authority did not attest permit: {exc}") from exc
+    elif mode == "legacy-hmac":
+        # Compatibility mode only. This remains a known migration blocker.
+        secret = os.environ.get(AUTHORITY_ATTESTATION_SECRET_ENV)
+        if secret:
+            persist_attestation(aios_dir, canonical, permit, secret)
+    else:
+        raise TransitionError("unsupported authority attestation mode")
     return permit
 
 
@@ -203,7 +226,7 @@ def authorize(aios_dir, contract_id, permit_id):
 
 __all__ = [
     "AUTHORITY_ATTESTATION_SECRET_ENV", "AUTHORITY_ATTESTATION_MODE_ENV",
-    "AUTHORITY_ED25519_PUBLIC_KEY_ENV", "persist_contract", "persist_permit",
+    "AUTHORITY_ED25519_PUBLIC_KEY_ENV", "AUTHORITY_SOCKET_ENV", "persist_contract", "persist_permit",
     "persist_attestation", "load_contract", "load_permit", "load_attestation",
     "authorize_ed25519", "authorize",
 ]
