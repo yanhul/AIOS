@@ -98,6 +98,7 @@ jobs:
       - name: Six-layer L5 dependency boundary (report-only baseline)
         run: sudo /opt/aios-ci-root/.ci-venv/bin/python /opt/aios-ci-root/scripts/architecture_boundary_check.py --root /opt/aios-ci-root
       - name: Run test suite
+        id: pytest
         env:
           HARNESS_GATEWAY_CLI: /opt/aios-ci-root/.ci-harness-gateway/gateway_cli.py
         run: |
@@ -108,7 +109,24 @@ jobs:
           # Test the exact root-owned checkout that the signer trusts. Running
           # from GITHUB_WORKSPACE makes ROOT_REPO point at the untrusted checkout.
           cd /opt/aios-ci-root
-          sudo env PYTHONDONTWRITEBYTECODE=1 AIOS_CI_TRUSTED_TREE_AUDIT=/opt/aios-ci-root/core PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" sh -c 'umask 0022; exec /opt/aios-ci-root/.ci-venv/bin/python -B -m pytest -q'
+          sudo env PYTHONDONTWRITEBYTECODE=1 AIOS_CI_TRUSTED_TREE_AUDIT=/opt/aios-ci-root/core PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" sh -c 'umask 0022; exec /opt/aios-ci-root/.ci-venv/bin/python -B -m pytest -q' 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+      - name: Fingerprint failures and rerun only failed tests
+        if: failure() && steps.pytest.outcome == 'failure'
+        run: |
+          cd /opt/aios-ci-root
+          python3 scripts/ci_failure_triage.py "$RUNNER_TEMP/pytest.log" --output "$RUNNER_TEMP/failure-fingerprints.json"
+          sudo env PYTHONDONTWRITEBYTECODE=1 AIOS_CI_TRUSTED_TREE_AUDIT=/opt/aios-ci-root/core HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" /opt/aios-ci-root/.ci-venv/bin/python -B scripts/ci_failure_triage.py --input "$RUNNER_TEMP/failure-fingerprints.json" --run-targeted 2>&1 | tee "$RUNNER_TEMP/targeted-rerun.log"
+      - name: Upload failure triage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-triage-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/pytest.log
+            ${{ runner.temp }}/failure-fingerprints.json
+            ${{ runner.temp }}/targeted-rerun.log
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload statically generated inventory for review
         if: always()
         uses: actions/upload-artifact@v4
@@ -178,14 +196,14 @@ jobs:
   # Manual, branch-scoped inventory refresh. The builder is static (AST only);
   # this job is never run on pull_request and writes only the inventory file.
   refresh-test-inventory:
-    if: github.event_name == 'workflow_dispatch' && inputs.refresh_test_inventory == true && github.ref == 'refs/heads/fix/f7-worker-runtime-policy'
+    if: github.event_name == 'workflow_dispatch' && inputs.refresh_test_inventory == true && github.ref == 'refs/heads/wip/f7-ci-pycache-owner'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: fix/f7-worker-runtime-policy
+          ref: wip/f7-ci-pycache-owner
           persist-credentials: true
       - name: Regenerate and verify static inventory
         run: |
@@ -203,4 +221,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add tests/contracts/INVENTORY.json
           git commit -m "test(f7): regenerate static test inventory"
-          git push origin HEAD:fix/f7-worker-runtime-policy
+          git push origin HEAD:wip/f7-ci-pycache-owner
