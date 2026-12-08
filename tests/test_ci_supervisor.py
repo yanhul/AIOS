@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from core.ci_supervisor import CIEvent, CIEventError, DurableCIInbox
+from core.ci_supervisor import CIEvent, CIEventError, DurableCIInbox, event_from_mapping
 
 
 def event(**overrides):
@@ -64,3 +65,56 @@ def test_malformed_conclusion_fails_closed(tmp_path):
         DurableCIInbox(str(tmp_path)).receive(
             event(conclusion="PASS"), "yanhul/AIOS"
         )
+
+
+def test_rerun_attempt_has_distinct_event_identity(tmp_path):
+    first = event(run_attempt=1)
+    second = event(run_attempt=2)
+    assert first.event_id != second.event_id
+
+    inbox = DurableCIInbox(str(tmp_path))
+    first_state = inbox.receive(first, "yanhul/AIOS")
+    second_state = inbox.receive(second, "yanhul/AIOS")
+
+    assert first_state.event_id != second_state.event_id
+    assert len(list(tmp_path.glob("*.json"))) == 2
+
+
+def test_same_event_id_with_conflicting_conclusion_is_rejected(tmp_path):
+    inbox = DurableCIInbox(str(tmp_path))
+    inbox.receive(event(conclusion="failure"), "yanhul/AIOS")
+
+    with pytest.raises(CIEventError, match="identity collision"):
+        inbox.receive(event(conclusion="success"), "yanhul/AIOS")
+
+
+def test_wal_recovers_missing_event_projection(tmp_path):
+    inbox = DurableCIInbox(str(tmp_path))
+    expected = inbox.receive(event(), "yanhul/AIOS")
+    (tmp_path / f"{event().event_id}.json").unlink()
+
+    recovered = DurableCIInbox(str(tmp_path)).receive(event(), "yanhul/AIOS")
+
+    assert recovered == expected
+    assert (tmp_path / f"{event().event_id}.json").exists()
+
+
+def test_concurrent_duplicate_delivery_commits_one_wal_event(tmp_path):
+    def deliver(_):
+        return DurableCIInbox(str(tmp_path)).receive(event(), "yanhul/AIOS")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        states = list(pool.map(deliver, range(32)))
+
+    assert all(state == states[0] for state in states)
+    wal = tmp_path / DurableCIInbox.WAL_NAME
+    lines = [line for line in wal.read_text(encoding="utf-8").splitlines() if line]
+    assert len(lines) == 1
+
+
+def test_event_from_mapping_rejects_boolean_run_attempt():
+    with pytest.raises(CIEventError, match="must not be boolean"):
+        event_from_mapping({
+            "repository": "yanhul/AIOS", "workflow": "CI", "run_id": 12345,
+            "sha": "a" * 40, "conclusion": "failure", "run_attempt": True,
+        })
