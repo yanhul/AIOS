@@ -293,7 +293,7 @@ because the earlier design items exist.
 | Governed memory | `core/governed_memory.py` | Persisted under AIOS authority and evidence references; memory is not execution evidence |
 | Worker lifecycle | `core/worker_lifecycle.py` | In-memory transition/checkpoint model; not a durable multi-worker lease manager |
 | Runtime bridge | `core/durable_runtime.py`, `core/orchestrator.py` | Provider-neutral submit/resume/retry contract; no always-on dispatcher |
-| Timers | No general-purpose durable timer queue found | NOT IMPLEMENTED |
+| Timers | `core/durable_timers.py` | WAL-backed one-shot scheduling, due queries, atomic claims/leases, completion/cancel; no background scheduler or worker dispatcher |
 | Outbox | No durable approval-aware outbox found | NOT IMPLEMENTED |
 | Failure fingerprint | `core/failure_fingerprint.py` | Deterministic log identity; routing hint only |
 | Targeted-first tests | `core/targeted_test_selection.py`, `scripts/ci_repair_run_trusted_tests.py` | Targeted test first, mandatory full suite after targeted PASS; test execution still pending |
@@ -302,8 +302,8 @@ because the earlier design items exist.
 
 - A0 audit/contracts: source inventory expanded; remaining lease/timer/outbox semantics are explicit gaps.
 - A1 fingerprint/targeted runner: code and regression tests added; no test execution evidence yet.
-- A2 inbox: durable deduplication, conflict detection, rerun identity and projection recovery added; event claiming, leases, terminalization and crash/concurrency test execution remain open.
-- A3 timers: not implemented.
+- A2 inbox: durable deduplication, conflict detection, rerun identity and projection recovery added; worker event claims/leases, terminalization and crash/concurrency test execution remain open.
+- A3 timers: one-shot WAL queue and claim/lease primitives implemented; scheduler, wake dispatcher, recurring timers and integration tests remain open.
 - A4 outbox/deferred approval: not implemented.
 - A5 shadow operation: not started.
 
@@ -316,3 +316,13 @@ Do not wire an event directly to a provider call. The next implementation
 boundary is an atomic claim/lease transition with a compare-and-append operation
 inside the WAL lock. A lease only arbitrates worker ownership; it cannot grant
 a permit, authorize a provider effect, or make an UNKNOWN effect replayable.
+
+
+### Timer implementation note
+
+`DurableTransitionLog.append_if` provides a cross-process compare-and-append
+boundary for trusted, bounded predicates. `DurableTimerQueue` uses it to
+arbitrate one-shot claims. The queue does not run a background scheduler and
+does not execute task effects. A reclaimed timer lease must inspect/reconcile
+the task's AIOS effect ledger before any retry; lease expiry alone is not
+evidence of non-submission.
