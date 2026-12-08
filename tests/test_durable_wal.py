@@ -212,3 +212,17 @@ def test_wal_append_if_predicate_cannot_mutate_committed_history(tmp_path):
 
     replay = wal.replay()
     assert replay.records[0]["payload"]["task_id"] == "task-1"
+
+
+
+def test_wal_append_if_rejects_non_boolean_predicate_result(tmp_path):
+    wal = DurableTransitionLog(str(tmp_path / "wal.jsonl"))
+
+    with pytest.raises(ValueError, match="predicate must return bool"):
+        wal.append_if(
+            transition="CLAIMED",
+            payload={"task_id": "task-1"},
+            predicate=lambda records: 1,
+        )
+
+    assert wal.replay().records == ()
