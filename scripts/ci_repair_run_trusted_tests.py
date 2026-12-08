@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 import tempfile
 
@@ -88,7 +87,7 @@ def main() -> int:
             files[item["path"]] = item["content"]
     expected_patch = patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])
 
-    command = [sys.executable, "-m", "pytest", "-q"]
+    command = ["python", "-m", "pytest", "-q"]
     repo_root = Path.cwd().resolve()
     require_sandbox = os.environ.get("AIOS_REPAIR_REQUIRE_OS_SANDBOX") == "1"
     returncode = 1
