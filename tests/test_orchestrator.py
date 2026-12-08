@@ -138,6 +138,14 @@ def test_resume_binding_mismatch_fails_closed(monkeypatch):
     result = run_governed_execution(executor=executor, store=store, policy=make_policy())
     assert result["status"] == "BLOCKED"
     assert "binding" in result["block_reason"]
+    assert result["terminal_evidence"] == {
+        "step": 0,
+        "status": "BLOCKED",
+        "verification": {"reason": result["block_reason"]},
+    }
+    # A restart must be able to validate the fail-closed terminal projection.
+    from core.durable_loop import _validate_terminal_evidence
+    _validate_terminal_evidence(result)
 
 
 def test_terminal_states_must_match_governing_contract(monkeypatch):
