@@ -202,7 +202,7 @@ class RunWorkspace:
 
     def _delegate(self, report) -> None:
         cmd = self.helper_cmd if self.helper_cmd is not None else (
-            ([] if os.geteuid() == 0 else ["sudo", "-n"]) + [sys.executable, "-I", HELPER_PATH])
+            ([] if os.geteuid() == 0 else ["sudo", "-n"]) + [sys.executable, "-I", "-B", HELPER_PATH])
         proc = subprocess.run([*cmd, self.path, str(self.dev), str(self.ino)], capture_output=True, text=True,
                               check=False, timeout=120)
         report["delegated"] = {"returncode": proc.returncode, "output": proc.stdout[-2000:] + proc.stderr[-2000:]}
