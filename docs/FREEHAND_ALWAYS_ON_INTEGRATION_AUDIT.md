@@ -352,3 +352,22 @@ boundary.
 
 **Status:** source and regression test committed; not executed in this environment.
 No CI run was returned for the new commit. This is not a PASS claim.
+
+
+## 15. Fail-closed terminal projection on authority-binding mismatch
+
+A further resume-path audit found that `run_governed_execution()` blocked a
+persisted state whose contract/permit binding differed from the current
+authority context, but saved only `status` and `block_reason`. It omitted the
+terminal-evidence projection required by the durable loop's own restart
+validator. The first invocation returned BLOCKED, while a later restart would
+treat the saved terminal state as malformed.
+
+The WIP fix now persists a matching `terminal_evidence` record when taking
+this binding-mismatch block path. The regression test checks the exact
+projection and invokes the terminal-evidence validator against the returned
+state. Existing in-flight metadata is not cleared: an unresolved external
+attempt remains unresolved and is not represented as reconciled.
+
+**Status:** source and regression test committed; not executed. No CI run or
+runtime PASS is claimed.
