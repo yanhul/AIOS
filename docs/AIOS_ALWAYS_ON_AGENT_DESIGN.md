@@ -278,3 +278,41 @@ The MVP is not complete until:
 
 Production always-on enablement remains BLOCKED until the above evidence,
 deployment isolation, operational ownership, and independent review exist.
+
+
+## 13. Repository implementation map and current status (2026-12-08)
+
+This section supersedes any assumption that the rollout phase is complete merely
+because the earlier design items exist.
+
+| Primitive | Existing AIOS component | Current boundary |
+|---|---|---|
+| Durable execution loop | `core/durable_loop.py`, `core/wal_state_store.py`, `core/durable_wal.py` | Durable run state and replay exist; not a general scheduler |
+| CI event inbox | `core/ci_supervisor.py:DurableCIInbox` | WAL-backed idempotent receive and rebuildable event projections; no worker lease/claim |
+| Continuation contract | `core/continue_contract.py` | Constrains legal next actions; grants no authority |
+| Governed memory | `core/governed_memory.py` | Persisted under AIOS authority and evidence references; memory is not execution evidence |
+| Worker lifecycle | `core/worker_lifecycle.py` | In-memory transition/checkpoint model; not a durable multi-worker lease manager |
+| Runtime bridge | `core/durable_runtime.py`, `core/orchestrator.py` | Provider-neutral submit/resume/retry contract; no always-on dispatcher |
+| Timers | No general-purpose durable timer queue found | NOT IMPLEMENTED |
+| Outbox | No durable approval-aware outbox found | NOT IMPLEMENTED |
+| Failure fingerprint | `core/failure_fingerprint.py` | Deterministic log identity; routing hint only |
+| Targeted-first tests | `core/targeted_test_selection.py`, `scripts/ci_repair_run_trusted_tests.py` | Targeted test first, mandatory full suite after targeted PASS; test execution still pending |
+
+### Current phase status
+
+- A0 audit/contracts: source inventory expanded; remaining lease/timer/outbox semantics are explicit gaps.
+- A1 fingerprint/targeted runner: code and regression tests added; no test execution evidence yet.
+- A2 inbox: durable deduplication, conflict detection, rerun identity and projection recovery added; event claiming, leases, terminalization and crash/concurrency test execution remain open.
+- A3 timers: not implemented.
+- A4 outbox/deferred approval: not implemented.
+- A5 shadow operation: not started.
+
+The inbox uses `DurableTransitionLog.append_once` for cross-process idempotency.
+The JSON event files are compatibility projections, not the source of truth.
+A duplicate event with a different payload is rejected. GitHub `run_attempt`
+is part of the event identity; the first attempt preserves the legacy ID.
+
+Do not wire an event directly to a provider call. The next implementation
+boundary is an atomic claim/lease transition with a compare-and-append operation
+inside the WAL lock. A lease only arbitrates worker ownership; it cannot grant
+a permit, authorize a provider effect, or make an UNKNOWN effect replayable.
