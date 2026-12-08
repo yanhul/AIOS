@@ -142,9 +142,65 @@ def reconcile_repair(
     results = test.get('results')
     if not isinstance(results, list) or not results:
         raise TransitionError('trusted test evidence has no command results')
+
+    full_command = ['python', '-m', 'pytest', '-q']
+    selection = test.get('selection')
+    if selection is None:
+        # Backward-compatible full-suite evidence only. Legacy artifacts cannot
+        # claim targeted selection because they carry no AIOS-bound selector.
+        if len(results) != 1 or results[0].get('command') != full_command:
+            raise TransitionError('legacy trusted test evidence must contain exactly one full-suite command')
+    else:
+        if not isinstance(selection, dict):
+            raise TransitionError('trusted test selection metadata is malformed')
+        mode = selection.get('mode')
+        nodeids = selection.get('nodeids')
+        if not isinstance(nodeids, list) or any(not isinstance(x, str) for x in nodeids):
+            raise TransitionError('trusted test selection nodeids are malformed')
+        if mode == 'FULL_SUITE':
+            if nodeids or len(results) != 1 or results[0].get('command') != full_command:
+                raise TransitionError('full-suite fallback evidence has an invalid command sequence')
+        elif mode == 'TARGETED_THEN_FULL':
+            normalized_nodeids = sorted(set(nodeids))
+            if not normalized_nodeids or normalized_nodeids != nodeids or len(nodeids) > 50:
+                raise TransitionError('targeted test nodeids are empty, duplicated, unordered or excessive')
+            fingerprint = selection.get('fingerprint')
+            if not isinstance(fingerprint, dict) or fingerprint.get('status') != 'MATCHED':
+                raise TransitionError('targeted test selection lacks a MATCHED AIOS fingerprint')
+            if fingerprint.get('failed_nodeids') != nodeids:
+                raise TransitionError('targeted test nodeids differ from the stamped failure fingerprint')
+            if not all(isinstance(fingerprint.get(k), str) and len(fingerprint[k]) == 64
+                       for k in ('fingerprint', 'log_sha256')):
+                raise TransitionError('targeted test fingerprint digests are malformed')
+            identity = {
+                'schema': fingerprint.get('schema'),
+                'failed_nodeids': fingerprint.get('failed_nodeids'),
+                'exception_types': fingerprint.get('exception_types'),
+                'source_paths': fingerprint.get('source_paths'),
+            }
+            if (identity['schema'] != 1 or not isinstance(identity['exception_types'], list)
+                    or not isinstance(identity['source_paths'], list)):
+                raise TransitionError('targeted test fingerprint identity is malformed')
+            fingerprint_digest = hashlib.sha256(
+                json.dumps(identity, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
+            ).hexdigest()
+            if fingerprint.get('fingerprint') != fingerprint_digest:
+                raise TransitionError('targeted test fingerprint digest mismatch')
+            for proposal in proposals:
+                if proposal.get('failure_fingerprint') != fingerprint:
+                    raise TransitionError('proposal failure fingerprint differs from trusted test selection')
+            targeted_command = [*full_command, *nodeids]
+            if (len(results) != 2 or results[0].get('phase') != 'TARGETED'
+                    or results[0].get('command') != targeted_command
+                    or results[1].get('phase') != 'FULL_SUITE'
+                    or results[1].get('command') != full_command):
+                raise TransitionError('targeted test evidence must be followed by the full suite')
+        else:
+            raise TransitionError('trusted test selection mode is unsupported')
+
     for result in results:
-        if result.get('command') != ['python', '-m', 'pytest', '-q'] or result.get('returncode') != 0:
-            raise TransitionError('test command is not trusted or did not exit successfully')
+        if result.get('returncode') != 0:
+            raise TransitionError('trusted test command did not exit successfully')
     expected_refs = [f"test:{index}:{result['returncode']}" for index, result in enumerate(results)]
     if test.get('evidence_refs') != expected_refs:
         raise TransitionError('trusted test evidence references do not match command results')
