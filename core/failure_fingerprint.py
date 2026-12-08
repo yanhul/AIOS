@@ -12,14 +12,16 @@ from typing import Any
 
 _SCHEMA = 1
 _NODE_RE = re.compile(
-    r"(?im)^\\s*(?:FAILED|ERROR(?:\\s+collecting)?)\\s+"
-    r"((?:tests?|test)/[^\\s:]+\\.py(?:::\\S+)?)"
+    r"(?im)^\s*(?:FAILED|ERROR(?:\s+collecting)?)\s+"
+    r"((?:tests?|test)/[^\s:]+\.py(?:::\S+)?)"
 )
 _EXCEPTION_RE = re.compile(
-    r"(?im)^\\s*(?:E\\s+)?([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure))\\s*:"
+    r"(?im)^\s*(?:E\s+)?([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure))\s*:"
 )
-_FRAME_RE = re.compile(r"""(?m)^\\s*File ["']([^"']+)["'], line \\d+""")
-_SOURCE_RE = re.compile(r"(?<![A-Za-z0-9_.-])((?:core|scripts)/[A-Za-z0-9_./-]+\\.py)(?=[:\\s,)]|[\\\"']|$)")
+_FRAME_RE = re.compile(r"""(?m)^\s*File ["']([^"']+)["'], line \d+""")
+_SOURCE_RE = re.compile(
+    r"""(?<![A-Za-z0-9_.-])((?:core|scripts)/[A-Za-z0-9_./-]+\.py)(?=[:\s,)]|["']|$)"""
+)
 
 
 def _canonical_digest(payload: dict[str, Any]) -> str:
@@ -32,13 +34,13 @@ def build_failure_fingerprint(log: str) -> dict[str, Any]:
     if not isinstance(log, str):
         raise TypeError("failure log must be text")
 
-    normalized = log.replace("\\\\", "/")
+    normalized = log.replace("\\", "/")
     nodeids = sorted(set(match.group(1) for match in _NODE_RE.finditer(normalized)))
     exceptions = sorted(set(match.group(1) for match in _EXCEPTION_RE.finditer(normalized)))
 
     source_paths = set(match.group(1) for match in _SOURCE_RE.finditer(normalized))
     for match in _FRAME_RE.finditer(normalized):
-        frame = match.group(1).replace("\\\\", "/")
+        frame = match.group(1).replace("\\", "/")
         source_match = _SOURCE_RE.search(frame)
         if source_match:
             source_paths.add(source_match.group(1))
