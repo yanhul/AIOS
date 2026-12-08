@@ -85,6 +85,17 @@ def _normalize_event_record(value: Mapping[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _state_for_event(event: CIEvent) -> SupervisorState:
+    if event.conclusion == "success":
+        return SupervisorState(event.event_id, "RECEIVED", "VERIFY", "CI completed successfully")
+    if event.conclusion in {"failure", "cancelled", "timed_out", "action_required"}:
+        return SupervisorState(
+            event.event_id, "RECEIVED", "REPAIR_OR_DIAGNOSE",
+            "CI did not produce a successful result",
+        )
+    return SupervisorState(event.event_id, "RECEIVED", "REVIEW", f"CI conclusion={event.conclusion}")
+
+
 class DurableCIInbox:
     """Append-only, crash-safe inbox keyed by a unique workflow-run attempt.
 
@@ -142,10 +153,11 @@ class DurableCIInbox:
             if _normalize_event_record(committed["event"]) != event_record:
                 raise CIEventError("event identity collision in durable CI inbox WAL")
             state = committed.get("state")
-            if not isinstance(state, Mapping):
-                raise CIEventError("durable CI inbox state is malformed")
+            expected_state = asdict(_state_for_event(event))
+            if not isinstance(state, Mapping) or dict(state) != expected_state:
+                raise CIEventError("durable CI inbox state does not match its event")
             self._write_projection(path, committed)
-            return SupervisorState(**state)
+            return SupervisorState(**expected_state)
 
         # Migrate a valid pre-WAL projection into the WAL. A malformed legacy
         # projection is not silently overwritten because its history is unknown.
@@ -160,26 +172,13 @@ class DurableCIInbox:
                 raise CIEventError("legacy inbox projection is malformed")
             if _normalize_event_record(legacy_payload["event"]) != event_record:
                 raise CIEventError("event identity collision: persisted event differs from received event")
-            if not isinstance(legacy_payload.get("state"), Mapping):
-                raise CIEventError("legacy inbox state is malformed")
-            payload: Mapping[str, Any] = {
-                "event": event_record, "state": dict(legacy_payload["state"])
-            }
+            expected_state = asdict(_state_for_event(event))
+            if not isinstance(legacy_payload.get("state"), Mapping) or dict(legacy_payload["state"]) != expected_state:
+                raise CIEventError("legacy inbox state does not match its event")
+            payload: Mapping[str, Any] = {"event": event_record, "state": expected_state}
         else:
-            if event.conclusion == "success":
-                state = SupervisorState(
-                    event.event_id, "RECEIVED", "VERIFY", "CI completed successfully"
-                )
-            elif event.conclusion in {"failure", "cancelled", "timed_out", "action_required"}:
-                state = SupervisorState(
-                    event.event_id, "RECEIVED", "REPAIR_OR_DIAGNOSE", "CI did not produce a successful result"
-                )
-            else:
-                state = SupervisorState(
-                    event.event_id, "RECEIVED", "REVIEW", f"CI conclusion={event.conclusion}"
-                )
-            payload = {"event": event_record, "state": asdict(state)}
-        record, appended = self.wal.append_once(
+            payload = {"event": event_record, "state": asdict(_state_for_event(event))}
+        record, _ = self.wal.append_once(
             transition=self.WAL_TRANSITION,
             payload=payload,
             unique_path=("event", "event_id"),
@@ -191,9 +190,10 @@ class DurableCIInbox:
         if _normalize_event_record(committed["event"]) != event_record:
             raise CIEventError("event identity collision in durable CI inbox WAL")
         committed_state = committed.get("state")
-        if not isinstance(committed_state, Mapping):
-            raise CIEventError("durable CI inbox state is malformed")
-        result = SupervisorState(**committed_state)
+        expected_state = asdict(_state_for_event(event))
+        if not isinstance(committed_state, Mapping) or dict(committed_state) != expected_state:
+            raise CIEventError("durable CI inbox state does not match its event")
+        result = SupervisorState(**expected_state)
 
         # A crash after WAL fsync but before projection replacement is repaired
         # on redelivery: append_once returns the committed event and projection
