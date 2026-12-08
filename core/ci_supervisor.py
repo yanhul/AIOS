@@ -121,33 +121,59 @@ class DurableCIInbox:
         event_record = asdict(event)
         path = self._path(event.event_id)
 
-        # Preserve compatibility with pre-WAL projections, but never silently
-        # accept an event-ID collision or a conflicting terminal conclusion.
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as fh:
-                existing = json.load(fh)
-            existing_event = _normalize_event_record(existing.get("event", {}))
-            if existing_event != event_record:
-                raise CIEventError("event identity collision: persisted event differs from received event")
-            state = existing.get("state")
+        # The WAL is authoritative. If a process crashed after WAL fsync but
+        # before projection replacement, replay repairs the missing/stale file.
+        existing_records = [
+            record for record in self.wal.replay().records
+            if record.get("transition") == self.WAL_TRANSITION
+            and isinstance(record.get("payload"), Mapping)
+            and isinstance(record["payload"].get("event"), Mapping)
+            and record["payload"]["event"].get("event_id") == event.event_id
+        ]
+        if len(existing_records) > 1:
+            raise CIEventError("duplicate event identity in durable CI inbox WAL")
+        if existing_records:
+            committed = existing_records[0].get("payload")
+            if _normalize_event_record(committed["event"]) != event_record:
+                raise CIEventError("event identity collision in durable CI inbox WAL")
+            state = committed.get("state")
             if not isinstance(state, Mapping):
-                raise CIEventError("persisted inbox state is malformed")
+                raise CIEventError("durable CI inbox state is malformed")
+            self._write_projection(path, committed)
             return SupervisorState(**state)
 
-        if event.conclusion == "success":
-            state = SupervisorState(
-                event.event_id, "RECEIVED", "VERIFY", "CI completed successfully"
-            )
-        elif event.conclusion in {"failure", "cancelled", "timed_out", "action_required"}:
-            state = SupervisorState(
-                event.event_id, "RECEIVED", "REPAIR_OR_DIAGNOSE", "CI did not produce a successful result"
-            )
+        # Migrate a valid pre-WAL projection into the WAL. A malformed legacy
+        # projection is not silently overwritten because its history is unknown.
+        legacy_payload = None
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    legacy_payload = json.load(fh)
+            except (OSError, json.JSONDecodeError) as exc:
+                raise CIEventError("legacy inbox projection is corrupt and no WAL record can recover it") from exc
+            if not isinstance(legacy_payload, Mapping) or not isinstance(legacy_payload.get("event"), Mapping):
+                raise CIEventError("legacy inbox projection is malformed")
+            if _normalize_event_record(legacy_payload["event"]) != event_record:
+                raise CIEventError("event identity collision: persisted event differs from received event")
+            if not isinstance(legacy_payload.get("state"), Mapping):
+                raise CIEventError("legacy inbox state is malformed")
+            payload: Mapping[str, Any] = {
+                "event": event_record, "state": dict(legacy_payload["state"])
+            }
         else:
-            state = SupervisorState(
-                event.event_id, "RECEIVED", "REVIEW", f"CI conclusion={event.conclusion}"
-            )
-
-        payload: Mapping[str, Any] = {"event": event_record, "state": asdict(state)}
+            if event.conclusion == "success":
+                state = SupervisorState(
+                    event.event_id, "RECEIVED", "VERIFY", "CI completed successfully"
+                )
+            elif event.conclusion in {"failure", "cancelled", "timed_out", "action_required"}:
+                state = SupervisorState(
+                    event.event_id, "RECEIVED", "REPAIR_OR_DIAGNOSE", "CI did not produce a successful result"
+                )
+            else:
+                state = SupervisorState(
+                    event.event_id, "RECEIVED", "REVIEW", f"CI conclusion={event.conclusion}"
+                )
+            payload = {"event": event_record, "state": asdict(state)}
         record, appended = self.wal.append_once(
             transition=self.WAL_TRANSITION,
             payload=payload,
