@@ -13,6 +13,9 @@ import tempfile
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
 from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targets
 
+# Compatibility alias for callers/tests that inspect the fixed full-suite argv.
+PYTEST_COMMAND = list(FULL_PYTEST_COMMAND)
+
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
                       run_id: int, repository: str, source_env=None) -> dict[str, str]:
