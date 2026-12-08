@@ -326,3 +326,19 @@ arbitrate one-shot claims. The queue does not run a background scheduler and
 does not execute task effects. A reclaimed timer lease must inspect/reconcile
 the task's AIOS effect ledger before any retry; lease expiry alone is not
 evidence of non-submission.
+
+
+### Governed policy propagation follow-up
+
+Source audit found and patched a policy propagation gap in
+`core/orchestrator.py`: the governed bridge now retains every caller-supplied
+`LoopPolicy` control that is not authority-bound, including execution-receipt
+requirements and validators, fix-plan gates, acceptance predicates,
+continuation-contract projection, blocked continuation, and state-patch
+validation. Contract-bound digest, terminal states, and resume reauthorization
+remain owned by the orchestrator.
+
+A regression test captures the effective policy and checks propagation of the
+receipt, acceptance, continuation, state-patch, fix-plan, and blocked-continuation
+controls. Source/test are committed; execution remains unverified because no
+runner result is available.
