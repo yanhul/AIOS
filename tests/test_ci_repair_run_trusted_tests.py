@@ -10,6 +10,13 @@ import pytest
 
 from scripts import ci_repair_run_trusted_tests as trusted_tests
 
+# AIOS-CONTRACT: trusted test command is a fixed AIOS-owned argv
+# AIOS-REGRESSION: command identity matches repair reconciliation
+# AIOS-OWNER: scripts.ci_repair_run_trusted_tests
+# AIOS-COVERAGE-GAP: OS sandbox execution is covered by a separately gated integration test
+# AIOS-BASELINE: no model-supplied command is accepted
+
+
 
 def init_repo(root: Path) -> str:
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -93,3 +100,7 @@ def test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata(tmp_p
     assert result["isolation"]["uid"] == 65534
     assert (tmp_path / "module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
     assert not (tmp_path / "research-artifact.json").exists()
+
+
+def test_trusted_pytest_command_matches_reconciliation_contract():
+    assert trusted_tests.PYTEST_COMMAND == ["python", "-m", "pytest", "-q"]
