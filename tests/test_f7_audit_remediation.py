@@ -417,11 +417,11 @@ def test_sandbox_fails_closed_when_isolation_cannot_be_established(tmp_path):
     assert not r["isolated"] and any("isolation failed" in x for x in r["isolation_reasons"]), r
     # 2) the supervisor is not privileged (a non-root runner without sudo)
     cmd = ["setpriv", f"--reuid={NONROOT_UID}", f"--regid={NONROOT_UID}", "--clear-groups",
-           sys.executable, "-I", ws.SUPERVISOR_PATH, json.dumps(good)]
+           sys.executable, "-I", "-B", ws.SUPERVISOR_PATH, json.dumps(good)]
     r = ws.run_sandboxed(good, stdin_bytes=b"", max_stdout=1024, command=cmd)
     assert not r["isolated"] and any("not privileged" in x for x in r["isolation_reasons"]), r
     # 3) cgroups unavailable
-    env_cmd = [sys.executable, "-I", "-c",
+    env_cmd = [sys.executable, "-I", "-B", "-c",
                "import sys, runpy; sys.argv = ['s', sys.argv[1]]; import importlib.util as u; "
                f"spec = u.spec_from_file_location('s', {ws.SUPERVISOR_PATH!r}); m = u.module_from_spec(spec); "
                "spec.loader.exec_module(m); m.CGROUP_ROOT = '/nonexistent'; raise SystemExit(m.main())",
@@ -758,7 +758,7 @@ def test_nonroot_runner_cannot_clean_worker_owned_residue_reports_it_and_blocks(
     assert [n for n in os.listdir(blockers) if n.startswith(rc.BLOCKER_PREFIX)], os.listdir(blockers)
     # The delegated (privileged) helper -- what sudo -n would run -- removes it without following links.
     st = os.lstat(run_root)
-    helper = subprocess.run([sys.executable, "-I", rc.HELPER_PATH, run_root, str(st.st_dev), str(st.st_ino)],
+    helper = subprocess.run([sys.executable, "-I", "-B", rc.HELPER_PATH, run_root, str(st.st_dev), str(st.st_ino)],
                             capture_output=True, text=True)
     assert helper.returncode == 0, helper.stdout + helper.stderr
     assert not os.path.lexists(run_root) and outside.read_text() == "keep"
