@@ -180,6 +180,7 @@ def test_custom_terminal_states_are_preserved_and_enforced(monkeypatch):
 
 def test_governed_execution_preserves_all_policy_guards(monkeypatch):
     from core.acceptance import AcceptancePredicate
+    from core.fix_protocol import FixPlan
 
     calls = []
     _patch_authority(monkeypatch, calls)
@@ -187,6 +188,17 @@ def test_governed_execution_preserves_all_policy_guards(monkeypatch):
     patch_validator = lambda patch, receipt, state: None
     continue_builder = lambda state: {"projection": "durable"}
     predicate = AcceptancePredicate("accepted", "verification.ok", "eq", True)
+    fix_plan = FixPlan(
+        violated_invariant="no unverified promotion",
+        lifecycle="repair",
+        broken_boundary="receipt validation",
+        root_cause="policy fields were dropped",
+        proposed_fix="preserve policy fields",
+        regression_proof="captured bound policy",
+        runtime_proof="pending runtime execution",
+        terminal_condition="all required evidence is present",
+    )
+    blocked_continuation = lambda result, state: {"continue": False}
     captured = {}
 
     def capture_policy(executor, store, bound_policy):
@@ -206,6 +218,9 @@ def test_governed_execution_preserves_all_policy_guards(monkeypatch):
         acceptance_predicates=(predicate,),
         continue_contract_builder=continue_builder,
         state_patch_validator=patch_validator,
+        fix_plan=fix_plan,
+        fix_success_state="PASS",
+        blocked_continuation=blocked_continuation,
     )
 
     result = run_governed_execution(
@@ -219,3 +234,6 @@ def test_governed_execution_preserves_all_policy_guards(monkeypatch):
     assert bound.acceptance_predicates == (predicate,)
     assert bound.continue_contract_builder is continue_builder
     assert bound.state_patch_validator is patch_validator
+    assert bound.fix_plan is fix_plan
+    assert bound.fix_success_state == "PASS"
+    assert bound.blocked_continuation is blocked_continuation
