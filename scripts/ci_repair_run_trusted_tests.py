@@ -13,6 +13,9 @@ import tempfile
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
 
 
+PYTEST_COMMAND = ["python", "-m", "pytest", "-q"]
+
+
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
                       run_id: int, repository: str, source_env=None) -> dict[str, str]:
     """Construct an allowlisted environment; never inherit the runner environment."""
@@ -87,7 +90,7 @@ def main() -> int:
             files[item["path"]] = item["content"]
     expected_patch = patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])
 
-    command = ["python", "-m", "pytest", "-q"]
+    command = list(PYTEST_COMMAND)
     repo_root = Path.cwd().resolve()
     require_sandbox = os.environ.get("AIOS_REPAIR_REQUIRE_OS_SANDBOX") == "1"
     returncode = 1
