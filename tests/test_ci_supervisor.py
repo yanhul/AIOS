@@ -132,3 +132,23 @@ def test_event_from_mapping_rejects_lossy_numeric_coercion():
 def test_validate_event_rejects_non_string_sha(tmp_path):
     with pytest.raises(CIEventError, match="sha"):
         DurableCIInbox(str(tmp_path)).receive(event(sha=None), "yanhul/AIOS")
+
+
+def test_legacy_projection_is_migrated_into_wal(tmp_path):
+    original = event()
+    state = DurableCIInbox(str(tmp_path)).receive(original, "yanhul/AIOS")
+    path = tmp_path / f"{original.event_id}.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["event"].pop("run_attempt", None)
+    payload["event"].pop("event_id", None)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    (tmp_path / DurableCIInbox.WAL_NAME).unlink()
+    (tmp_path / (DurableCIInbox.WAL_NAME + ".lock")).unlink()
+
+    migrated = DurableCIInbox(str(tmp_path)).receive(original, "yanhul/AIOS")
+
+    assert migrated == state
+    assert len((tmp_path / DurableCIInbox.WAL_NAME).read_text(encoding="utf-8").splitlines()) == 1
+    rewritten = json.loads(path.read_text(encoding="utf-8"))
+    assert rewritten["event"]["run_attempt"] == 1
+    assert rewritten["event"]["event_id"] == original.event_id
