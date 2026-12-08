@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from scripts import ci_repair_run_trusted_tests as trusted_tests
+from core.failure_fingerprint import build_failure_fingerprint
 
 # AIOS-CONTRACT: trusted test command is a fixed AIOS-owned argv
 # AIOS-REGRESSION: command identity matches repair reconciliation
@@ -129,12 +130,9 @@ def _prepare_local_runner_case(tmp_path, monkeypatch, fingerprint):
 
 
 def test_targeted_pass_is_followed_by_full_suite(tmp_path, monkeypatch):
-    fingerprint = {
-        "schema": 1, "status": "MATCHED",
-        "failed_nodeids": ["tests/test_side_effect.py::test_candidate_patch_and_side_effect"],
-        "exception_types": ["AssertionError"], "source_paths": [],
-        "fingerprint": "a" * 64, "log_sha256": "b" * 64,
-    }
+    fingerprint = build_failure_fingerprint(
+        "FAILED tests/test_side_effect.py::test_candidate_patch_and_side_effect - AssertionError: still failing\\n"
+    )
     _prepare_local_runner_case(tmp_path, monkeypatch, fingerprint)
     calls = []
 
@@ -156,12 +154,9 @@ def test_targeted_pass_is_followed_by_full_suite(tmp_path, monkeypatch):
 
 
 def test_targeted_failure_stops_before_full_suite_and_never_passes(tmp_path, monkeypatch):
-    fingerprint = {
-        "schema": 1, "status": "MATCHED",
-        "failed_nodeids": ["tests/test_side_effect.py::test_candidate_patch_and_side_effect"],
-        "exception_types": ["AssertionError"], "source_paths": [],
-        "fingerprint": "a" * 64, "log_sha256": "b" * 64,
-    }
+    fingerprint = build_failure_fingerprint(
+        "FAILED tests/test_side_effect.py::test_candidate_patch_and_side_effect - AssertionError: still failing\\n"
+    )
     _prepare_local_runner_case(tmp_path, monkeypatch, fingerprint)
     calls = []
 
@@ -181,11 +176,9 @@ def test_targeted_failure_stops_before_full_suite_and_never_passes(tmp_path, mon
 
 
 def test_unknown_fingerprint_runs_full_suite_only(tmp_path, monkeypatch):
-    _prepare_local_runner_case(tmp_path, monkeypatch, {
-        "schema": 1, "status": "UNKNOWN", "failed_nodeids": [],
-        "exception_types": [], "source_paths": [],
-        "fingerprint": "c" * 64, "log_sha256": "d" * 64,
-    })
+    _prepare_local_runner_case(
+        tmp_path, monkeypatch, build_failure_fingerprint("workflow completed with warnings only")
+    )
     calls = []
 
     def fake_run(command, **kwargs):
