@@ -334,3 +334,21 @@ been executed.
 - Timer claim expiry is only scheduler ownership recovery; it must not be used
   as proof that an earlier external effect did not occur.
 - Outbox and deferred approval delivery remain unimplemented.
+
+
+## 14. Governed orchestrator policy propagation hardening
+
+A source audit found that `run_governed_execution()` reconstructed a `LoopPolicy`
+while forwarding only a subset of its fields. This silently dropped receipt
+requirements and validators, acceptance predicates, continuation-contract
+builders, and state-patch validation at the governed orchestration boundary.
+
+The WIP branch now forwards the complete set of policy controls while still
+overriding authority-bound fields from the loaded contract and binding the
+resume validator to the current contract/permit. A regression test captures
+the effective policy and asserts that receipt validation, acceptance
+predicates, continuation projection, and state-patch validation survive this
+boundary.
+
+**Status:** source and regression test committed; not executed in this environment.
+No CI run was returned for the new commit. This is not a PASS claim.
