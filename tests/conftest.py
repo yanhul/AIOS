@@ -88,3 +88,48 @@ def _test_signer_host_policy(tmp_path_factory):
         if installed:
             subprocess.run(prefix + [sys.executable, "-I", str(tool), "remove", "--if-content", str(snapshot)],
                            capture_output=True)
+
+
+# CI-only diagnostic for F7 signer-tree ownership drift. This observes test phases;
+# it does not alter permissions or weaken the production trust check.
+def _audit_f7_signer_cache(item, phase):
+    import os
+    import stat
+    from pathlib import Path
+
+    root = os.environ.get("AIOS_CI_TRUSTED_TREE_AUDIT")
+    if not root:
+        return
+    cache = Path(root) / "__pycache__"
+    paths = [cache]
+    if cache.is_dir() and not cache.is_symlink():
+        paths.extend(cache.rglob("*"))
+    bad = []
+    for path in paths:
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            bad.append(f"{path}:uid={st.st_uid}:mode={stat.S_IMODE(st.st_mode):04o}:symlink={stat.S_ISLNK(st.st_mode)}")
+    if bad:
+        print(
+            "AIOS_F7_SIGNER_CACHE_DRIFT "
+            f"phase={phase} nodeid={item.nodeid!r} "
+            + " | ".join(bad),
+            flush=True,
+        )
+
+
+def pytest_runtest_setup(item):
+    _audit_f7_signer_cache(item, "setup")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    yield
+    _audit_f7_signer_cache(item, "call")
+
+
+def pytest_runtest_teardown(item, nextitem):
+    _audit_f7_signer_cache(item, "teardown")
