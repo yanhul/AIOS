@@ -108,7 +108,7 @@ jobs:
           # Test the exact root-owned checkout that the signer trusts. Running
           # from GITHUB_WORKSPACE makes ROOT_REPO point at the untrusted checkout.
           cd /opt/aios-ci-root
-          sudo env PYTHONDONTWRITEBYTECODE=1 PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" sh -c 'umask 0022; exec /opt/aios-ci-root/.ci-venv/bin/python -B -m pytest -q'
+          sudo env PYTHONDONTWRITEBYTECODE=1 AIOS_CI_TRUSTED_TREE_AUDIT=/opt/aios-ci-root/core PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" sh -c 'umask 0022; exec /opt/aios-ci-root/.ci-venv/bin/python -B -m pytest -q'
       - name: Upload statically generated inventory for review
         if: always()
         uses: actions/upload-artifact@v4
