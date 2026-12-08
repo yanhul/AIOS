@@ -192,6 +192,51 @@ class DurableTransitionLog:
             _fsync_parent_dir(self.path)
             return dict(record), True
 
+    def append_if(
+        self, *, transition: str, payload: Mapping[str, Any], predicate
+    ) -> tuple[Mapping[str, Any] | None, bool]:
+        """Atomically append when a trusted predicate accepts the current WAL.
+
+        The predicate executes while the cross-process WAL lock is held and
+        receives an immutable snapshot tuple of committed records. It must be
+        pure, bounded, and must not perform I/O or call back into this WAL.
+        Returns (record, True) when appended, or (None, False) when rejected.
+        This is a storage primitive, not an authorization decision.
+        """
+        if not isinstance(transition, str) or not transition.strip():
+            raise ValueError("transition must be a non-empty string")
+        if not isinstance(payload, Mapping):
+            raise ValueError("payload must be a mapping")
+        if not callable(predicate):
+            raise ValueError("predicate must be callable")
+
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with self._lock, _ProcessFileLock(self.path):
+            replay = self._replay_unlocked()
+            if replay.dropped_tail_records:
+                self._truncate_incomplete_tail()
+                replay = self._replay_unlocked()
+            # Predicate code is trusted internal control-plane code. Deep-copy
+            # records so it cannot mutate the replay objects used by this call.
+            from copy import deepcopy
+            snapshot = tuple(deepcopy(record) for record in replay.records)
+            if not predicate(snapshot):
+                return None, False
+
+            body = {
+                "version": self.VERSION,
+                "sequence": len(replay.records) + 1,
+                "transition": transition,
+                "payload": dict(payload),
+            }
+            record = {**body, "checksum": self._checksum(body)}
+            with open(self.path, "ab") as fh:
+                fh.write(self._canonical(record))
+                fh.flush()
+                os.fsync(fh.fileno())
+            _fsync_parent_dir(self.path)
+            return dict(record), True
+
     def replay(self) -> WalReplay:
         """Replay only while holding the cross-process WAL lock."""
         with self._lock, _ProcessFileLock(self.path):
