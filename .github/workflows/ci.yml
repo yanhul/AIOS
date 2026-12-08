@@ -115,7 +115,7 @@ jobs:
         run: |
           cd /opt/aios-ci-root
           python3 scripts/ci_failure_triage.py "$RUNNER_TEMP/pytest.log" --output "$RUNNER_TEMP/failure-fingerprints.json"
-          sudo env PYTHONDONTWRITEBYTECODE=1 AIOS_CI_TRUSTED_TREE_AUDIT=/opt/aios-ci-root/core HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" /opt/aios-ci-root/.ci-venv/bin/python -B scripts/ci_failure_triage.py --input "$RUNNER_TEMP/failure-fingerprints.json" --run-targeted 2>&1 | tee "$RUNNER_TEMP/targeted-rerun.log"
+          sudo env PYTHONDONTWRITEBYTECODE=1 AIOS_CI_TRUSTED_TREE_AUDIT=/opt/aios-ci-root/core HARNESS_GATEWAY_CLI=/opt/aios-ci-root/.ci-harness-gateway/gateway_cli.py /opt/aios-ci-root/.ci-venv/bin/python -B scripts/ci_failure_triage.py --input "$RUNNER_TEMP/failure-fingerprints.json" --run-targeted 2>&1 | tee "$RUNNER_TEMP/targeted-rerun.log"
       - name: Upload failure triage evidence
         if: always()
         uses: actions/upload-artifact@v4
