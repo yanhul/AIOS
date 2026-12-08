@@ -70,10 +70,13 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
         return None
     if selected[0].get("transition") != "TIMER_SCHEDULED":
         raise DurableTimerError("timer history does not begin with TIMER_SCHEDULED")
+    if sum(1 for item in selected if item.get("transition") == "TIMER_SCHEDULED") != 1:
+        raise DurableTimerError("timer must have exactly one schedule record")
     first = selected[0]["payload"]
-    required = ("task_ref", "contract_id", "due_at")
-    if any(key not in first for key in required):
-        raise DurableTimerError("timer schedule record is incomplete")
+    required = ("timer_id", "task_ref", "contract_id", "due_at", "created_at")
+    if any(key not in first for key in required) or first.get("timer_id") != timer_id:
+        raise DurableTimerError("timer schedule record is incomplete or mismatched")
+    _time(first["created_at"], "created_at")
     state = TimerState(
         timer_id=timer_id,
         task_ref=_text(first["task_ref"], "task_ref"),
@@ -105,6 +108,10 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
             )
             if claim.lease_until <= claim.claimed_at:
                 raise DurableTimerError("timer lease deadline must follow claim time")
+            if claim.claimed_at < state.due_at:
+                raise DurableTimerError("timer cannot be claimed before its due time")
+            if state.claim is not None and claim.claimed_at < state.claim.lease_until:
+                raise DurableTimerError("timer lease generations overlap")
             generation = next_generation
             state = TimerState(timer_id, state.task_ref, state.contract_id, state.due_at,
                                "CLAIMED", generation, claim)
@@ -114,12 +121,18 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
             if (payload.get("generation") != generation or payload.get("claim_id") != claim.claim_id
                     or payload.get("worker_id") != claim.worker_id):
                 raise DurableTimerError("timer completion claim lineage mismatch")
+            completed_at = _time(payload.get("completed_at"), "completed_at")
+            if completed_at < claim.claimed_at or completed_at >= claim.lease_until:
+                raise DurableTimerError("timer completion is outside its claim lease")
             completion_ref = _text(payload.get("completion_ref"), "completion_ref")
             state = TimerState(timer_id, state.task_ref, state.contract_id, state.due_at,
                                "COMPLETED", generation, claim, completion_ref)
         elif transition == "TIMER_CANCELLED":
             if state.status in {"COMPLETED", "CANCELLED"}:
                 raise DurableTimerError("timer cancellation follows a terminal state")
+            cancelled_at = _time(payload.get("cancelled_at"), "cancelled_at")
+            if state.status == "CLAIMED" and state.claim and cancelled_at < state.claim.lease_until:
+                raise DurableTimerError("timer cannot be cancelled while a live lease exists")
             reason = _text(payload.get("reason"), "reason")
             state = TimerState(timer_id, state.task_ref, state.contract_id, state.due_at,
                                "CANCELLED", generation, claim, None, reason)
@@ -145,7 +158,7 @@ class DurableTimerQueue:
             "timer_id": timer_id, "task_ref": task_ref, "contract_id": contract_id,
             "due_at": due_at, "created_at": created_at,
         }
-        record, appended = self.wal.append_once(
+        record, _ = self.wal.append_once(
             transition="TIMER_SCHEDULED", payload=payload,
             unique_path=("timer_id",), unique_value=timer_id,
         )
