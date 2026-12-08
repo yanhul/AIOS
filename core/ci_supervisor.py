@@ -55,7 +55,8 @@ ALLOWED_CONCLUSIONS = frozenset(
 
 
 def validate_event(event: CIEvent, expected_repository: str) -> None:
-    if (not isinstance(event.repository, str) or not isinstance(expected_repository, str)
+    if (not isinstance(event.repository, str) or not event.repository.strip()
+            or not isinstance(expected_repository, str) or not expected_repository.strip()
             or event.repository != expected_repository):
         raise CIEventError("repository mismatch")
     if not isinstance(event.workflow, str) or not event.workflow.strip():
@@ -65,7 +66,7 @@ def validate_event(event: CIEvent, expected_repository: str) -> None:
     if isinstance(event.run_attempt, bool) or not isinstance(event.run_attempt, int) or event.run_attempt <= 0:
         raise CIEventError("run_attempt must be positive")
     if (not isinstance(event.sha, str) or len(event.sha) != 40
-            or any(c not in "0123456789abcdef" for c in event.sha.lower())):
+            or any(c not in "0123456789abcdef" for c in event.sha)):
         raise CIEventError("sha must be a 40-character hexadecimal commit")
     if not isinstance(event.conclusion, str) or event.conclusion not in ALLOWED_CONCLUSIONS:
         raise CIEventError("unsupported conclusion")
