@@ -249,3 +249,28 @@ This means a second autonomous repair loop would duplicate existing ownership an
 - FreeHand runtime execution remains BLOCKED until its exact source revision is pinned and OS isolation is independently demonstrated on the intended runner. No host-execution fallback is permitted.
 
 The next safe implementation increment is a targeted-first test phase that consumes only AIOS-stamped failed node IDs, stops early on a targeted failure, and still requires the full suite to PASS before reconciliation can produce `REPAIR_E2E_PASS`. Any missing, malformed, or ambiguous selector must fall back to the full suite rather than silently omit tests.
+
+
+## 11. Targeted-first trusted test implementation (2026-12-08)
+
+The first implementation slice of Failure Fingerprint + Targeted Test Runner is now present on this WIP branch.
+
+### Runtime behavior
+
+1. `ci_repair_propose.py` computes the fingerprint from the captured failed-CI log and stamps it onto the proposal artifact after the provider response. The model cannot choose or overwrite the selector.
+2. `core/targeted_test_selection.py` accepts only a bounded list of syntactically strict pytest node IDs whose test files exist inside the extracted trusted base tree and do not traverse symlinks.
+3. Unknown fingerprints, missing files, unsupported parameter syntax, unsafe paths, or excessive selector counts fall back to the full suite.
+4. `ci_repair_run_trusted_tests.py` runs the selected node IDs first. A targeted failure stops that attempt and is recorded as FAIL. A targeted PASS is followed by the full suite; only a full-suite PASS can produce test status PASS.
+5. `core/repair_reconcile.py` validates the fingerprint digest, proposal/fingerprint equality, exact targeted argv, and the required subsequent full-suite argv. Legacy evidence is accepted only as exactly one full-suite command.
+
+### Added tests (not yet executed)
+
+- Selector: exact node, unknown fallback, missing file, unsafe selector, symlink, parameterized node.
+- Runner: targeted PASS then full suite; targeted FAIL stops; UNKNOWN runs full suite only.
+- Reconciliation: targeted+full accepted; targeted-only rejected; selector/proposal mismatch rejected.
+
+### Verification status
+
+These are source changes and test cases only. No GitHub Actions run, local test run, or Instabox run has executed for this implementation. The branch must remain WIP until the tests execute in an environment capable of satisfying the required OS sandbox. The autonomous repair workflow was not dispatched; its publish job can push a candidate branch and open a draft PR after reconciled PASS.
+
+Targeted selection is not allowed to create PASS on its own. The final authority remains the existing AIOS reconciliation path.
