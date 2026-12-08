@@ -81,7 +81,7 @@ def test_valid_policy_loads_and_defines_the_only_host_command(base):
     pol = S.load_signer_policy(str(_policy(base)))
     exp = S.expected_signer_config(pol)
     assert exp["argv"][:4] == [os.path.realpath(sys.executable), "-I", "-B", "-c"]
-    assert "from core.attestation_signer import signer_main" in exp["argv"][3]
+    assert "from core.attestation_signer import signer_main" in exp["argv"][4]
     assert (exp["worker_uid"], exp["worker_gid"], exp["cwd"], exp["ro_binds"], exp["lease_token"]) == \
         (61002, 61002, "/", [], None)
 
@@ -208,8 +208,8 @@ def test_legitimate_signer_path_runs_as_the_policy_identity(tmp_path):
 
 PAYLOADS = {
     "arbitrary-executable": lambda c, m: c.update(argv=["/bin/sh", "-c", f"touch {m}"]),
-    "modified-argv": lambda c, m: c.update(argv=c["argv"][:3] + [f"open({str(m)!r}, 'w').close()"]),
-    "extra-argv": lambda c, m: c.update(argv=c["argv"][:3] + [f"open({str(m)!r}, 'w').close()", "x"]),
+    "modified-argv": lambda c, m: c.update(argv=c["argv"][:4] + [f"open({str(m)!r}, 'w').close()"]),
+    "extra-argv": lambda c, m: c.update(argv=c["argv"][:4] + [f"open({str(m)!r}, 'w').close()", "x"]),
 }
 
 
@@ -243,7 +243,7 @@ FIELD_CASES = {
     "missing-env": ("env", lambda c: c["env"].pop("PATH")),
     "wrong-cwd": ("cwd", lambda c: c.update(cwd="/tmp")),
     "worker-lease": ("lease_token", lambda c: c.update(lease_token="ab" * 16)),
-    "other-code-root": ("argv", lambda c: c["argv"].__setitem__(3, S.SIGNER_ENTRY.format(root="/tmp"))),
+    "other-code-root": ("argv", lambda c: c["argv"].__setitem__(4, S.SIGNER_ENTRY.format(root="/tmp"))),
     "other-interpreter": ("argv", lambda c: c["argv"].__setitem__(0, "/bin/sh")),
 }
 
