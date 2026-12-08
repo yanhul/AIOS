@@ -176,3 +176,46 @@ def test_custom_terminal_states_are_preserved_and_enforced(monkeypatch):
     )
     result = run_governed_execution(executor=executor, store=MemoryStateStore(), policy=policy)
     assert result["status"] == "PROMOTE"
+
+
+def test_governed_execution_preserves_all_policy_guards(monkeypatch):
+    from core.acceptance import AcceptancePredicate
+
+    calls = []
+    _patch_authority(monkeypatch, calls)
+    receipt_validator = lambda receipt, state: None
+    patch_validator = lambda patch, receipt, state: None
+    continue_builder = lambda state: {"projection": "durable"}
+    predicate = AcceptancePredicate("accepted", "verification.ok", "eq", True)
+    captured = {}
+
+    def capture_policy(executor, store, bound_policy):
+        captured["policy"] = bound_policy
+        return {"status": "CAPTURED"}
+
+    monkeypatch.setattr("core.orchestrator.run_durable_loop", capture_policy)
+    executor = GovernedRuntimeExecutor(
+        aios_dir="/tmp/aios", contract_id="c1", permit_id="p1", actor="agent",
+        adapter=FakeAdapter(), observer=lambda state: None,
+        decider=lambda observation, state: {"logical_operation_id": "op"},
+        verifier=lambda result, state: result,
+    )
+    policy = make_policy(
+        require_execution_receipt=True,
+        execution_receipt_validator=receipt_validator,
+        acceptance_predicates=(predicate,),
+        continue_contract_builder=continue_builder,
+        state_patch_validator=patch_validator,
+    )
+
+    result = run_governed_execution(
+        executor=executor, store=MemoryStateStore(), policy=policy
+    )
+
+    assert result == {"status": "CAPTURED"}
+    bound = captured["policy"]
+    assert bound.require_execution_receipt is True
+    assert bound.execution_receipt_validator is receipt_validator
+    assert bound.acceptance_predicates == (predicate,)
+    assert bound.continue_contract_builder is continue_builder
+    assert bound.state_patch_validator is patch_validator
