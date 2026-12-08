@@ -79,6 +79,8 @@ def main() -> int:
             or apply_result.get("repository") != repository):
         raise SystemExit("apply result repository/run/base binding mismatch")
     proposal_paths = [Path(x) for x in os.environ["AIOS_REPAIR_PROPOSALS"].split(",") if x]
+    if not proposal_paths:
+        raise SystemExit("trusted tests require at least one AIOS proposal")
     proposals = [json.loads(p.read_text(encoding="utf-8")) for p in proposal_paths]
     if [int(p.get("attempt", -1)) for p in proposals] != list(range(1, len(proposals) + 1)):
         raise SystemExit("trusted test proposals are not a contiguous attempt sequence")
