@@ -104,3 +104,100 @@ def test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata(tmp_p
 
 def test_trusted_pytest_command_matches_reconciliation_contract():
     assert trusted_tests.PYTEST_COMMAND == ["python", "-m", "pytest", "-q"]
+
+
+def _prepare_local_runner_case(tmp_path, monkeypatch, fingerprint):
+    base = init_repo(tmp_path)
+    proposal = {
+        "schema": 2, "run_id": 17, "repository": "yanhul/AIOS",
+        "base_sha": base, "attempt": 1,
+        "failure_fingerprint": fingerprint,
+        "files": [{"path": "module.py", "content": "VALUE = 2\n"}],
+    }
+    proposal_path = tmp_path / "proposal.json"
+    proposal_path.write_text(json.dumps(proposal), encoding="utf-8")
+    (tmp_path / "repair-apply-result.json").write_text(json.dumps({
+        "schema": 1, "status": "PATCH_APPLIED_RECEIPTS_ACCEPTED",
+        "run_id": 17, "repository": "yanhul/AIOS", "base_sha": base,
+    }), encoding="utf-8")
+    monkeypatch.setenv("AIOS_REPAIR_RUN_ID", "17")
+    monkeypatch.setenv("AIOS_REPAIR_SHA", base)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "yanhul/AIOS")
+    monkeypatch.setenv("AIOS_REPAIR_PROPOSALS", str(proposal_path))
+    monkeypatch.delenv("AIOS_REPAIR_REQUIRE_OS_SANDBOX", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+
+def test_targeted_pass_is_followed_by_full_suite(tmp_path, monkeypatch):
+    fingerprint = {
+        "schema": 1, "status": "MATCHED",
+        "failed_nodeids": ["tests/test_side_effect.py::test_candidate_patch_and_side_effect"],
+        "exception_types": ["AssertionError"], "source_paths": [],
+        "fingerprint": "a" * 64, "log_sha256": "b" * 64,
+    }
+    _prepare_local_runner_case(tmp_path, monkeypatch, fingerprint)
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "passed", "")
+
+    monkeypatch.setattr(trusted_tests, "_run_pytest", fake_run)
+
+    assert trusted_tests.main() == 0
+    result = json.loads((tmp_path / "repair-test-result.json").read_text(encoding="utf-8"))
+
+    assert result["status"] == "PASS"
+    assert [item["phase"] for item in result["results"]] == ["TARGETED", "FULL_SUITE"]
+    assert calls == [
+        [*trusted_tests.PYTEST_COMMAND, "tests/test_side_effect.py::test_candidate_patch_and_side_effect"],
+        trusted_tests.PYTEST_COMMAND,
+    ]
+
+
+def test_targeted_failure_stops_before_full_suite_and_never_passes(tmp_path, monkeypatch):
+    fingerprint = {
+        "schema": 1, "status": "MATCHED",
+        "failed_nodeids": ["tests/test_side_effect.py::test_candidate_patch_and_side_effect"],
+        "exception_types": ["AssertionError"], "source_paths": [],
+        "fingerprint": "a" * 64, "log_sha256": "b" * 64,
+    }
+    _prepare_local_runner_case(tmp_path, monkeypatch, fingerprint)
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, 1, "", "still failing")
+
+    monkeypatch.setattr(trusted_tests, "_run_pytest", fake_run)
+
+    assert trusted_tests.main() == 0
+    result = json.loads((tmp_path / "repair-test-result.json").read_text(encoding="utf-8"))
+
+    assert result["status"] == "FAIL"
+    assert len(calls) == 1
+    assert result["results"][0]["phase"] == "TARGETED"
+    assert result["results"][0]["returncode"] == 1
+
+
+def test_unknown_fingerprint_runs_full_suite_only(tmp_path, monkeypatch):
+    _prepare_local_runner_case(tmp_path, monkeypatch, {
+        "schema": 1, "status": "UNKNOWN", "failed_nodeids": [],
+        "exception_types": [], "source_paths": [],
+        "fingerprint": "c" * 64, "log_sha256": "d" * 64,
+    })
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "passed", "")
+
+    monkeypatch.setattr(trusted_tests, "_run_pytest", fake_run)
+
+    assert trusted_tests.main() == 0
+    result = json.loads((tmp_path / "repair-test-result.json").read_text(encoding="utf-8"))
+
+    assert result["status"] == "PASS"
+    assert len(calls) == 1
+    assert calls[0] == trusted_tests.PYTEST_COMMAND
+    assert result["selection"]["mode"] == "FULL_SUITE"
