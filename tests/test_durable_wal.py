@@ -5,6 +5,7 @@
 # AIOS-BASELINE: Tests target the existing durable WAL contract baseline
 
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -145,3 +146,69 @@ def test_wal_truncation_fsyncs_parent_directory(tmp_path, monkeypatch):
     wal.append(transition="STARTED", payload={"id": "w1"})
     assert calls == [str(path), str(path)]
     assert [r["sequence"] for r in wal.replay().records] == [1, 2]
+
+
+
+def test_wal_append_if_serializes_competing_claims(tmp_path):
+    path = str(tmp_path / "claims.wal.jsonl")
+
+    def claim(worker_id):
+        wal = DurableTransitionLog(path)
+
+        def no_existing_claim(records):
+            return not any(
+                record.get("transition") == "CLAIMED"
+                and record.get("payload", {}).get("task_id") == "task-1"
+                for record in records
+            )
+
+        return wal.append_if(
+            transition="CLAIMED",
+            payload={"task_id": "task-1", "worker_id": worker_id},
+            predicate=no_existing_claim,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(claim, [f"worker-{i}" for i in range(24)]))
+
+    appended = [record for record, did_append in outcomes if did_append]
+    rejected = [record for record, did_append in outcomes if not did_append]
+
+    assert len(appended) == 1
+    assert len(rejected) == 23
+    assert rejected == [None] * 23
+    replay = DurableTransitionLog(path).replay()
+    assert len(replay.records) == 1
+    assert replay.records[0]["transition"] == "CLAIMED"
+
+
+def test_wal_append_if_false_predicate_does_not_write(tmp_path):
+    wal = DurableTransitionLog(str(tmp_path / "wal.jsonl"))
+
+    record, appended = wal.append_if(
+        transition="CLAIMED",
+        payload={"task_id": "task-1"},
+        predicate=lambda records: False,
+    )
+
+    assert record is None
+    assert appended is False
+    assert wal.replay().records == ()
+
+
+def test_wal_append_if_predicate_cannot_mutate_committed_history(tmp_path):
+    wal = DurableTransitionLog(str(tmp_path / "wal.jsonl"))
+    wal.append(transition="ENQUEUED", payload={"task_id": "task-1"})
+
+    def mutate_snapshot(records):
+        records[0]["payload"]["task_id"] = "tampered"
+        return True
+
+    wal.append_if(
+        transition="CLAIMED",
+        payload={"task_id": "task-1"},
+        predicate=mutate_snapshot,
+    )
+
+    replay = wal.replay()
+    assert replay.records[0]["payload"]["task_id"] == "task-1"
