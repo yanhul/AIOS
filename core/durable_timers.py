@@ -33,6 +33,7 @@ class TimerState:
     task_ref: str
     contract_id: str
     due_at: float
+    created_at: float
     status: str
     generation: int = 0
     claim: TimerClaim | None = None
@@ -82,6 +83,7 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
         task_ref=_text(first["task_ref"], "task_ref"),
         contract_id=_text(first["contract_id"], "contract_id"),
         due_at=_time(first["due_at"], "due_at"),
+        created_at=_time(first["created_at"], "created_at"),
         status="SCHEDULED",
     )
     generation = 0
@@ -116,13 +118,13 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
                 raise DurableTimerError("timer claim identity digest mismatch")
             if claim.lease_until <= claim.claimed_at:
                 raise DurableTimerError("timer lease deadline must follow claim time")
-            if claim.claimed_at < state.due_at:
-                raise DurableTimerError("timer cannot be claimed before its due time")
+            if claim.claimed_at < max(state.due_at, state.created_at):
+                raise DurableTimerError("timer cannot be claimed before its due/creation time")
             if state.claim is not None and claim.claimed_at < state.claim.lease_until:
                 raise DurableTimerError("timer lease generations overlap")
             generation = next_generation
             state = TimerState(timer_id, state.task_ref, state.contract_id, state.due_at,
-                               "CLAIMED", generation, claim)
+                               state.created_at, "CLAIMED", generation, claim)
         elif transition == "TIMER_COMPLETED":
             if state.status != "CLAIMED" or claim is None:
                 raise DurableTimerError("timer completion has no active claim")
@@ -134,16 +136,18 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
                 raise DurableTimerError("timer completion is outside its claim lease")
             completion_ref = _text(payload.get("completion_ref"), "completion_ref")
             state = TimerState(timer_id, state.task_ref, state.contract_id, state.due_at,
-                               "COMPLETED", generation, claim, completion_ref)
+                               state.created_at, "COMPLETED", generation, claim, completion_ref)
         elif transition == "TIMER_CANCELLED":
             if state.status in {"COMPLETED", "CANCELLED"}:
                 raise DurableTimerError("timer cancellation follows a terminal state")
             cancelled_at = _time(payload.get("cancelled_at"), "cancelled_at")
+            if cancelled_at < state.created_at:
+                raise DurableTimerError("timer cannot be cancelled before creation")
             if state.status == "CLAIMED" and state.claim and cancelled_at < state.claim.lease_until:
                 raise DurableTimerError("timer cannot be cancelled while a live lease exists")
             reason = _text(payload.get("reason"), "reason")
             state = TimerState(timer_id, state.task_ref, state.contract_id, state.due_at,
-                               "CANCELLED", generation, claim, None, reason)
+                               state.created_at, "CANCELLED", generation, claim, None, reason)
         else:
             raise DurableTimerError(f"unsupported timer transition: {transition}")
     return state
@@ -195,7 +199,8 @@ class DurableTimerQueue:
         due_items = []
         for timer_id in sorted(set(timer_ids)):
             state = _project_timer(records, timer_id)
-            if state is None or state.status in {"COMPLETED", "CANCELLED"} or state.due_at > now:
+            if (state is None or state.status in {"COMPLETED", "CANCELLED"}
+                    or max(state.due_at, state.created_at) > now):
                 continue
             if state.status == "CLAIMED" and state.claim and state.claim.lease_until > now:
                 continue
@@ -214,7 +219,8 @@ class DurableTimerQueue:
 
         def can_claim(records) -> bool:
             state = _project_timer(records, timer_id)
-            if state is None or state.status in {"COMPLETED", "CANCELLED"} or state.due_at > now:
+            if (state is None or state.status in {"COMPLETED", "CANCELLED"}
+                    or max(state.due_at, state.created_at) > now):
                 return False
             if state.status == "CLAIMED" and state.claim and state.claim.lease_until > now:
                 return False
