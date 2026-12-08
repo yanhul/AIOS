@@ -207,6 +207,9 @@ def event_from_mapping(payload: Mapping[str, Any]) -> CIEvent:
     missing = [key for key in required if key not in payload]
     if missing:
         raise CIEventError(f"missing event fields: {','.join(missing)}")
+    for numeric_field in ("run_id", "run_attempt", "pr_number"):
+        if isinstance(payload.get(numeric_field), bool):
+            raise CIEventError(f"invalid event field: {numeric_field} must not be boolean")
     try:
         return CIEvent(
             repository=str(payload["repository"]),
