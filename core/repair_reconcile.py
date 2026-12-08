@@ -166,8 +166,8 @@ def reconcile_repair(
             if not normalized_nodeids or normalized_nodeids != nodeids or len(nodeids) > 50:
                 raise TransitionError('targeted test nodeids are empty, duplicated, unordered or excessive')
             safe_nodeid = re.compile(
-                r"^((?:tests?|test)/[A-Za-z0-9_./-]+\\.py)"
-                r"(?:::[A-Za-z_][A-Za-z0-9_]*|\\[[A-Za-z0-9_.=,-]+\\])*$"
+                r"^((?:tests?|test)/[A-Za-z0-9_./-]+\.py)"
+                r"(?:::[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z0-9_.=,-]+\])*$"
             )
             if any(not safe_nodeid.fullmatch(nodeid) or ".." in nodeid.split("::", 1)[0].split("/")
                    for nodeid in nodeids):
