@@ -13,6 +13,8 @@ import tempfile
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping
 
+from .durable_wal import DurableTransitionLog
+
 
 class CIEventError(ValueError):
     pass
@@ -27,10 +29,15 @@ class CIEvent:
     conclusion: str
     ref: str = ""
     pr_number: int | None = None
+    run_attempt: int = 1
 
     @property
     def event_id(self) -> str:
+        # Preserve the v1 identifier for the first attempt so existing inbox
+        # projections remain addressable. GitHub reruns get a distinct key.
         raw = f"{self.repository}|{self.run_id}|{self.sha}"
+        if self.run_attempt > 1:
+            raw += f"|attempt:{self.run_attempt}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -50,35 +57,82 @@ ALLOWED_CONCLUSIONS = frozenset(
 def validate_event(event: CIEvent, expected_repository: str) -> None:
     if event.repository != expected_repository:
         raise CIEventError("repository mismatch")
-    if not event.workflow:
+    if not isinstance(event.workflow, str) or not event.workflow.strip():
         raise CIEventError("workflow is required")
-    if event.run_id <= 0:
+    if isinstance(event.run_id, bool) or not isinstance(event.run_id, int) or event.run_id <= 0:
         raise CIEventError("run_id must be positive")
+    if isinstance(event.run_attempt, bool) or not isinstance(event.run_attempt, int) or event.run_attempt <= 0:
+        raise CIEventError("run_attempt must be positive")
     if len(event.sha) != 40 or any(c not in "0123456789abcdef" for c in event.sha.lower()):
         raise CIEventError("sha must be a 40-character hexadecimal commit")
     if event.conclusion not in ALLOWED_CONCLUSIONS:
         raise CIEventError("unsupported conclusion")
-    if event.pr_number is not None and event.pr_number <= 0:
+    if event.pr_number is not None and (
+        isinstance(event.pr_number, bool) or not isinstance(event.pr_number, int) or event.pr_number <= 0
+    ):
         raise CIEventError("invalid pr_number")
 
 
+def _normalize_event_record(value: Mapping[str, Any]) -> dict[str, Any]:
+    normalized = dict(value)
+    # Read legacy v1 projections created before run_attempt was recorded.
+    normalized.setdefault("run_attempt", 1)
+    return normalized
+
+
 class DurableCIInbox:
-    """Append-only, crash-safe inbox keyed by CIEvent.event_id."""
+    """Append-only, crash-safe inbox keyed by a unique workflow-run attempt.
+
+    The WAL append is the atomic idempotency boundary. Per-event JSON files are
+    rebuildable projections retained for compatibility with existing readers.
+    """
+
+    WAL_NAME = ".ci-events.wal.jsonl"
+    WAL_TRANSITION = "CI_EVENT_RECEIVED"
 
     def __init__(self, root: str):
         self.root = root
+        self.wal = DurableTransitionLog(os.path.join(root, self.WAL_NAME))
 
     def _path(self, event_id: str) -> str:
         return os.path.join(self.root, f"{event_id}.json")
 
+    def _write_projection(self, path: str, payload: Mapping[str, Any]) -> None:
+        fd, tmp = tempfile.mkstemp(prefix=".ci-event-", dir=self.root)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, sort_keys=True, indent=2)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+            if os.name != "nt":
+                directory_fd = os.open(self.root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
     def receive(self, event: CIEvent, expected_repository: str) -> SupervisorState:
         validate_event(event, expected_repository)
-        path = self._path(event.event_id)
         os.makedirs(self.root, exist_ok=True)
+        event_record = asdict(event)
+        path = self._path(event.event_id)
+
+        # Preserve compatibility with pre-WAL projections, but never silently
+        # accept an event-ID collision or a conflicting terminal conclusion.
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as fh:
                 existing = json.load(fh)
-            return SupervisorState(**existing["state"])
+            existing_event = _normalize_event_record(existing.get("event", {}))
+            if existing_event != event_record:
+                raise CIEventError("event identity collision: persisted event differs from received event")
+            state = existing.get("state")
+            if not isinstance(state, Mapping):
+                raise CIEventError("persisted inbox state is malformed")
+            return SupervisorState(**state)
 
         if event.conclusion == "success":
             state = SupervisorState(
@@ -93,18 +147,28 @@ class DurableCIInbox:
                 event.event_id, "RECEIVED", "REVIEW", f"CI conclusion={event.conclusion}"
             )
 
-        payload: Mapping[str, Any] = {"event": asdict(event), "state": asdict(state)}
-        fd, tmp = tempfile.mkstemp(prefix=".ci-event-", dir=self.root)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, sort_keys=True, indent=2)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        return state
+        payload: Mapping[str, Any] = {"event": event_record, "state": asdict(state)}
+        record, appended = self.wal.append_once(
+            transition=self.WAL_TRANSITION,
+            payload=payload,
+            unique_path=("event", "event_id"),
+            unique_value=event.event_id,
+        )
+        committed = record.get("payload")
+        if not isinstance(committed, Mapping) or not isinstance(committed.get("event"), Mapping):
+            raise CIEventError("durable CI inbox WAL payload is malformed")
+        if _normalize_event_record(committed["event"]) != event_record:
+            raise CIEventError("event identity collision in durable CI inbox WAL")
+        committed_state = committed.get("state")
+        if not isinstance(committed_state, Mapping):
+            raise CIEventError("durable CI inbox state is malformed")
+        result = SupervisorState(**committed_state)
+
+        # A crash after WAL fsync but before projection replacement is repaired
+        # on redelivery: append_once returns the committed event and projection
+        # is recreated from that durable record.
+        self._write_projection(path, committed)
+        return result
 
 
 def event_from_mapping(payload: Mapping[str, Any]) -> CIEvent:
@@ -112,15 +176,19 @@ def event_from_mapping(payload: Mapping[str, Any]) -> CIEvent:
     missing = [key for key in required if key not in payload]
     if missing:
         raise CIEventError(f"missing event fields: {','.join(missing)}")
-    return CIEvent(
-        repository=str(payload["repository"]),
-        workflow=str(payload["workflow"]),
-        run_id=int(payload["run_id"]),
-        sha=str(payload["sha"]),
-        conclusion=str(payload["conclusion"]),
-        ref=str(payload.get("ref", "")),
-        pr_number=(int(payload["pr_number"]) if payload.get("pr_number") is not None else None),
-    )
+    try:
+        return CIEvent(
+            repository=str(payload["repository"]),
+            workflow=str(payload["workflow"]),
+            run_id=int(payload["run_id"]),
+            sha=str(payload["sha"]),
+            conclusion=str(payload["conclusion"]),
+            ref=str(payload.get("ref", "")),
+            pr_number=(int(payload["pr_number"]) if payload.get("pr_number") is not None else None),
+            run_attempt=int(payload.get("run_attempt", 1)),
+        )
+    except (TypeError, ValueError) as exc:
+        raise CIEventError(f"invalid event field: {exc}") from exc
 
 
 __all__ = ["CIEvent", "CIEventError", "DurableCIInbox", "SupervisorState",
