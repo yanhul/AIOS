@@ -4,16 +4,16 @@ from scripts.ci_failure_triage import parse_failures
 def test_failures_with_same_root_signature_are_grouped():
     log = """=================================== FAILURES ===================================
 ___________________ test_alpha ___________________
-tests/test_alpha.py:4: in test_alpha
-    assert 1 == 2
-E   AssertionError: assert 1 == 2
+core/blackbox_contract.py:559: in verify_inventory
+    raise ContractError("inventory mismatch")
+E   core.blackbox_contract.ContractError: inventory mismatch
 ___________________ test_beta ____________________
-tests/test_beta.py:8: in test_beta
-    assert 3 == 4
-E   AssertionError: assert 3 == 4
+core/blackbox_contract.py:559: in verify_inventory
+    raise ContractError("different manifest text")
+E   core.blackbox_contract.ContractError: different manifest text
 =========================== short test summary info ============================
-FAILED tests/test_alpha.py::test_alpha - AssertionError: assert 1 == 2
-FAILED tests/test_beta.py::test_beta - AssertionError: assert 3 == 4
+FAILED tests/test_alpha.py::test_alpha - ContractError: inventory mismatch
+FAILED tests/test_beta.py::test_beta - ContractError: different manifest text
 """
     report = parse_failures(log)
     assert report["failed_count"] == 2
