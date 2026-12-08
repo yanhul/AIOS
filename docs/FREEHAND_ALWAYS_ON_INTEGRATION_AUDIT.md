@@ -292,9 +292,45 @@ Regression tests were added for duplicate delivery, conflicting conclusions, rer
 
 ### Remaining Always-on lifecycle gaps
 
-- No general-purpose durable timer scheduler/claim protocol was found in the inspected core modules.
-- `core/worker_lifecycle.py` is an in-memory lifecycle/checkpoint model; it does not itself provide durable leases, expiry, or multi-worker claim arbitration.
+- A WAL-backed one-shot timer queue and atomic lease claims have now been added; no polling scheduler/wakeup loop or recurring schedule engine is implemented.
+- `core/worker_lifecycle.py` remains an in-memory lifecycle/checkpoint model; the new timer lease queue is separate and does not yet integrate worker execution/resume.
 - `core/governed_memory.py` and `core/wal_state_store.py` provide governed memory persistence, but memory remains contextual and cannot replace source evidence or execution receipts.
 - A general outbox with delivery-attempt identity, idempotent dispatch, and reconciliation was not found in the inspected modules.
 
 Do not infer that timers, leases, or outbox delivery are implemented merely because a durable WAL and CI inbox exist. The next safe lifecycle design step is to specify a WAL-backed lease/claim transition contract before writing a scheduler; a timer must never create an AIOS permit or bypass the authority checks.
+
+
+## 13. WAL-backed one-shot timer queue (2026-12-08)
+
+Added `core/durable_timers.py` using the existing `DurableTransitionLog` and
+new atomic `append_if` primitive.
+
+- One-shot schedule records are idempotent by `timer_id`; conflicting schedule
+  data is rejected.
+- Due-time queries are read-only. A timer becomes claimable only after both
+  `created_at` and `due_at`.
+- Claim arbitration runs under the cross-process WAL lock. Concurrent workers
+  racing for the same due timer can append only one active claim.
+- Claims carry monotonically increasing generations and deterministic claim
+  digests. A new generation is permitted only at/after the previous lease
+  deadline; an old worker is fenced from completion after a new claim.
+- Completion requires the current worker/claim and a live lease. Cancellation
+  is blocked while a live claim exists.
+- The timer stores a `contract_id` reference, not a permit. Timer scheduling,
+  due status, and lease ownership do not authorize provider effects or imply
+  task success. The worker must re-authorize with AIOS and reconcile any
+  ambiguous prior effect before resubmission.
+
+Regression tests were added for due-time behavior, duplicate schedule/conflict,
+concurrent claims, lease expiry/reclaim, stale-worker fencing, completion,
+cancellation, pre-creation time rejection, and restart replay. They have not
+been executed.
+
+### Still open
+
+- No background polling/scheduler process is wired to this queue.
+- No timer-to-worker dispatcher, durable worker claim/lease integration, or
+  recurring timer semantics are implemented.
+- Timer claim expiry is only scheduler ownership recovery; it must not be used
+  as proof that an earlier external effect did not occur.
+- Outbox and deferred approval delivery remain unimplemented.
