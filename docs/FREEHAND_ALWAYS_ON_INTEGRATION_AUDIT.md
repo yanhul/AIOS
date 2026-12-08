@@ -221,3 +221,31 @@ Do not infer speed or cost improvements from FreeHand's upstream benchmark. AIOS
 - Production always-on: BLOCKED.
 
 No claim of PASS is made by this document.
+
+
+## 10. Follow-up source audit and implementation progress (2026-12-08)
+
+A deeper inspection of the existing repair path found that AIOS already has:
+- `core/repair_agent.py` and `core/agent_repair_worker.py` for bounded repair proposals and AIOS-authorized patch application;
+- `scripts/ci_repair_propose.py` for failure-log context assembly;
+- `scripts/ci_repair_run_trusted_tests.py` for isolated full-suite execution;
+- `core/repair_reconcile.py` and `scripts/ci_repair_reconcile.py` for patch/receipt/test reconciliation.
+
+This means a second autonomous repair loop would duplicate existing ownership and is not proposed.
+
+### Implemented on this WIP branch
+
+- Added `core/failure_fingerprint.py`. It deterministically extracts pytest failed node IDs, observed exception type names, and `core/` or `scripts/` source paths, then computes a SHA-256 fingerprint over those normalized observations. It preserves a separate raw-log digest.
+- Updated `scripts/ci_repair_propose.py` to attach the AIOS-derived fingerprint to the provider request context. If no pytest node ID is recognized, status is `UNKNOWN`; no synthetic failure identity is invented.
+- Corrected a command identity mismatch: the trusted-test runner recorded `sys.executable -m pytest -q`, while `core/repair_reconcile.py` accepts only the canonical argv `python -m pytest -q`. The runner now executes and records the same AIOS-owned argv constant, and a regression test locks this contract.
+
+### Still not implemented / not verified
+
+- Failure fingerprint is currently a routing/indexing hint only. It does not prove reproduction, select tests, establish dependency coverage, or authorize a repair.
+- Targeted test selection is not yet implemented. The trusted runner still runs the full pytest suite. Until a conservative selector and its reconciliation contract exist, full-suite execution remains the only accepted test evidence.
+- No repository test suite or CI workflow was executed for these commits in this session. Source changes are WIP and must not be treated as PASS.
+- The existing autonomous-repair workflow contains a publish stage that pushes a candidate branch and opens a draft PR after reconciled PASS. It was not dispatched. Do not trigger it without separate authorization.
+- The existing TRY provider client is a TRY-owned endpoint client, not a FreeHand/Gemini adapter. No provider credential was used here.
+- FreeHand runtime execution remains BLOCKED until its exact source revision is pinned and OS isolation is independently demonstrated on the intended runner. No host-execution fallback is permitted.
+
+The next safe implementation increment is a targeted-first test phase that consumes only AIOS-stamped failed node IDs, stops early on a targeted failure, and still requires the full suite to PASS before reconciliation can produce `REPAIR_E2E_PASS`. Any missing, malformed, or ambiguous selector must fall back to the full suite rather than silently omit tests.
