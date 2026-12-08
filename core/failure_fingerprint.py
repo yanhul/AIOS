@@ -16,7 +16,7 @@ _NODE_RE = re.compile(
     r"((?:tests?|test)/[^\s:]+\.py(?:::\S+)?)"
 )
 _EXCEPTION_RE = re.compile(
-    r"(?im)^\s*(?:E\s+)?([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure))\s*:"
+    r"(?im)(?:^\s*(?:E\s+)?|-\s+)([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure))\s*:"
 )
 _FRAME_RE = re.compile(r"""(?m)^\s*File ["']([^"']+)["'], line \d+""")
 _SOURCE_RE = re.compile(
