@@ -18,7 +18,7 @@ from pathlib import Path
 SCHEMA = "aios.ci-failure-fingerprints/v1"
 FAILED_RE = re.compile(r"^FAILED\s+(\S+)")
 HEADING_RE = re.compile(r"^_{3,}\s+(.*?)\s+_{3,}\s*$")
-FRAME_RE = re.compile(r"([A-Za-z0-9_./-]+\.py):\d+(?::\d+)?")
+FRAME_RE = re.compile(r"([A-Za-z0-9_./-]+\.py):\d+(?::\d+)?(?:\s+in\s+([A-Za-z0-9_<>.-]+))?")
 SUMMARY_RE = re.compile(r"^=+ short test summary info =+")
 ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
 TMP_RE = re.compile(r"/tmp/[^\s:'\"]+")
@@ -30,8 +30,24 @@ def _normalise(value: str) -> str:
     return " ".join(value.split())
 
 
+def _frames(section: list[str]) -> list[str]:
+    trusted, tests = [], []
+    for line in section:
+        match = FRAME_RE.search(line)
+        if not match:
+            continue
+        path, function = match.group(1), match.group(2) or "?"
+        frame = f"{path}::{function}"
+        if path.startswith(("core/", "scripts/")):
+            trusted.append(frame)
+        elif path.startswith("tests/"):
+            tests.append(frame)
+    selected = trusted if trusted else tests[-1:]
+    return list(dict.fromkeys(selected[-3:]))
+
+
 def parse_failures(log: str) -> dict:
-    """Group failures by exception type and shared trusted project traceback frames."""
+    """Group failures by exception type and shared traceback root."""
     lines = log.splitlines()
     failed = [m.group(1) for line in lines if (m := FAILED_RE.match(line.strip()))]
     sections: dict[str, list[str]] = {}
@@ -48,18 +64,14 @@ def parse_failures(log: str) -> dict:
             sections[current].append(line)
 
     grouped = defaultdict(list)
+    details = {}
     for nodeid in sorted(set(failed)):
         short = nodeid.split("::", 1)[-1]
         section = sections.get(nodeid) or sections.get(short) or []
         exception = next((_normalise(line.strip()[2:]) for line in reversed(section)
                           if line.strip().startswith("E ")), "pytest failure detail unavailable")
         exception_type = re.search(r"([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))", exception)
-        frames = []
-        for line in section:
-            match = FRAME_RE.search(line)
-            if match and match.group(1).startswith(("core/", "scripts/")):
-                frames.append(match.group(1))
-        frames = list(dict.fromkeys(frames[-3:]))
+        frames = _frames(section)
         signature = {
             "exception": exception_type.group(1) if exception_type else exception,
             "frames": frames if frames else [nodeid.split("::", 1)[0]],
@@ -67,25 +79,17 @@ def parse_failures(log: str) -> dict:
         encoded = json.dumps(signature, sort_keys=True, separators=(",", ":")).encode()
         fingerprint = hashlib.sha256(encoded).hexdigest()[:16]
         grouped[fingerprint].append(nodeid)
+        details[fingerprint] = (exception, frames)
 
     groups = []
     for fingerprint, nodeids in sorted(grouped.items()):
-        first = nodeids[0]
-        short = first.split("::", 1)[-1]
-        section = sections.get(first) or sections.get(short) or []
-        exception = next((_normalise(line.strip()[2:]) for line in reversed(section)
-                          if line.strip().startswith("E ")), "pytest failure detail unavailable")
-        frames = []
-        for line in section:
-            match = FRAME_RE.search(line)
-            if match and match.group(1).startswith(("core/", "scripts/")):
-                frames.append(match.group(1))
+        exception, frames = details[fingerprint]
         groups.append({
             "fingerprint": fingerprint,
             "exception": exception,
             "tests": nodeids,
             "test_files": sorted({node.split("::", 1)[0] for node in nodeids}),
-            "project_frames": list(dict.fromkeys(frames[-3:])),
+            "project_frames": frames,
             "targeted_command": [sys.executable, "-B", "-m", "pytest", "-q", *nodeids],
         })
     return {"schema": SCHEMA, "failed_count": len(failed), "groups": groups}
