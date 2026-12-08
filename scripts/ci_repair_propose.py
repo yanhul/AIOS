@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from core.try_repair_provider import propose as try_provider_propose, TryRepairProviderError
+from core.failure_fingerprint import build_failure_fingerprint
 
 MAX_SOURCE_FILES = 40
 MAX_FILE_BYTES = 24_000
@@ -227,6 +228,9 @@ def main() -> int:
         "sha": sha,
         "attempt": int(os.environ.get("AIOS_REPAIR_ATTEMPT", "1")),
         "ci_failure_log_tail": log,
+        # AIOS derives this from the observed log; the model cannot supply it.
+        # UNKNOWN is retained when no pytest nodeid can be extracted.
+        "failure_fingerprint": build_failure_fingerprint(log),
     }
     previous = os.environ.get("AIOS_REPAIR_PREVIOUS_RESULT")
     if previous and Path(previous).exists():
