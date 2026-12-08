@@ -274,3 +274,27 @@ The first implementation slice of Failure Fingerprint + Targeted Test Runner is 
 These are source changes and test cases only. No GitHub Actions run, local test run, or Instabox run has executed for this implementation. The branch must remain WIP until the tests execute in an environment capable of satisfying the required OS sandbox. The autonomous repair workflow was not dispatched; its publish job can push a candidate branch and open a draft PR after reconciled PASS.
 
 Targeted selection is not allowed to create PASS on its own. The final authority remains the existing AIOS reconciliation path.
+
+
+## 12. Existing CI wake inbox hardening (2026-12-08)
+
+The repository already had `core/ci_supervisor.py:DurableCIInbox`; a second inbox implementation would be redundant. The existing implementation used an existence-check followed by an atomic file replacement, but the check/write sequence was not cross-process atomic. Two workers could race, and a reused event identity with a different conclusion could silently return stale state.
+
+The existing inbox has now been hardened in place:
+
+- Uses the existing `DurableTransitionLog.append_once` cross-process idempotency boundary as the durable source of truth.
+- Keeps per-event JSON files as compatibility projections, recoverable from WAL after a crash between WAL commit and projection replacement.
+- Rejects a reused event identity whose persisted event payload differs, and validates that the persisted wake action is exactly derived from the received conclusion.
+- Adds `run_attempt` to the event identity so GitHub reruns of the same workflow run do not collapse into the first attempt. Attempt 1 preserves the legacy event ID for projection compatibility.
+- Rejects boolean/non-positive run IDs, run attempts and PR numbers.
+
+Regression tests were added for duplicate delivery, conflicting conclusions, rerun identity, missing-projection recovery, concurrent duplicate delivery, and boolean identity fields. These tests have not yet been executed.
+
+### Remaining Always-on lifecycle gaps
+
+- No general-purpose durable timer scheduler/claim protocol was found in the inspected core modules.
+- `core/worker_lifecycle.py` is an in-memory lifecycle/checkpoint model; it does not itself provide durable leases, expiry, or multi-worker claim arbitration.
+- `core/governed_memory.py` and `core/wal_state_store.py` provide governed memory persistence, but memory remains contextual and cannot replace source evidence or execution receipts.
+- A general outbox with delivery-attempt identity, idempotent dispatch, and reconciliation was not found in the inspected modules.
+
+Do not infer that timers, leases, or outbox delivery are implemented merely because a durable WAL and CI inbox exist. The next safe lifecycle design step is to specify a WAL-backed lease/claim transition contract before writing a scheduler; a timer must never create an AIOS permit or bypass the authority checks.
