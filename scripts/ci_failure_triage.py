@@ -69,13 +69,15 @@ def parse_failures(log: str) -> dict:
                 match = FRAME_RE.search(line)
                 if match:
                     path = match.group(1)
-                    if path.startswith(("core/", "scripts/", "tests/")):
+                    if path.startswith(("core/", "scripts/")):
                         frames.append(path)
         frames = list(dict.fromkeys(frames[-3:]))
         if not exception:
             # Fallback is intentionally coarse; the test IDs remain distinct in the group.
             exception = "pytest failure detail unavailable"
-        signature = {"exception": exception, "frames": frames}
+        exception_type = re.search(r"([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))", exception)
+        signature = {"exception": exception_type.group(1) if exception_type else exception,
+                     "frames": frames if frames else [nodeid.split("::", 1)[0]]}
         encoded = json.dumps(signature, sort_keys=True, separators=(",", ":")).encode()
         fingerprint = hashlib.sha256(encoded).hexdigest()[:16]
         grouped[fingerprint].append(nodeid)
@@ -90,7 +92,7 @@ def parse_failures(log: str) -> dict:
         frames = []
         for line in section:
             match = FRAME_RE.search(line)
-            if match and match.group(1).startswith(("core/", "scripts/", "tests/")):
+            if match and match.group(1).startswith(("core/", "scripts/")):
                 frames.append(match.group(1))
         groups.append({
             "fingerprint": fingerprint,
