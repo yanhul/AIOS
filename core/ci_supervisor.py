@@ -75,8 +75,13 @@ def validate_event(event: CIEvent, expected_repository: str) -> None:
 
 def _normalize_event_record(value: Mapping[str, Any]) -> dict[str, Any]:
     normalized = dict(value)
-    # Read legacy v1 projections created before run_attempt was recorded.
+    # Read legacy v1 projections created before run_attempt/event_id were recorded.
     normalized.setdefault("run_attempt", 1)
+    if "event_id" not in normalized:
+        raw = f"{normalized.get('repository')}|{normalized.get('run_id')}|{normalized.get('sha')}"
+        if normalized["run_attempt"] > 1:
+            raw += f"|attempt:{normalized['run_attempt']}"
+        normalized["event_id"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
     return normalized
 
 
@@ -118,7 +123,7 @@ class DurableCIInbox:
     def receive(self, event: CIEvent, expected_repository: str) -> SupervisorState:
         validate_event(event, expected_repository)
         os.makedirs(self.root, exist_ok=True)
-        event_record = asdict(event)
+        event_record = {**asdict(event), "event_id": event.event_id}
         path = self._path(event.event_id)
 
         # The WAL is authoritative. If a process crashed after WAL fsync but
