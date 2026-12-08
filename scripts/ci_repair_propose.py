@@ -253,6 +253,9 @@ def main() -> int:
     if proposal.get("status") == "HOLD":
         raise SystemExit(f"TRY_PROVIDER_HOLD: {proposal.get('reason', 'provider hold')}")
     # These lineage fields are stamped by the trusted AIOS client, not the model.
+    # Preserve the original CI failure identity across repair attempts so the
+    # credential-free test runner can select only these observed node IDs.
+    proposal["failure_fingerprint"] = failure["failure_fingerprint"]
     proposal["run_id"] = int(run_id)
     proposal["repository"] = os.environ.get("GITHUB_REPOSITORY", "")
     if not proposal["repository"]:
