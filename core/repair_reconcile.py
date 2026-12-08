@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from typing import Mapping, Sequence
 
 from .authority import authorize, load_contract, load_permit
@@ -164,6 +165,13 @@ def reconcile_repair(
             normalized_nodeids = sorted(set(nodeids))
             if not normalized_nodeids or normalized_nodeids != nodeids or len(nodeids) > 50:
                 raise TransitionError('targeted test nodeids are empty, duplicated, unordered or excessive')
+            safe_nodeid = re.compile(
+                r"^((?:tests?|test)/[A-Za-z0-9_./-]+\\.py)"
+                r"(?:::[A-Za-z_][A-Za-z0-9_]*|\\[[A-Za-z0-9_.=,-]+\\])*$"
+            )
+            if any(not safe_nodeid.fullmatch(nodeid) or ".." in nodeid.split("::", 1)[0].split("/")
+                   for nodeid in nodeids):
+                raise TransitionError('targeted test nodeid contains an unsafe or unsupported selector')
             fingerprint = selection.get('fingerprint')
             if not isinstance(fingerprint, dict) or fingerprint.get('status') != 'MATCHED':
                 raise TransitionError('targeted test selection lacks a MATCHED AIOS fingerprint')
@@ -179,7 +187,10 @@ def reconcile_repair(
                 'source_paths': fingerprint.get('source_paths'),
             }
             if (identity['schema'] != 1 or not isinstance(identity['exception_types'], list)
-                    or not isinstance(identity['source_paths'], list)):
+                    or not isinstance(identity['source_paths'], list)
+                    or any(not isinstance(x, str) for x in identity['exception_types'] + identity['source_paths'])
+                    or identity['exception_types'] != sorted(set(identity['exception_types']))
+                    or identity['source_paths'] != sorted(set(identity['source_paths']))):
                 raise TransitionError('targeted test fingerprint identity is malformed')
             fingerprint_digest = hashlib.sha256(
                 json.dumps(identity, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
