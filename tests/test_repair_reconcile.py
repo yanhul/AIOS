@@ -180,3 +180,19 @@ def test_repair_reconcile_rejects_targeted_selector_not_bound_to_proposal(tmp_pa
 
     with pytest.raises(TransitionError, match="proposal failure fingerprint differs"):
         reconcile_repair(aios, **kwargs)
+
+
+def test_repair_reconcile_accepts_explicit_full_suite_fallback(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    kwargs["test"]["selection"] = {
+        "mode": "FULL_SUITE",
+        "nodeids": [],
+        "reason": "fingerprint_unavailable_or_ambiguous",
+        "fingerprint": build_failure_fingerprint("unrecognized CI output"),
+    }
+    kwargs["test"]["results"][0]["phase"] = "FULL_SUITE"
+    kwargs["test"]["digest"] = compute_test_evidence_digest(kwargs["test"])
+
+    result = reconcile_repair(aios, **kwargs)
+
+    assert result["status"] == "RECONCILED"
