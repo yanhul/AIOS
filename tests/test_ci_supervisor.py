@@ -152,3 +152,15 @@ def test_legacy_projection_is_migrated_into_wal(tmp_path):
     rewritten = json.loads(path.read_text(encoding="utf-8"))
     assert rewritten["event"]["run_attempt"] == 1
     assert rewritten["event"]["event_id"] == original.event_id
+
+
+def test_corrupt_projection_is_rebuilt_from_wal(tmp_path):
+    inbox = DurableCIInbox(str(tmp_path))
+    expected = inbox.receive(event(), "yanhul/AIOS")
+    projection = tmp_path / f"{event().event_id}.json"
+    projection.write_text("{corrupt", encoding="utf-8")
+
+    recovered = DurableCIInbox(str(tmp_path)).receive(event(), "yanhul/AIOS")
+
+    assert recovered == expected
+    assert json.loads(projection.read_text(encoding="utf-8"))["state"]["event_id"] == event().event_id
