@@ -159,7 +159,9 @@ def reconcile_repair(
         if not isinstance(nodeids, list) or any(not isinstance(x, str) for x in nodeids):
             raise TransitionError('trusted test selection nodeids are malformed')
         if mode == 'FULL_SUITE':
-            if nodeids or len(results) != 1 or results[0].get('command') != full_command:
+            if (nodeids or len(results) != 1
+                    or results[0].get('phase') != 'FULL_SUITE'
+                    or results[0].get('command') != full_command):
                 raise TransitionError('full-suite fallback evidence has an invalid command sequence')
         elif mode == 'TARGETED_THEN_FULL':
             normalized_nodeids = sorted(set(nodeids))
