@@ -11,9 +11,7 @@ import tarfile
 import tempfile
 
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
-
-
-PYTEST_COMMAND = ["python", "-m", "pytest", "-q"]
+from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targets
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
@@ -90,7 +88,6 @@ def main() -> int:
             files[item["path"]] = item["content"]
     expected_patch = patch_digest([{"path": k, "content": v} for k, v in sorted(files.items())])
 
-    command = list(PYTEST_COMMAND)
     repo_root = Path.cwd().resolve()
     require_sandbox = os.environ.get("AIOS_REPAIR_REQUIRE_OS_SANDBOX") == "1"
     returncode = 1
@@ -144,6 +141,10 @@ def main() -> int:
             test_root=test_root, home=home, tmp=tmp,
             run_id=run_id, repository=repository,
         )
+        fingerprints = [p.get("failure_fingerprint") for p in proposals]
+        if any(item != fingerprints[0] for item in fingerprints[1:]):
+            raise SystemExit("repair proposals disagree on the original CI failure fingerprint")
+        selection = select_pytest_targets(fingerprints[0], test_root)
         if require_sandbox:
             # The namespace process drops to nobody. Give it write access only to
             # its private extracted source tree, HOME and TMPDIR.
@@ -151,15 +152,32 @@ def main() -> int:
             os.chmod(tmp, 0o700)
             subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(test_root),
                             str(home), str(tmp)], check=True, capture_output=True, text=True)
+        results = []
         try:
-            proc = _run_pytest(command, cwd=test_root, env=test_env, timeout=900,
-                               require_os_sandbox=require_sandbox, sandbox_root=temp_root)
-            returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            returncode = 124
-            stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            stderr += "\\ntrusted test command timed out after 900 seconds"
+            commands = [selection["command"]]
+            if selection["mode"] == "TARGETED_THEN_FULL":
+                commands.append(list(FULL_PYTEST_COMMAND))
+            for phase, command in enumerate(commands):
+                try:
+                    proc = _run_pytest(command, cwd=test_root, env=test_env, timeout=900,
+                                       require_os_sandbox=require_sandbox, sandbox_root=temp_root)
+                    phase_returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+                except subprocess.TimeoutExpired as exc:
+                    phase_returncode = 124
+                    stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                    stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+                    stderr += "\\ntrusted test command timed out after 900 seconds"
+                results.append({
+                    "phase": "TARGETED" if selection["mode"] == "TARGETED_THEN_FULL" and phase == 0 else "FULL_SUITE",
+                    "command": command, "returncode": phase_returncode,
+                    "stdout_sha256": hashlib.sha256(stdout.encode("utf-8")).hexdigest(),
+                    "stderr_sha256": hashlib.sha256(stderr.encode("utf-8")).hexdigest(),
+                    "stdout_tail": stdout[-4000:], "stderr_tail": stderr[-4000:],
+                })
+                # A failed targeted probe stops immediately. A targeted PASS is
+                # never terminal: the complete suite must still run and pass.
+                if phase_returncode != 0:
+                    break
         finally:
             if require_sandbox:
                 # Restore ownership so TemporaryDirectory can securely remove the tree.
@@ -168,10 +186,19 @@ def main() -> int:
                                 str(test_root), str(home), str(tmp)],
                                check=True, capture_output=True, text=True)
 
+    returncode = results[-1]["returncode"]
     result = {
-        "status": "PASS" if returncode == 0 else "FAIL", "run_id": run_id,
+        "status": "PASS" if returncode == 0 and (
+            selection["mode"] == "FULL_SUITE" or
+            (len(results) == 2 and results[-1]["phase"] == "FULL_SUITE")
+        ) else "FAIL", "run_id": run_id,
         "repository": repository, "base_sha": base,
         "patch_digest": expected_patch,
+        "selection": {
+            "mode": selection["mode"], "nodeids": selection["nodeids"],
+            "reason": selection["reason"],
+            "fingerprint": fingerprints[0] if isinstance(fingerprints[0], dict) else None,
+        },
         "isolation": {
             "environment": "ALLOWLIST_ONLY",
             "source_checkout_git_metadata": "NOT_EXPOSED",
@@ -180,13 +207,8 @@ def main() -> int:
             "uid": 65534 if require_sandbox else os.getuid(),
             "pid_namespace": "ISOLATED" if require_sandbox else "NOT_ISOLATED",
         },
-        "evidence_refs": [f"test:0:{returncode}"],
-        "results": [{
-            "command": command, "returncode": returncode,
-            "stdout_sha256": hashlib.sha256(stdout.encode("utf-8")).hexdigest(),
-            "stderr_sha256": hashlib.sha256(stderr.encode("utf-8")).hexdigest(),
-            "stdout_tail": stdout[-4000:], "stderr_tail": stderr[-4000:],
-        }],
+        "evidence_refs": [f"test:{index}:{item['returncode']}" for index, item in enumerate(results)],
+        "results": results,
     }
     result["digest"] = compute_test_evidence_digest(result)
     Path("repair-test-result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
