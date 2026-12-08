@@ -198,7 +198,7 @@ class DurableTransitionLog:
         """Atomically append when a trusted predicate accepts the current WAL.
 
         The predicate executes while the cross-process WAL lock is held and
-        receives an immutable snapshot tuple of committed records. It must be
+        receives a detached snapshot tuple of committed records. It must be
         pure, bounded, and must not perform I/O or call back into this WAL.
         Returns (record, True) when appended, or (None, False) when rejected.
         This is a storage primitive, not an authorization decision.
@@ -220,7 +220,10 @@ class DurableTransitionLog:
             # records so it cannot mutate the replay objects used by this call.
             from copy import deepcopy
             snapshot = tuple(deepcopy(record) for record in replay.records)
-            if not predicate(snapshot):
+            accepted = predicate(snapshot)
+            if not isinstance(accepted, bool):
+                raise ValueError("predicate must return bool")
+            if not accepted:
                 return None, False
 
             body = {
