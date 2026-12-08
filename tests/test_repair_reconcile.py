@@ -16,6 +16,7 @@ from core.effect_authority import _effect_rel
 from core.mutation import TransitionError
 from core.policy_registry import persist_policy
 from core.repair_reconcile import patch_digest, reconcile_repair, compute_test_evidence_digest
+from core.failure_fingerprint import build_failure_fingerprint
 from tests.provider_keys import KEYRING_JSON, SIGNING_KEYS_JSON
 
 
@@ -128,4 +129,54 @@ def test_repair_reconcile_rejects_tampered_test_evidence(tmp_path, monkeypatch):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     kwargs["test"]["results"][0]["returncode"] = 1
     with pytest.raises(TransitionError, match="test command is not trusted"):
+        reconcile_repair(aios, **kwargs)
+
+
+def _attach_targeted_test_evidence(kwargs):
+    fingerprint = build_failure_fingerprint(
+        "FAILED tests/test_repaired.py::test_repaired_value - AssertionError: original failure\n"
+    )
+    for proposal in kwargs["proposals"]:
+        proposal["failure_fingerprint"] = fingerprint
+    nodeids = fingerprint["failed_nodeids"]
+    kwargs["test"]["selection"] = {
+        "mode": "TARGETED_THEN_FULL",
+        "nodeids": nodeids,
+        "reason": "exact_aios_stamped_failed_nodeids",
+        "fingerprint": fingerprint,
+    }
+    kwargs["test"]["results"] = [
+        {"phase": "TARGETED", "command": ["python", "-m", "pytest", "-q", *nodeids], "returncode": 0},
+        {"phase": "FULL_SUITE", "command": ["python", "-m", "pytest", "-q"], "returncode": 0},
+    ]
+    kwargs["test"]["evidence_refs"] = ["test:0:0", "test:1:0"]
+    kwargs["test"]["digest"] = compute_test_evidence_digest(kwargs["test"])
+
+
+def test_repair_reconcile_accepts_targeted_then_full_suite(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    _attach_targeted_test_evidence(kwargs)
+
+    result = reconcile_repair(aios, **kwargs)
+
+    assert result["status"] == "RECONCILED"
+
+
+def test_repair_reconcile_rejects_targeted_only_without_full_suite(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    _attach_targeted_test_evidence(kwargs)
+    kwargs["test"]["results"] = kwargs["test"]["results"][:1]
+    kwargs["test"]["evidence_refs"] = ["test:0:0"]
+    kwargs["test"]["digest"] = compute_test_evidence_digest(kwargs["test"])
+
+    with pytest.raises(TransitionError, match="targeted test evidence must be followed by the full suite"):
+        reconcile_repair(aios, **kwargs)
+
+
+def test_repair_reconcile_rejects_targeted_selector_not_bound_to_proposal(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    _attach_targeted_test_evidence(kwargs)
+    kwargs["proposals"][0]["failure_fingerprint"]["failed_nodeids"] = ["tests/test_other.py::test_other"]
+
+    with pytest.raises(TransitionError, match="proposal failure fingerprint differs"):
         reconcile_repair(aios, **kwargs)
