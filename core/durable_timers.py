@@ -106,6 +106,14 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
                 claimed_at=_time(payload.get("claimed_at"), "claimed_at"),
                 lease_until=_time(payload.get("lease_until"), "lease_until"),
             )
+            expected_claim_id = hashlib.sha256(
+                "|".join(str(value) for value in (
+                    claim.timer_id, claim.generation, claim.worker_id,
+                    claim.claimed_at, claim.lease_until,
+                )).encode("utf-8")
+            ).hexdigest()
+            if claim.claim_id != expected_claim_id:
+                raise DurableTimerError("timer claim identity digest mismatch")
             if claim.lease_until <= claim.claimed_at:
                 raise DurableTimerError("timer lease deadline must follow claim time")
             if claim.claimed_at < state.due_at:
@@ -212,6 +220,8 @@ class DurableTimerQueue:
                 return False
             generation = state.generation + 1
             lease_until = now + lease_seconds
+            if not math.isfinite(lease_until):
+                raise DurableTimerError("lease deadline overflowed")
             claim_body = {
                 "timer_id": timer_id, "generation": generation, "worker_id": worker_id,
                 "claimed_at": now, "lease_until": lease_until,
@@ -253,7 +263,7 @@ class DurableTimerQueue:
                 return False
             claim = state.claim
             if (claim.worker_id != worker_id or claim.claim_id != claim_id
-                    or claim.lease_until <= now):
+                    or now < claim.claimed_at or claim.lease_until <= now):
                 return False
             candidate.update({
                 "timer_id": timer_id, "generation": claim.generation,
