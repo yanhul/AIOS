@@ -291,7 +291,7 @@ class DurableTimerQueue:
 
         def cancellable(records) -> bool:
             state = _project_timer(records, timer_id)
-            if state is None or state.status in {"COMPLETED", "CANCELLED"}:
+            if state is None or state.status in {"COMPLETED", "CANCELLED"} or now < state.created_at:
                 return False
             if state.status == "CLAIMED" and state.claim and state.claim.lease_until > now:
                 return False
