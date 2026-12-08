@@ -118,3 +118,17 @@ def test_event_from_mapping_rejects_boolean_run_attempt():
             "repository": "yanhul/AIOS", "workflow": "CI", "run_id": 12345,
             "sha": "a" * 40, "conclusion": "failure", "run_attempt": True,
         })
+
+
+def test_event_from_mapping_rejects_lossy_numeric_coercion():
+    payload = {
+        "repository": "yanhul/AIOS", "workflow": "CI", "run_id": 12345,
+        "sha": "a" * 40, "conclusion": "failure", "run_attempt": 1.5,
+    }
+    with pytest.raises(CIEventError, match="must be an integer"):
+        event_from_mapping(payload)
+
+
+def test_validate_event_rejects_non_string_sha(tmp_path):
+    with pytest.raises(CIEventError, match="sha"):
+        DurableCIInbox(str(tmp_path)).receive(event(sha=None), "yanhul/AIOS")
