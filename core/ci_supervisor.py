@@ -55,7 +55,8 @@ ALLOWED_CONCLUSIONS = frozenset(
 
 
 def validate_event(event: CIEvent, expected_repository: str) -> None:
-    if event.repository != expected_repository:
+    if (not isinstance(event.repository, str) or not isinstance(expected_repository, str)
+            or event.repository != expected_repository):
         raise CIEventError("repository mismatch")
     if not isinstance(event.workflow, str) or not event.workflow.strip():
         raise CIEventError("workflow is required")
@@ -63,10 +64,13 @@ def validate_event(event: CIEvent, expected_repository: str) -> None:
         raise CIEventError("run_id must be positive")
     if isinstance(event.run_attempt, bool) or not isinstance(event.run_attempt, int) or event.run_attempt <= 0:
         raise CIEventError("run_attempt must be positive")
-    if len(event.sha) != 40 or any(c not in "0123456789abcdef" for c in event.sha.lower()):
+    if (not isinstance(event.sha, str) or len(event.sha) != 40
+            or any(c not in "0123456789abcdef" for c in event.sha.lower())):
         raise CIEventError("sha must be a 40-character hexadecimal commit")
-    if event.conclusion not in ALLOWED_CONCLUSIONS:
+    if not isinstance(event.conclusion, str) or event.conclusion not in ALLOWED_CONCLUSIONS:
         raise CIEventError("unsupported conclusion")
+    if not isinstance(event.ref, str):
+        raise CIEventError("ref must be a string")
     if event.pr_number is not None and (
         isinstance(event.pr_number, bool) or not isinstance(event.pr_number, int) or event.pr_number <= 0
     ):
@@ -202,26 +206,38 @@ class DurableCIInbox:
         return result
 
 
+def _event_integer(value: Any, field: str) -> int:
+    if isinstance(value, bool):
+        raise CIEventError(f"invalid event field: {field} must not be boolean")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    raise CIEventError(f"invalid event field: {field} must be an integer")
+
+
 def event_from_mapping(payload: Mapping[str, Any]) -> CIEvent:
+    if not isinstance(payload, Mapping):
+        raise CIEventError("event payload must be a mapping")
     required = ("repository", "workflow", "run_id", "sha", "conclusion")
     missing = [key for key in required if key not in payload]
     if missing:
         raise CIEventError(f"missing event fields: {','.join(missing)}")
-    for numeric_field in ("run_id", "run_attempt", "pr_number"):
-        if isinstance(payload.get(numeric_field), bool):
-            raise CIEventError(f"invalid event field: {numeric_field} must not be boolean")
     try:
         return CIEvent(
             repository=str(payload["repository"]),
             workflow=str(payload["workflow"]),
-            run_id=int(payload["run_id"]),
+            run_id=_event_integer(payload["run_id"], "run_id"),
             sha=str(payload["sha"]),
             conclusion=str(payload["conclusion"]),
             ref=str(payload.get("ref", "")),
-            pr_number=(int(payload["pr_number"]) if payload.get("pr_number") is not None else None),
-            run_attempt=int(payload.get("run_attempt", 1)),
+            pr_number=(_event_integer(payload["pr_number"], "pr_number")
+                       if payload.get("pr_number") is not None else None),
+            run_attempt=_event_integer(payload.get("run_attempt", 1), "run_attempt"),
         )
     except (TypeError, ValueError) as exc:
+        if isinstance(exc, CIEventError):
+            raise
         raise CIEventError(f"invalid event field: {exc}") from exc
 
 
