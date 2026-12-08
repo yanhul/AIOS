@@ -78,6 +78,11 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         if state.get("contract_id") != executor.contract_id or state.get("permit_id") != executor.permit_id:
             state["status"] = bound_policy.failure_state
             state["block_reason"] = "persisted execution binding does not match current authority context"
+            state["terminal_evidence"] = {
+                "step": state.get("step", 0),
+                "status": bound_policy.failure_state,
+                "verification": {"reason": state["block_reason"]},
+            }
             store.save(state)
             return state
     return run_durable_loop(executor, store, bound_policy)
