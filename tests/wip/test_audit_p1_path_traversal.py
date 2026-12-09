@@ -228,3 +228,50 @@ def test_authority_directory_symlink_outside_state_is_rejected(tmp_path):
         _, exc = _call_loader(load_permit, state, PERMIT_ID)
     assert isinstance(exc, ValueError), f"authority-root symlink escape was not rejected: {exc!r}"
     assert rec.escaped() == [], f"loader opened outside state directory: {rec.escaped()}"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="P1.1 confirmed: parent directory can be swapped after realpath validation and before open",
+)
+def test_load_permit_rejects_parent_directory_symlink_swap(aios_dir, tmp_path, monkeypatch):
+    """Deterministic TOCTOU reproducer for _path() -> _load().
+
+    The _load hook runs only after load_permit has completed _path(). Replacing
+    the checked 'permits' directory with a symlink at that point models an
+    attacker able to mutate the authority tree concurrently. The path string
+    returned by realpath still traverses the replacement directory at open().
+    """
+    import core.authority as authority_module
+
+    outside = tmp_path / "outside-authority"
+    outside.mkdir()
+    outside_record = {
+        "permit_id": PERMIT_ID,
+        "marker": "READ_FROM_OUTSIDE",
+    }
+    (outside / (PERMIT_ID + ".json")).write_text(
+        json.dumps(outside_record), encoding="utf-8"
+    )
+
+    permits_dir = aios_dir / "authority" / "permits"
+    original_load = authority_module._load
+    swapped = {"done": False}
+
+    def swap_then_load(path):
+        if not swapped["done"] and Path(path).name == PERMIT_ID + ".json":
+            backup = permits_dir.with_name("permits.checked")
+            permits_dir.rename(backup)
+            try:
+                permits_dir.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                backup.rename(permits_dir)
+                pytest.skip("directory symlinks are unavailable on this platform")
+            swapped["done"] = True
+        return original_load(path)
+
+    monkeypatch.setattr(authority_module, "_load", swap_then_load)
+    record = load_permit(str(aios_dir), PERMIT_ID)
+
+    # A secure loader must not follow the replacement symlink into outside.
+    assert record.get("marker") != "READ_FROM_OUTSIDE"
