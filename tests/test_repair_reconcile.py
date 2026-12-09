@@ -1,6 +1,7 @@
 """Regression tests for authority -> patch -> receipt -> tests -> reconcile repair lineage."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import subprocess
@@ -128,7 +129,7 @@ def test_repair_reconcile_rejects_changed_proposal_after_receipt(tmp_path, monke
 def test_repair_reconcile_rejects_tampered_test_evidence(tmp_path, monkeypatch):
     aios, kwargs, _ = _case(tmp_path, monkeypatch)
     kwargs["test"]["results"][0]["returncode"] = 1
-    with pytest.raises(TransitionError, match="test command is not trusted"):
+    with pytest.raises(TransitionError, match="trusted test command did not exit successfully"):
         reconcile_repair(aios, **kwargs)
 
 
@@ -136,14 +137,16 @@ def _attach_targeted_test_evidence(kwargs):
     fingerprint = build_failure_fingerprint(
         "FAILED tests/test_repaired.py::test_repaired_value - AssertionError: original failure\n"
     )
+    # Independent copies: production artifacts are JSON round-tripped, so a
+    # proposal and the trusted selection never share one mutable object.
     for proposal in kwargs["proposals"]:
-        proposal["failure_fingerprint"] = fingerprint
-    nodeids = fingerprint["failed_nodeids"]
+        proposal["failure_fingerprint"] = copy.deepcopy(fingerprint)
+    nodeids = list(fingerprint["failed_nodeids"])
     kwargs["test"]["selection"] = {
         "mode": "TARGETED_THEN_FULL",
         "nodeids": nodeids,
         "reason": "exact_aios_stamped_failed_nodeids",
-        "fingerprint": fingerprint,
+        "fingerprint": copy.deepcopy(fingerprint),
     }
     kwargs["test"]["results"] = [
         {"phase": "TARGETED", "command": ["python", "-m", "pytest", "-q", *nodeids], "returncode": 0},
@@ -196,3 +199,54 @@ def test_repair_reconcile_accepts_explicit_full_suite_fallback(tmp_path, monkeyp
     result = reconcile_repair(aios, **kwargs)
 
     assert result["status"] == "RECONCILED"
+
+
+# AIOS-REGRESSION: producer emits "sha256:<hex>" fingerprints; reconcile used to
+# require bare 64-char digests, so every TARGETED_THEN_FULL run was rejected.
+def test_repair_reconcile_accepts_producer_fingerprint_format(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    _attach_targeted_test_evidence(kwargs)
+    assert kwargs["test"]["selection"]["fingerprint"]["fingerprint"].startswith("sha256:")
+    assert reconcile_repair(aios, **kwargs)["status"] == "RECONCILED"
+
+
+def _restamp_fingerprint(kwargs, mutate):
+    fingerprint = copy.deepcopy(kwargs["test"]["selection"]["fingerprint"])
+    mutate(fingerprint)
+    kwargs["test"]["selection"]["fingerprint"] = fingerprint
+    for proposal in kwargs["proposals"]:
+        proposal["failure_fingerprint"] = copy.deepcopy(fingerprint)
+    kwargs["test"]["digest"] = compute_test_evidence_digest(kwargs["test"])
+
+
+def test_repair_reconcile_rejects_bare_hex_fingerprint(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    _attach_targeted_test_evidence(kwargs)
+    _restamp_fingerprint(kwargs, lambda fp: fp.update(fingerprint=fp["fingerprint"][len("sha256:"):]))
+    with pytest.raises(TransitionError, match="fingerprint digest is malformed"):
+        reconcile_repair(aios, **kwargs)
+
+
+def test_repair_reconcile_rejects_fingerprint_identity_not_matching_digest(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    _attach_targeted_test_evidence(kwargs)
+    _restamp_fingerprint(kwargs, lambda fp: fp.update(exception_types=["RuntimeError"]))
+    with pytest.raises(TransitionError, match="fingerprint digest mismatch"):
+        reconcile_repair(aios, **kwargs)
+
+
+def test_repair_reconcile_rejects_boolean_false_returncode(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    kwargs["test"]["results"][0]["returncode"] = False
+    kwargs["test"]["evidence_refs"] = ["test:0:False"]
+    kwargs["test"]["digest"] = compute_test_evidence_digest(kwargs["test"])
+    with pytest.raises(TransitionError, match="did not exit successfully"):
+        reconcile_repair(aios, **kwargs)
+
+
+def test_repair_reconcile_rejects_non_object_command_result(tmp_path, monkeypatch):
+    aios, kwargs, _ = _case(tmp_path, monkeypatch)
+    kwargs["test"]["results"] = ["python -m pytest -q"]
+    kwargs["test"]["digest"] = compute_test_evidence_digest(kwargs["test"])
+    with pytest.raises(TransitionError, match="command results are malformed"):
+        reconcile_repair(aios, **kwargs)

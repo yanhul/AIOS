@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from core.failure_fingerprint import build_failure_fingerprint
+import copy
+
+import pytest
+
+from core.failure_fingerprint import build_failure_fingerprint, verify_failure_fingerprint
 
 # AIOS-CONTRACT: parser returns only observed identifiers and hashes
 # AIOS-REGRESSION: pytest failure nodeids and traceback source paths are retained
@@ -56,4 +60,40 @@ def test_fingerprint_deduplicates_and_sorts_observations():
         "tests/test_a.py::test_a",
         "tests/test_b.py::test_b",
     ]
-    assert result["exception_types"] == ["RuntimeError"]
+    # Both summary lines carry an exception; dropping either loses evidence.
+    assert result["exception_types"] == ["AssertionError", "RuntimeError"]
+
+
+def test_fingerprint_extracts_exception_from_short_summary_only_log():
+    result = build_failure_fingerprint("FAILED tests/test_x.py::test_y - KeyError: 'k'\n")
+    assert result["exception_types"] == ["KeyError"]
+
+
+def test_verify_accepts_producer_output_roundtrip():
+    for log in ("FAILED tests/test_x.py::test_y - ValueError: v\n", "no failures recognised"):
+        fp = build_failure_fingerprint(log)
+        assert verify_failure_fingerprint(copy.deepcopy(fp)) == fp
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda fp: fp.update(fingerprint=fp["fingerprint"][7:]), "digest is malformed"),
+    (lambda fp: fp.update(fingerprint="sha256:" + "A" * 64), "digest is malformed"),
+    (lambda fp: fp.update(exception_types=["OtherError"]), "digest mismatch"),
+    (lambda fp: fp.update(status="UNKNOWN"), "status is inconsistent"),
+    (lambda fp: fp.update(schema=True), "schema is unsupported"),
+    (lambda fp: fp.update(log_sha256="0" * 63), "log_sha256 is malformed"),
+    (lambda fp: fp.update(failed_nodeids=["b", "a"]), "sorted unique"),
+    (lambda fp: fp.update(extra="x"), "missing or unexpected"),
+])
+def test_verify_rejects_tampered_or_malformed_fingerprint(mutate, message):
+    fp = build_failure_fingerprint("FAILED tests/test_x.py::test_y - ValueError: v\n")
+    mutate(fp)
+    with pytest.raises(ValueError, match=message):
+        verify_failure_fingerprint(fp)
+
+
+def test_verify_rejects_unknown_status_claiming_match():
+    fp = build_failure_fingerprint("nothing")
+    fp["status"] = "MATCHED"
+    with pytest.raises(ValueError, match="status is inconsistent"):
+        verify_failure_fingerprint(fp)
