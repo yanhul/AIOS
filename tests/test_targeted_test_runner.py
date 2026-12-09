@@ -83,6 +83,31 @@ def test_matched_fingerprint_runs_targeted_then_full(tmp_path, monkeypatch):
     assert calls[1] == ["python", "-m", "pytest", "-q"]
 
 
+
+def test_valid_fingerprint_without_external_attestation_runs_full_suite(tmp_path, monkeypatch):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_worker.py").write_text("def test_x(): pass\\n", encoding="utf-8")
+    failure_log = tmp_path / "previous.log"
+    failure_log.write_text(
+        "FAILED tests/test_worker.py::test_x - AssertionError: mismatch\\n",
+        encoding="utf-8",
+    )
+    calls = []
+    monkeypatch.setattr(
+        targeted_test_runner.subprocess,
+        "run",
+        lambda command, **kwargs: (calls.append(command) or _completed(0)),
+    )
+    result = targeted_test_runner.run_targeted_then_full(
+        tmp_path, tmp_path / "artifacts", failure_log
+    )
+    assert result["status"] == "PASS"
+    assert result["attestation_status"] == "BLOCKED_TRUST_CONTEXT_UNAVAILABLE"
+    assert result["selection"]["mode"] == "FULL_SUITE"
+    assert len(calls) == 1
+    assert calls[0] == ["python", "-m", "pytest", "-q"]
+
 def test_targeted_failure_stops_before_full_suite(tmp_path, monkeypatch):
     tests = tmp_path / "tests"
     tests.mkdir()
