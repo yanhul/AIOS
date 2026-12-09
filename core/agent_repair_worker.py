@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from adapters.bounded_process import child_process_environment
 from typing import Mapping, Protocol, Sequence
 
 
@@ -124,7 +125,7 @@ class AgentRepairWorker:
 
     def _git(self, *args: str) -> str:
         proc = subprocess.run(("git", *args), cwd=self.root, text=True, capture_output=True,
-                              timeout=self.timeout_seconds, check=False)
+                              timeout=self.timeout_seconds, check=False, env=child_process_environment())
         if proc.returncode:
             raise RepairWorkerError(f"git command failed ({proc.returncode}): {proc.stderr.strip()}")
         return proc.stdout.strip()
