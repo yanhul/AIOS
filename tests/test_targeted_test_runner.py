@@ -197,3 +197,12 @@ def test_fast_loop_runs_only_mapped_tests_and_is_not_release_signal(tmp_path, mo
     assert len(calls) == 1
     assert calls[0][-1] == "tests/test_worker.py::test_x"
     assert result["attestation_status"] == "BLOCKED_INDEPENDENT_SIGSTORE_VERIFIER_UNAVAILABLE"
+
+
+def test_fast_loop_cli_exit_code_is_not_release_pass(monkeypatch):
+    monkeypatch.setattr(
+        targeted_test_runner,
+        "run_targeted_then_full",
+        lambda **kwargs: {"status": "TARGETED_PASS_NOT_RELEASE_SIGNAL"},
+    )
+    assert targeted_test_runner.main([]) == 2
