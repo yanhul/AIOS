@@ -12,6 +12,11 @@ import ast
 import subprocess
 import sys
 from pathlib import Path
+
+AIOS_ROOT = Path(__file__).resolve().parents[1]
+if str(AIOS_ROOT) not in sys.path:
+    sys.path.insert(0, str(AIOS_ROOT))
+
 from core.process_env import child_process_environment
 
 REQUIRED = {
