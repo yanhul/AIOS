@@ -28,15 +28,18 @@ def _require_id(value, name, prefix):
 
 
 def _path(aios_dir, kind, ident):
-    # Resolve symlinks in both the authority root and target before any open().
-    root = os.path.realpath(os.path.join(aios_dir, AUTHORITY_DIR))
+    # Resolve symlinks and enforce BOTH the AIOS state boundary and the
+    # narrower authority-store boundary before opening any record.
+    base = os.path.realpath(aios_dir)
+    root = os.path.realpath(os.path.join(base, AUTHORITY_DIR))
     target = os.path.realpath(os.path.join(root, kind, ident + ".json"))
     try:
-        contained = os.path.commonpath((root, target)) == root
+        inside_state = os.path.commonpath((base, root)) == base
+        inside_authority = os.path.commonpath((root, target)) == root
     except ValueError:
-        contained = False
-    if not contained:
-        raise ValueError("authority record path escapes authority store")
+        inside_state = inside_authority = False
+    if not inside_state or not inside_authority:
+        raise ValueError("authority record path escapes AIOS state/authority store")
     return target
 
 
