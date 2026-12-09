@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targets
 
 
@@ -93,7 +92,7 @@ def test_parameterized_nodeid_is_supported_when_unambiguous(tmp_path):
 def test_unstamped_or_tampered_fingerprint_falls_back_to_full_suite(tmp_path):
     tests = tmp_path / "tests"
     tests.mkdir()
-    (tests / "test_worker.py").write_text("def test_x(): pass\\n", encoding="utf-8")
+    (tests / "test_worker.py").write_text("def test_x(): pass\n", encoding="utf-8")
     unstamped = {"status": "MATCHED", "failed_nodeids": ["tests/test_worker.py::test_x"]}
     assert select_pytest_targets(unstamped, tmp_path)["mode"] == "FULL_SUITE"
     tampered = _fingerprint("tests/test_worker.py::test_x")
@@ -106,14 +105,14 @@ def test_more_than_maximum_nodeids_falls_back_to_full_suite(tmp_path):
     nodeids = []
     for index in range(51):
         filename = f"test_{index}.py"
-        (tests / filename).write_text("def test_x(): pass\\n", encoding="utf-8")
+        (tests / filename).write_text("def test_x(): pass\n", encoding="utf-8")
         nodeids.append(f"tests/{filename}::test_x")
     assert select_pytest_targets(_fingerprint(*nodeids), tmp_path)["mode"] == "FULL_SUITE"
 
 def test_symlinked_parent_directory_falls_back_to_full_suite(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "test_worker.py").write_text("def test_x(): pass\\n", encoding="utf-8")
+    (outside / "test_worker.py").write_text("def test_x(): pass\n", encoding="utf-8")
     (tmp_path / "tests").symlink_to(outside, target_is_directory=True)
     result = select_pytest_targets(_fingerprint("tests/test_worker.py::test_x"), tmp_path)
     assert result["mode"] == "FULL_SUITE"
