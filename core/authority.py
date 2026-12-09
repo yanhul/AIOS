@@ -5,6 +5,7 @@ authorization therefore requires a deployment-held HMAC attestation secret.
 """
 import os
 import json
+import re
 from .contract import contract_identity, issue_permit, validate_contract, verify_permit
 from .attestation import issue_attestation, verify_attestation
 from .capabilities import CapabilityError, CapabilityRegistry
@@ -21,13 +22,22 @@ _CONTRACT_FIELDS = ("contract_type", "task_id", "scope", "actor", "capabilities"
                     "allowed_effects", "evidence_required", "max_attempts", "terminal_states", "policy_digest")
 
 
-def _require_id(value, name):
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a non-empty string")
+def _require_id(value, name, prefix):
+    if not isinstance(value, str) or not re.fullmatch(rf"{re.escape(prefix)}-[0-9a-f]{{64}}", value):
+        raise ValueError(f"{name} must be a canonical {prefix}-<64 lowercase hex> identifier")
 
 
 def _path(aios_dir, kind, ident):
-    return os.path.join(aios_dir, AUTHORITY_DIR, kind, ident + ".json")
+    # Resolve symlinks in both the authority root and target before any open().
+    root = os.path.realpath(os.path.join(aios_dir, AUTHORITY_DIR))
+    target = os.path.realpath(os.path.join(root, kind, ident + ".json"))
+    try:
+        contained = os.path.commonpath((root, target)) == root
+    except ValueError:
+        contained = False
+    if not contained:
+        raise ValueError("authority record path escapes authority store")
+    return target
 
 
 def _load(path):
@@ -126,7 +136,7 @@ def persist_attestation(aios_dir, contract, permit, secret):
 
 
 def load_contract(aios_dir, contract_id):
-    _require_id(contract_id, "contract_id")
+    _require_id(contract_id, "contract_id", "CT")
     record = _load(_path(aios_dir, CONTRACTS_DIR, contract_id))
     contract = {k: record[k] for k in _CONTRACT_FIELDS}
     if contract_identity(contract) != contract_id:
@@ -137,7 +147,7 @@ def load_contract(aios_dir, contract_id):
 
 
 def load_permit(aios_dir, permit_id):
-    _require_id(permit_id, "permit_id")
+    _require_id(permit_id, "permit_id", "PT")
     return _load(_path(aios_dir, PERMITS_DIR, permit_id))
 
 
