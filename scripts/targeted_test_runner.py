@@ -201,7 +201,12 @@ def main(argv: list[str] | None = None) -> int:
         fast_loop=args.fast_loop,
     )
     print(json.dumps({key: value for key, value in result.items() if key != "fingerprint"}, indent=2))
-    # Keep a fast-loop success distinct from a full-suite/release PASS.\n    if result["status"] == "PASS":\n        return 0\n    if result["status"] == "TARGETED_PASS_NOT_RELEASE_SIGNAL":\n        return 2\n    return 1
+        # Keep a fast-loop success distinct from a full-suite/release PASS.
+    if result["status"] == "PASS":
+        return 0
+    if result["status"] == "TARGETED_PASS_NOT_RELEASE_SIGNAL":
+        return 2
+    return 1
 
 
 if __name__ == "__main__":
