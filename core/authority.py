@@ -152,7 +152,7 @@ def load_permit(aios_dir, permit_id):
 
 
 def load_attestation(aios_dir, permit_id):
-    _require_id(permit_id, "permit_id")
+    _require_id(permit_id, "permit_id", "PT")
     return _load(_path(aios_dir, ATTESTATIONS_DIR, permit_id))
 
 
