@@ -112,3 +112,8 @@ F7 can move from BLOCKED only after all of the following are evidenced:
 
 Until every criterion is met, keep targeted narrowing disabled and report F7
 as BLOCKED.
+
+
+## CI execution policy
+
+Pushes to `wip/f7-attestor-gitlab-sync` run the focused F7 regression job first and then the full AIOS pytest suite. A skipped or unavailable full-suite job is not PASS evidence.
