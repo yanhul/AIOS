@@ -10,6 +10,7 @@ import argparse
 import json
 import subprocess
 import sys
+from adapters.bounded_process import child_process_environment
 from pathlib import Path
 
 WORKLOADS = {
@@ -25,7 +26,8 @@ def run_one(runner: Path, workload_id: str, root: Path, receipt: Path) -> dict:
                "--execution-id", f"conformance-{workload_id.replace('/', '-')}",
                "--cwd", str(root), "--problem", "AIOS v1 three-workload conformance",
                "--receipt-path", str(receipt), "--", interpreter, adapter]
-    proc = subprocess.run(command, text=True, capture_output=True, check=False, timeout=900)
+    proc = subprocess.run(command, text=True, capture_output=True, check=False, timeout=900,
+                          env=child_process_environment())
     if proc.returncode != 0:
         raise RuntimeError(f"{workload_id}: runner failed: {proc.stdout.strip()} {proc.stderr.strip()}")
     try:
