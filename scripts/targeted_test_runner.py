@@ -60,6 +60,7 @@ def run_targeted_then_full(
     failure_log: Path | None = None,
     pytest_args: list[str] | None = None,
     attestation_context: dict[str, Any] | None = None,
+    fast_loop: bool = False,
 ) -> dict[str, Any]:
     root = repo_root.resolve(strict=True)
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -95,12 +96,12 @@ def run_targeted_then_full(
             "command": list(FULL_PYTEST_COMMAND),
             "reason": "fingerprint_integrity_check_failed",
         }
-    elif not attestation_verified:
+    elif not attestation_verified and not fast_loop:
         selection = {
             "mode": "FULL_SUITE",
             "nodeids": [],
             "command": list(FULL_PYTEST_COMMAND),
-            "reason": "independent_attestation_not_verified",
+            "reason": "independent_attestation_not_verified_release_gate",
         }
     else:
         selection = select_pytest_targets(fingerprint, root)
@@ -122,6 +123,20 @@ def run_targeted_then_full(
                 "selection": selection,
                 "attempts": attempts,
                 "full_suite": "NOT_RUN_TARGETED_FAILED",
+            }
+            _write_manifest(artifact_dir, result)
+            return result
+        if fast_loop and not attestation_verified:
+            result = {
+                "schema": 1,
+                "status": "TARGETED_PASS_NOT_RELEASE_SIGNAL",
+                "log_read_status": log_read_status,
+                "fingerprint_integrity": fingerprint_integrity,
+                "attestation_status": attestation_status,
+                "fingerprint": fingerprint,
+                "selection": selection,
+                "attempts": attempts,
+                "full_suite": "NOT_RUN_FAST_LOOP",
             }
             _write_manifest(artifact_dir, result)
             return result
@@ -164,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--failure-log", type=Path)
+    parser.add_argument("--fast-loop", action="store_true", help="Run mapped tests for a local repair loop; never a release signal.")
     parser.add_argument(
         "--artifact-dir",
         type=Path,
@@ -182,9 +198,10 @@ def main(argv: list[str] | None = None) -> int:
         artifact_dir=args.artifact_dir,
         failure_log=args.failure_log,
         pytest_args=args.pytest_arg,
+        fast_loop=args.fast_loop,
     )
     print(json.dumps({key: value for key, value in result.items() if key != "fingerprint"}, indent=2))
-    return 0 if result["status"] == "PASS" else 1
+    return 0 if result["status"] in {"PASS", "TARGETED_PASS_NOT_RELEASE_SIGNAL"} else 1
 
 
 if __name__ == "__main__":
