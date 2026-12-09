@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: f7-targeted-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   targeted:
