@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.failure_fingerprint import build_failure_fingerprint
 from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targets
 
 
@@ -13,7 +14,10 @@ from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targ
 
 
 def _fingerprint(*nodeids):
-    return {"status": "MATCHED", "failed_nodeids": list(nodeids)}
+    log = "\n".join(
+        f"FAILED {nodeid} - AssertionError: synthetic" for nodeid in nodeids
+    )
+    return build_failure_fingerprint(log)
 
 
 def test_exact_failed_nodeid_selects_one_test(tmp_path):
@@ -76,3 +80,31 @@ def test_parameterized_nodeid_is_supported_when_unambiguous(tmp_path):
     result = select_pytest_targets(_fingerprint("tests/test_worker.py::test_x[case-1]"), tmp_path)
 
     assert result["mode"] == "TARGETED_THEN_FULL"
+
+def test_unstamped_or_tampered_fingerprint_falls_back_to_full_suite(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_worker.py").write_text("def test_x(): pass\\n", encoding="utf-8")
+    unstamped = {"status": "MATCHED", "failed_nodeids": ["tests/test_worker.py::test_x"]}
+    assert select_pytest_targets(unstamped, tmp_path)["mode"] == "FULL_SUITE"
+    tampered = _fingerprint("tests/test_worker.py::test_x")
+    tampered["failed_nodeids"] = ["tests/test_other.py::test_other"]
+    assert select_pytest_targets(tampered, tmp_path)["mode"] == "FULL_SUITE"
+
+def test_more_than_maximum_nodeids_falls_back_to_full_suite(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    nodeids = []
+    for index in range(51):
+        filename = f"test_{index}.py"
+        (tests / filename).write_text("def test_x(): pass\\n", encoding="utf-8")
+        nodeids.append(f"tests/{filename}::test_x")
+    assert select_pytest_targets(_fingerprint(*nodeids), tmp_path)["mode"] == "FULL_SUITE"
+
+def test_symlinked_parent_directory_falls_back_to_full_suite(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "test_worker.py").write_text("def test_x(): pass\\n", encoding="utf-8")
+    (tmp_path / "tests").symlink_to(outside, target_is_directory=True)
+    result = select_pytest_targets(_fingerprint("tests/test_worker.py::test_x"), tmp_path)
+    assert result["mode"] == "FULL_SUITE"
