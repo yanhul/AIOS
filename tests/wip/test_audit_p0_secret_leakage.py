@@ -225,9 +225,12 @@ def test_site8_repair_worker_whitelist(sandbox):
 ])
 def test_remaining_spawn_sites_use_scrubbed_boundary(relative, marker):
     source = (REPO_ROOT / relative).read_text(encoding="utf-8")
-    assert "adapters.bounded_process" in source, (
-        f"{relative} no longer imports the shared bounded-process boundary"
-    )
+    if relative in {"adapters/kicad/adapter.py", "adapters/pcb_eda/adapter.py"}:
+        assert "adapters.bounded_process" in source
+    else:
+        assert "core.process_env" in source, (
+            f"{relative} no longer imports the shared core process environment policy"
+        )
     assert marker in source, f"{relative} no longer routes spawn through the scrubbed boundary"
 
 
