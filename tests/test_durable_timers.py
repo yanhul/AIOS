@@ -156,3 +156,18 @@ def test_timer_replays_after_new_queue_instance(tmp_path):
 
     restarted = _queue(tmp_path)
     assert restarted.get("timer-1").claim == first
+
+
+# AIOS-REGRESSION: bool is an int subclass; a WAL completion record carrying
+# generation=True must not satisfy lineage for generation 1 on replay.
+def test_replay_rejects_boolean_completion_generation(tmp_path):
+    queue = _queue(tmp_path)
+    _schedule(queue)
+    claim = queue.claim_due(timer_id="timer-1", worker_id="worker-a", now=100.0, lease_seconds=5.0)
+    assert claim is not None and claim.generation == 1
+    queue.wal.append(transition="TIMER_COMPLETED", payload={
+        "timer_id": "timer-1", "generation": True, "worker_id": "worker-a",
+        "claim_id": claim.claim_id, "completed_at": 101.0, "completion_ref": "forged",
+    })
+    with pytest.raises(DurableTimerError, match="completion claim lineage mismatch"):
+        DurableTimerQueue(str(tmp_path / "timers.wal.jsonl")).get("timer-1")

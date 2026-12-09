@@ -128,7 +128,9 @@ def _project_timer(records, timer_id: str) -> TimerState | None:
         elif transition == "TIMER_COMPLETED":
             if state.status != "CLAIMED" or claim is None:
                 raise DurableTimerError("timer completion has no active claim")
-            if (payload.get("generation") != generation or payload.get("claim_id") != claim.claim_id
+            completion_generation = payload.get("generation")
+            if (type(completion_generation) is not int or completion_generation != generation
+                    or payload.get("claim_id") != claim.claim_id
                     or payload.get("worker_id") != claim.worker_id):
                 raise DurableTimerError("timer completion claim lineage mismatch")
             completed_at = _time(payload.get("completed_at"), "completed_at")
