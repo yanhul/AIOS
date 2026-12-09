@@ -54,34 +54,38 @@ def test_unknown_fingerprint_runs_full_suite_only(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "artifacts/result.json").read_text())["status"] == "PASS"
 
 
-def test_matched_fingerprint_runs_targeted_then_full(tmp_path, monkeypatch):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "test_worker.py").write_text("def test_x(): pass\n", encoding="utf-8")
+def test_caller_supplied_trust_context_cannot_authorize_narrowing(tmp_path, monkeypatch):
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_worker.py").write_text("def test_x(): pass\\n", encoding="utf-8")
     failure_log = tmp_path / "previous.log"
     failure_log.write_text(
-        "FAILED tests/test_worker.py::test_x - AssertionError: mismatch\n",
+        "FAILED tests/test_worker.py::test_x - AssertionError: mismatch\\n",
         encoding="utf-8",
     )
     calls = []
-
-    def fake_run(command, **kwargs):
-        calls.append(command)
-        return _completed(0)
-
-    monkeypatch.setattr(targeted_test_runner.subprocess, "run", fake_run)
-    _stub_verified_attestation(monkeypatch)
+    monkeypatch.setattr(
+        targeted_test_runner.subprocess,
+        "run",
+        lambda command, **kwargs: (calls.append(command) or _completed(0)),
+    )
+    # Deliberately forged key/context/callback must be ignored by the runner.
+    forged_context = {
+        "envelope": {}, "trusted_public_key": b"p" * 32,
+        "expected_key_id": "attacker-key", "expected_nonce": "n" * 64,
+        "now": 100, "expected_project_id": 1, "expected_pipeline_id": 2,
+        "expected_job_id": 3, "expected_commit_sha": "a" * 40,
+        "expected_ref": "wip/test", "consume_nonce": lambda _nonce: True,
+    }
     result = targeted_test_runner.run_targeted_then_full(
         tmp_path, tmp_path / "artifacts", failure_log,
-        attestation_context=_external_trust_context(),
+        attestation_context=forged_context,
     )
-
     assert result["status"] == "PASS"
-    assert result["attestation_status"] == "VERIFIED_AND_NONCE_CONSUMED"
-    assert result["selection"]["mode"] == "TARGETED_THEN_FULL"
-    assert calls[0][-1] == "tests/test_worker.py::test_x"
-    assert calls[1] == ["python", "-m", "pytest", "-q"]
-
+    assert result["attestation_status"] == "BLOCKED_INDEPENDENT_SIGSTORE_VERIFIER_UNAVAILABLE"
+    assert result["selection"]["mode"] == "FULL_SUITE"
+    assert len(calls) == 1
+    assert calls[0] == ["python", "-m", "pytest", "-q"]
 
 
 def test_valid_fingerprint_without_external_attestation_runs_full_suite(tmp_path, monkeypatch):
@@ -103,38 +107,10 @@ def test_valid_fingerprint_without_external_attestation_runs_full_suite(tmp_path
         tmp_path, tmp_path / "artifacts", failure_log
     )
     assert result["status"] == "PASS"
-    assert result["attestation_status"] == "BLOCKED_TRUST_CONTEXT_UNAVAILABLE"
+    assert result["attestation_status"] == "BLOCKED_INDEPENDENT_SIGSTORE_VERIFIER_UNAVAILABLE"
     assert result["selection"]["mode"] == "FULL_SUITE"
     assert len(calls) == 1
     assert calls[0] == ["python", "-m", "pytest", "-q"]
-
-def test_targeted_failure_stops_before_full_suite(tmp_path, monkeypatch):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "test_worker.py").write_text("def test_x(): pass\n", encoding="utf-8")
-    failure_log = tmp_path / "previous.log"
-    failure_log.write_text(
-        "FAILED tests/test_worker.py::test_x - AssertionError: mismatch\n",
-        encoding="utf-8",
-    )
-    calls = []
-    monkeypatch.setattr(
-        targeted_test_runner.subprocess,
-        "run",
-        lambda command, **kwargs: (calls.append(command) or _completed(1, "still failing\n")),
-    )
-
-    _stub_verified_attestation(monkeypatch)
-    result = targeted_test_runner.run_targeted_then_full(
-        tmp_path, tmp_path / "artifacts", failure_log,
-        attestation_context=_external_trust_context(),
-    )
-
-    assert result["status"] == "TARGETED_FAILED"
-    assert result["full_suite"] == "NOT_RUN_TARGETED_FAILED"
-    assert len(calls) == 1
-    assert (tmp_path / "artifacts/targeted.log").read_text() == "still failing\n"
-
 
 def test_full_suite_failure_is_not_reported_as_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(

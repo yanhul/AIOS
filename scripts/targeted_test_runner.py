@@ -82,45 +82,11 @@ def run_targeted_then_full(
         fingerprint = None
         fingerprint_integrity = "REJECTED"
 
-    # A locally stamped fingerprint is diagnostic only. It cannot authorize
-    # narrowing. Require an externally supplied trust anchor, fresh challenge,
-    # and atomic nonce-consumption callback before selecting targeted tests.
-    attestation_status = "BLOCKED_TRUST_CONTEXT_UNAVAILABLE"
+    # No in-process caller-supplied trust context can authorize narrowing.
+    # Sigstore verification remains BLOCKED until an independently operated
+    # attestor and pinned verifier are integrated through a trusted boundary.
+    attestation_status = "BLOCKED_INDEPENDENT_SIGSTORE_VERIFIER_UNAVAILABLE"
     attestation_verified = False
-    if isinstance(attestation_context, dict):
-        try:
-            required_context = {
-                "envelope", "trusted_public_key", "expected_key_id",
-                "expected_nonce", "now", "expected_project_id",
-                "expected_pipeline_id", "expected_job_id",
-                "expected_commit_sha", "expected_ref", "consume_nonce",
-            }
-            if set(attestation_context) != required_context:
-                raise ValueError("external trust context fields are missing or unexpected")
-            consume_nonce = attestation_context["consume_nonce"]
-            if not callable(consume_nonce):
-                raise ValueError("atomic nonce consumer is unavailable")
-            verified = verify_signed_gitlab_trace_attestation(
-                attestation_context["envelope"],
-                trusted_public_key=attestation_context["trusted_public_key"],
-                expected_key_id=attestation_context["expected_key_id"],
-                expected_nonce=attestation_context["expected_nonce"],
-                now=attestation_context["now"],
-                expected_project_id=attestation_context["expected_project_id"],
-                expected_pipeline_id=attestation_context["expected_pipeline_id"],
-                expected_job_id=attestation_context["expected_job_id"],
-                expected_commit_sha=attestation_context["expected_commit_sha"],
-                expected_ref=attestation_context["expected_ref"],
-                raw_trace=log_text,
-            )
-            # Must be an atomic, durable, external single-use nonce consume.
-            if consume_nonce(attestation_context["expected_nonce"]) is not True:
-                raise ValueError("nonce replay or atomic consumption failed")
-            attestation_verified = verified.get("trusted_for_narrowing") is True
-            attestation_status = "VERIFIED_AND_NONCE_CONSUMED" if attestation_verified else "BLOCKED_VERIFIER_RESULT"
-        except Exception as exc:
-            attestation_status = "BLOCKED_" + type(exc).__name__
-            attestation_verified = False
 
     if fingerprint is None:
         selection = {
