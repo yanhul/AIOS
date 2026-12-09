@@ -62,6 +62,31 @@ def sandbox(tmp_path, monkeypatch):
     return {"tmp": tmp_path, "probe": str(probe), "dump": str(dump)}
 
 
+
+def test_process_table_probe_scrubs_child_environment(sandbox, monkeypatch):
+    """The internal ps probe must not inherit deployment-held authority secrets."""
+    import adapters.bounded_process as bounded_process
+
+    captured = {}
+
+    class Result:
+        stdout = b"1 0 1 S\\n"
+
+    def fake_run(*args, **kwargs):
+        captured["env"] = kwargs.get("env")
+        return Result()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    table = bounded_process._ps_table()
+
+    assert table == {1: ("S", 0, 1)}
+    child_env = captured["env"]
+    assert isinstance(child_env, dict)
+    _assert_no_secrets(child_env, "bounded_process._ps_table")
+    assert all(name in os.environ for name in SECRET_ENVS), "parent environment was mutated"
+
+
+
 def _read_dump(sandbox) -> dict:
     with open(sandbox["dump"], "r", encoding="utf-8") as fh:
         return json.load(fh)
