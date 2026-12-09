@@ -42,6 +42,18 @@ from typing import Mapping, Sequence
 
 _CHUNK = 64 * 1024
 
+# Deployment-only authority material must never cross a child-process boundary.
+_CHILD_SECRET_ENV = frozenset({
+    "AIOS_AUTHORITY_ATTESTATION_SECRET",
+    "AIOS_EVIDENCE_SIGNING_SECRET",
+})
+
+
+def child_process_environment(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of an environment with AIOS authority secrets withheld."""
+    source = os.environ if env is None else env
+    return {key: value for key, value in source.items() if key not in _CHILD_SECRET_ENV}
+
 CLEANUP_CONFIRMED = "CLEANUP_CONFIRMED"
 CLEANUP_UNKNOWN = "CLEANUP_UNKNOWN"
 CLEANUP_FAILED = "CLEANUP_FAILED"
@@ -402,7 +414,7 @@ def run_bounded(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
-            env=dict(env) if env is not None else None,
+            env=child_process_environment(env),
             shell=False,
             **_popen_kwargs(),
         )
