@@ -17,11 +17,42 @@ _NODEID_RE = re.compile(
 )
 
 
-def is_safe_nodeid(nodeid: Any) -> bool:
-    """Syntactic allowlist for a relative pytest node id (no path traversal)."""
+def _syntactically_safe(nodeid: Any) -> bool:
     if not isinstance(nodeid, str) or not _NODEID_RE.fullmatch(nodeid):
         return False
-    return ".." not in Path(nodeid.split("::", 1)[0]).parts
+    test_file = nodeid.split("::", 1)[0]
+    return not Path(test_file).is_absolute() and ".." not in Path(test_file).parts
+
+
+def _contained_test_file(nodeid: str, root: Path) -> bool:
+    """Node file exists as a regular file under root, reached without symlinks."""
+    test_file = nodeid.split("::", 1)[0]
+    cursor = root
+    for part in Path(test_file).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            return False
+    candidate = root / test_file
+    try:
+        candidate.resolve(strict=True).relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return candidate.is_file()
+
+
+def is_safe_nodeid(nodeid: Any, test_root: Path | str) -> bool:
+    """Allowlisted relative node id whose file is contained in test_root.
+
+    Same checks as select_pytest_targets: syntax allowlist, no absolute or
+    '..' paths, no symlink on any path component, resolved file inside the
+    root, and a regular file. test_root is mandatory: a syntactic check alone
+    is not a containment guarantee.
+    """
+    if not isinstance(test_root, (str, Path)) or not str(test_root):
+        raise TypeError("test_root is required for node id containment checks")
+    if not _syntactically_safe(nodeid):
+        return False
+    return _contained_test_file(nodeid, Path(test_root).resolve())
 
 
 def select_pytest_targets(fingerprint: Any, test_root: Path) -> dict[str, Any]:
@@ -41,30 +72,12 @@ def select_pytest_targets(fingerprint: Any, test_root: Path) -> dict[str, Any]:
     if any(not isinstance(item, str) for item in raw):
         return fallback
 
+    # Duplicate observations are harmless; normalize before validation.
     nodeids = sorted(set(raw))
-    if len(nodeids) != len(raw):
-        # Duplicate observations are harmless but normalize before validation.
-        pass
 
     root = test_root.resolve()
     for nodeid in nodeids:
-        if not _NODEID_RE.fullmatch(nodeid):
-            return fallback
-        test_file = nodeid.split("::", 1)[0]
-        parts = Path(test_file).parts
-        if Path(test_file).is_absolute() or ".." in parts:
-            return fallback
-        candidate = root / test_file
-        cursor = root
-        for part in parts:
-            cursor = cursor / part
-            if cursor.is_symlink():
-                return fallback
-        try:
-            candidate.resolve(strict=True).relative_to(root)
-        except (OSError, ValueError):
-            return fallback
-        if not candidate.is_file():
+        if not _syntactically_safe(nodeid) or not _contained_test_file(nodeid, root):
             return fallback
 
     return {
