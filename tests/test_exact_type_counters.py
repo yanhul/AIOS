@@ -189,3 +189,107 @@ def test_reconcile_attempt_binding_must_be_exact_positive_int(tmp_path, monkeypa
     kwargs["proposals"][0]["attempt"] = proposal_attempt
     with pytest.raises(TransitionError, match="attempt binding mismatch"):
         reconcile_repair(aios, **kwargs)
+
+
+# ---- GatewayCLITransport: direct method tests ------------------------------
+
+from core.gateway_effect_adapter import GatewayCLITransport  # noqa: E402
+
+_GOVERNANCE = {key: "sha256:" + key for key in (
+    "policy", "evidence_criteria", "promotion_criteria", "terminal_conditions", "trust_roots")}
+
+
+def _cli_transport(tmp_path, response):
+    transport = GatewayCLITransport(cli_path=tmp_path / "unused_cli.py", state_path=tmp_path / "state.json",
+                                    human_identity="human:test", governance=_GOVERNANCE)
+    calls = []
+
+    def fake_request(command, **fields):
+        calls.append(command)
+        return {"effect": dict(response)}
+
+    transport.request = fake_request
+    return transport, calls
+
+
+@pytest.mark.parametrize("replayed, execute_allowed", [
+    (None, True), (0, True), (1, False), ("false", True), (False, 1), (True, 0),
+])
+def test_cli_begin_effect_requires_exact_bool_fences(tmp_path, replayed, execute_allowed):
+    response = {"execute_allowed": execute_allowed}
+    if replayed is not None:
+        response["replayed"] = replayed
+    transport, calls = _cli_transport(tmp_path, response)
+    with pytest.raises(GatewayTransportError, match="execution/replay fence"):
+        transport.begin_effect(ticket="T-1", target_sha="sha256:t")
+    assert calls == ["BEGIN_EFFECT"]
+
+
+def test_cli_begin_effect_rejects_executable_replay_and_accepts_exact_bools(tmp_path):
+    transport, _ = _cli_transport(tmp_path, {"replayed": True, "execute_allowed": True})
+    with pytest.raises(GatewayTransportError, match="cannot be executable"):
+        transport.begin_effect(ticket="T-1", target_sha="sha256:t")
+    for replayed, execute_allowed in ((False, True), (True, False)):
+        transport, _ = _cli_transport(tmp_path, {"replayed": replayed, "execute_allowed": execute_allowed})
+        effect = transport.begin_effect(ticket="T-1", target_sha="sha256:t")
+        assert effect["replayed"] is replayed and effect["execute_allowed"] is execute_allowed
+
+
+@pytest.mark.parametrize("replayed, execute_allowed", [(None, True), (0, True), (False, 1), (1, False)])
+def test_cli_retry_effect_requires_exact_bool_fences(tmp_path, replayed, execute_allowed):
+    response = {"execute_allowed": execute_allowed}
+    if replayed is not None:
+        response["replayed"] = replayed
+    transport, calls = _cli_transport(tmp_path, response)
+    with pytest.raises(GatewayTransportError, match="execution/replay fence"):
+        transport.retry_effect(ticket="T-1", retry_permit={})
+    assert calls == ["RETRY_EFFECT"]
+
+
+# ---- gateway_retry_dispatch: persisted fence/attempt before arithmetic ----
+
+def _persist(tmp_path, effect_id, **changes):
+    path = tmp_path / "effects" / (effect_id + ".json")
+    record = json.loads(path.read_text())
+    record.update(changes)
+    path.write_text(json.dumps(record))
+    return record
+
+
+@pytest.mark.parametrize("fence", [True, 1.0, 0, "1"])
+def test_gateway_retry_dispatch_rejects_non_int_persisted_fence(tmp_path, fence):
+    fixture = gw._gateway_retry_fixture(tmp_path)
+    effect_id = fixture[2]["effect_id"]
+    before = _persist(tmp_path, effect_id, attempt_fence=fence)
+    with pytest.raises(TransitionError, match="fence"):
+        effect_authority.gateway_retry_dispatch(
+            str(tmp_path), effect_id, "aios", "try.repair",
+            {"execute_allowed": True, "replayed": False}, {"permit_id": "GRP-" + "0" * 32},
+            signer=object())
+    assert json.loads((tmp_path / "effects" / (effect_id + ".json")).read_text()) == before
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("attempt_fence", True, "attempt fence must be an exact positive integer"),
+    ("attempt_fence", 1.0, "attempt fence must be an exact positive integer"),
+    ("attempt", True, "attempt must be an exact positive integer"),
+    ("attempt", 1.0, "attempt must be an exact positive integer"),
+])
+def test_gateway_retry_dispatch_guards_arithmetic_even_if_loader_regresses(tmp_path, monkeypatch,
+                                                                           field, value, message):
+    """Defense in depth: the explicit pre-arithmetic check holds independently
+    of _validate_persisted_effect (simulated regression of the loader)."""
+    fixture = gw._gateway_retry_fixture(tmp_path)
+    effect_id = fixture[2]["effect_id"]
+    real_load = effect_authority._load_owned_effect
+
+    def permissive_load(aios_dir, eid, actor, label):
+        current, contract = real_load(aios_dir, eid, actor, label)
+        return {**current, field: value}, contract
+
+    monkeypatch.setattr(effect_authority, "_load_owned_effect", permissive_load)
+    with pytest.raises(TransitionError, match=message):
+        effect_authority.gateway_retry_dispatch(
+            str(tmp_path), effect_id, "aios", "try.repair",
+            {"execute_allowed": True, "replayed": False}, {"permit_id": "GRP-" + "0" * 32},
+            signer=object())

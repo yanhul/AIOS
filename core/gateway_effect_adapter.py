@@ -236,8 +236,8 @@ class GatewayCLITransport:
 
     def begin_effect(self, *, ticket: str, target_sha: str) -> dict[str, object]:
         effect = self.request("BEGIN_EFFECT", ticket=ticket, target_sha=target_sha)["effect"]
-        if not is_exact_bool(effect.get("execute_allowed")):
-            raise GatewayTransportError("Gateway attempt response lacks execute_allowed fence")
+        if not is_exact_bool(effect.get("execute_allowed")) or not is_exact_bool(effect.get("replayed")):
+            raise GatewayTransportError("Gateway attempt response lacks execution/replay fence")
         if effect.get("replayed") is True and effect.get("execute_allowed") is not False:
             raise GatewayTransportError("replayed Gateway attempt cannot be executable")
         return effect

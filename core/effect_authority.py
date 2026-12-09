@@ -357,6 +357,12 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
     current, contract = _load_owned_effect(aios_dir, effect_id, actor, "Gateway retry dispatch")
     if current.get("state") != "UNKNOWN" or current.get("gateway_attempt_id") is None:
         raise TransitionError("Gateway retry requires the exact current Gateway-backed UNKNOWN effect")
+    # Defense in depth: the loader validates this too, but the fence feeds
+    # arithmetic below (prior_fence + 1); never compute on a bool/float.
+    if not is_exact_int(current.get("attempt_fence"), minimum=1):
+        raise TransitionError("persisted Gateway attempt fence must be an exact positive integer")
+    if not is_exact_int(current.get("attempt"), minimum=1):
+        raise TransitionError("persisted effect attempt must be an exact positive integer")
     permit_id = retry_permit.get("permit_id")
     if not isinstance(permit_id, str) or not re.fullmatch(r"GRP-[0-9a-f]{32}", permit_id):
         raise TransitionError("Gateway retry permit identity is invalid")
@@ -384,7 +390,7 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
             or evidence.get("execution_state") != "NOT_SUBMITTED"
             or evidence.get("reconciliation_outcome") != "PROVEN_NOT_SUBMITTED"):
         raise TransitionError("Gateway retry reconciliation evidence is not bound to the current effect/receipt")
-    attempt = int(current["attempt"]) + 1
+    attempt = current["attempt"] + 1
     attempt_id = _attempt_id(effect_id, attempt)
     gateway_fields = {
         "gateway_attempt_id": gateway_attempt.get("attempt_id"),
