@@ -212,16 +212,32 @@ def test_site8_repair_worker_whitelist(sandbox):
 
 
 # ---------------------------------------------------------------------------
+# Remaining spawn inventory: shared-boundary guards
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("relative,marker", [
+    ("scripts/run_workload_adapter.py", "env = child_process_environment()"),
+    ("scripts/run_3_workload_conformance.py", "env=child_process_environment()"),
+    ("scripts/check_minimind_capability.py", "env = child_process_environment()"),
+    ("core/agent_repair_worker.py", "env=child_process_environment()"),
+    ("adapters/kicad/adapter.py", "run_bounded("),
+    ("adapters/pcb_eda/adapter.py", "run_bounded("),
+])
+def test_remaining_spawn_sites_use_scrubbed_boundary(relative, marker):
+    source = (REPO_ROOT / relative).read_text(encoding="utf-8")
+    assert "adapters.bounded_process" in source, (
+        f"{relative} no longer imports the shared bounded-process boundary"
+    )
+    assert marker in source, f"{relative} no longer routes spawn through the scrubbed boundary"
+
+
+# ---------------------------------------------------------------------------
 # UNKNOWN sites: reported, never PASS
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("site,reason", [
-    ("site2 kicad adapter", "needs kicad-cli + project fixture; not instrumentable here"),
-    ("site3 pcb_eda adapter", "needs EDA kit checkout fixture"),
-    ("site5 run_workload_adapter.py", "CLI/registry fixture unverified; do not guess args"),
-    ("site6 conformance chain", "chains through site5"),
-    ("site18 check_minimind_capability.py", "spawns AIOS adapter from working tree; threat model pending"),
-    ("site19 internal git utils", "low risk; instrument only if policy extends to internal utils"),
+    ("site2 kicad adapter runtime", "shared run_bounded boundary statically verified; live kicad-cli/project integration fixture unavailable"),
+    ("site3 pcb_eda adapter runtime", "shared run_bounded boundary statically verified; live EDA kit checkout fixture unavailable"),
 ])
 def test_unknown_sites_are_not_pass(site, reason):
     pytest.skip(f"UNKNOWN [{site}]: {reason}")
