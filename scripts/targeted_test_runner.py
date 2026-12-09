@@ -33,7 +33,7 @@ def _run(command: list[str], root: Path) -> dict[str, Any]:
             check=False,
         )
     except OSError as exc:
-        output = f"{type(exc).__name__}: {exc}\\n"
+        output = f"{type(exc).__name__}: {exc}\n"
         print(output, end="")
         return {
             "command": command,
