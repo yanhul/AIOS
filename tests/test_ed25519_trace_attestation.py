@@ -103,15 +103,13 @@ def test_rejects_replayed_or_wrong_challenge_nonce():
 
 
 def test_rejects_trace_or_provenance_replay_binding_mismatch():
-    _, public, envelope = fixture()
+    private, public, envelope = fixture()
     envelope["payload"]["provenance"]["trace_sha256"] = "0" * 64
-    # Re-sign to prove provenance verification is independently enforced.
-    private, _, _ = fixture()
+    # Re-sign with the correct key: the provenance binding itself must reject it.
     envelope["signature"] = base64.b64encode(
         private.sign(canonical_attestation_bytes(envelope["payload"]))
     ).decode("ascii")
-    # The signature key is intentionally not the original public key.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="trace_sha256 mismatch"):
         verify(envelope, public)
 
 
