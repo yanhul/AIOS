@@ -1,0 +1,63 @@
+name: F7 targeted runner verification
+
+on:
+  push:
+    branches:
+      - wip/f7-attestor-gitlab-sync
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      run_full_suite:
+        description: "Also run the full AIOS test suite"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: f7-targeted-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  targeted:
+    name: f7-targeted-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
+      - name: Run F7 and targeted-runner regression tests
+        run: |
+          python -m pytest -q \
+            tests/test_failure_fingerprint.py \
+            tests/test_gitlab_trace_provenance.py \
+            tests/test_ed25519_trace_attestation.py \
+            tests/test_targeted_test_selection.py \
+            tests/test_targeted_test_runner.py \
+            tests/test_durable_wal.py \
+            tests/test_durable_timers.py \
+            tests/test_durable_wake.py
+
+  full-suite:
+    name: full-suite-manual
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
+    needs: targeted
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
+      - name: Run full AIOS test suite
+        run: python -m pytest -q
