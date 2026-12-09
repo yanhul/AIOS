@@ -27,20 +27,80 @@ def _require_id(value, name, prefix):
         raise ValueError(f"{name} must be a canonical {prefix}-<64 lowercase hex> identifier")
 
 
-def _path(aios_dir, kind, ident):
-    # Resolve symlinks and enforce BOTH the AIOS state boundary and the
-    # narrower authority-store boundary before opening any record.
+def _authority_root(aios_dir):
     base = os.path.realpath(aios_dir)
     root = os.path.realpath(os.path.join(base, AUTHORITY_DIR))
-    target = os.path.realpath(os.path.join(root, kind, ident + ".json"))
     try:
         inside_state = os.path.commonpath((base, root)) == base
+    except ValueError:
+        inside_state = False
+    if not inside_state:
+        raise ValueError("authority root escapes AIOS state")
+    return root
+
+
+def _path(aios_dir, kind, ident):
+    # This is an early lexical/canonical check. _load performs a second check
+    # against the actual opened file handle to close the check/open race.
+    root = _authority_root(aios_dir)
+    target = os.path.realpath(os.path.join(root, kind, ident + ".json"))
+    try:
         inside_authority = os.path.commonpath((root, target)) == root
     except ValueError:
-        inside_state = inside_authority = False
-    if not inside_state or not inside_authority:
-        raise ValueError("authority record path escapes AIOS state/authority store")
+        inside_authority = False
+    if not inside_authority:
+        raise ValueError("authority record path escapes AIOS authority store")
     return target
+
+
+def _opened_file_path(fd):
+    """Return the path bound to an already-open descriptor, or fail closed."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_path = kernel32.GetFinalPathNameByHandleW
+        get_path.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32]
+        get_path.restype = ctypes.c_uint32
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = get_path(handle, buffer, len(buffer), 0)
+        if not length or length >= len(buffer):
+            raise OSError(ctypes.get_last_error(), "cannot verify opened authority file path")
+        path = buffer.value
+        return path[4:] if path.startswith("\\\\?\\") else path
+
+    # Linux exposes the descriptor's actual target here. On platforms without
+    # a reliable descriptor-to-path facility, refuse the authority read.
+    try:
+        return os.path.realpath(os.readlink(f"/proc/self/fd/{fd}"))
+    except OSError as exc:
+        raise ValueError("cannot verify opened authority file path; refusing read") from exc
+
+
+def _load(path, *, trusted_root=None):
+    if trusted_root is None:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.path.normcase(os.path.realpath(_opened_file_path(fd)))
+        root = os.path.normcase(os.path.realpath(trusted_root))
+        try:
+            inside = os.path.commonpath((root, opened)) == root
+        except ValueError:
+            inside = False
+        if not inside:
+            raise ValueError("opened authority record escapes trusted authority root")
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            return json.load(fh)
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _load(path):
@@ -85,9 +145,10 @@ def persist_contract(aios_dir, contract):
     record["record_type"] = "EXECUTION_CONTRACT"
     record["contract_id"] = cid
     recover_pending(aios_dir)
+    trusted_root = _authority_root(aios_dir)
     path = _path(aios_dir, CONTRACTS_DIR, cid)
     if os.path.exists(path):
-        existing = _load(path)
+        existing = _load(path, trusted_root=trusted_root)
         if canonical_json(existing) != canonical_json(record):
             raise TransitionError("existing contract identity has different content")
         return existing
@@ -101,9 +162,10 @@ def persist_permit(aios_dir, contract, issuer):
     canonical = _canonical_contract(stored)
     permit = issue_permit(canonical, issuer)
     recover_pending(aios_dir)
+    trusted_root = _authority_root(aios_dir)
     path = _path(aios_dir, PERMITS_DIR, permit["permit_id"])
     if os.path.exists(path):
-        existing = _load(path)
+        existing = _load(path, trusted_root=trusted_root)
         if canonical_json(existing) != canonical_json(permit):
             raise TransitionError("existing permit identity has different content")
         verify_permit(canonical, existing)
@@ -128,9 +190,10 @@ def persist_attestation(aios_dir, contract, permit, secret):
     _resolve_policy(aios_dir, canonical)
     attestation = issue_attestation(canonical, permit, secret)
     recover_pending(aios_dir)
+    trusted_root = _authority_root(aios_dir)
     path = _path(aios_dir, ATTESTATIONS_DIR, permit["permit_id"])
     if os.path.exists(path):
-        existing = _load(path)
+        existing = _load(path, trusted_root=trusted_root)
         if canonical_json(existing) != canonical_json(attestation):
             raise TransitionError("existing attestation identity has different content")
         return existing
@@ -140,7 +203,8 @@ def persist_attestation(aios_dir, contract, permit, secret):
 
 def load_contract(aios_dir, contract_id):
     _require_id(contract_id, "contract_id", "CT")
-    record = _load(_path(aios_dir, CONTRACTS_DIR, contract_id))
+    trusted_root = _authority_root(aios_dir)
+    record = _load(_path(aios_dir, CONTRACTS_DIR, contract_id), trusted_root=trusted_root)
     contract = {k: record[k] for k in _CONTRACT_FIELDS}
     if contract_identity(contract) != contract_id:
         raise TransitionError("stored contract identity mismatch")
@@ -151,12 +215,14 @@ def load_contract(aios_dir, contract_id):
 
 def load_permit(aios_dir, permit_id):
     _require_id(permit_id, "permit_id", "PT")
-    return _load(_path(aios_dir, PERMITS_DIR, permit_id))
+    trusted_root = _authority_root(aios_dir)
+    return _load(_path(aios_dir, PERMITS_DIR, permit_id), trusted_root=trusted_root)
 
 
 def load_attestation(aios_dir, permit_id):
     _require_id(permit_id, "permit_id", "PT")
-    return _load(_path(aios_dir, ATTESTATIONS_DIR, permit_id))
+    trusted_root = _authority_root(aios_dir)
+    return _load(_path(aios_dir, ATTESTATIONS_DIR, permit_id), trusted_root=trusted_root)
 
 
 def authorize(aios_dir, contract_id, permit_id):
