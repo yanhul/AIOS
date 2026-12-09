@@ -277,7 +277,7 @@ def test_internal_subprocesses_use_scrubbed_environment(relative, spawn_count):
 # ---------------------------------------------------------------------------
 
 def _write_executable(path: Path, source: str) -> Path:
-    path.write_text("#!" + sys.executable + "\\n" + source, encoding="utf-8")
+    path.write_text("#!" + sys.executable + "\n" + source, encoding="utf-8")
     path.chmod(0o755)
     return path
 
