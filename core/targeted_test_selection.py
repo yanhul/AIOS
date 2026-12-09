@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from core.failure_fingerprint import verify_failure_fingerprint
+
 FULL_PYTEST_COMMAND = ["python", "-m", "pytest", "-q"]
 _MAX_NODEIDS = 50
 _NODEID_RE = re.compile(
@@ -63,7 +65,13 @@ def select_pytest_targets(fingerprint: Any, test_root: Path) -> dict[str, Any]:
         "command": list(FULL_PYTEST_COMMAND),
         "reason": "fingerprint_unavailable_or_ambiguous",
     }
-    if not isinstance(fingerprint, dict) or fingerprint.get("status") != "MATCHED":
+    # Only a complete producer record with a valid canonical digest may narrow tests.
+    try:
+        verify_failure_fingerprint(fingerprint)
+    except (TypeError, ValueError):
+        return fallback
+
+    if fingerprint.get("status") != "MATCHED":
         return fallback
 
     raw = fingerprint.get("failed_nodeids")
