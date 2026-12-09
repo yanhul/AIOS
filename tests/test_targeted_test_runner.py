@@ -7,6 +7,30 @@ from pathlib import Path
 from scripts import targeted_test_runner
 
 
+def _external_trust_context():
+    return {
+        "envelope": {},
+        "trusted_public_key": b"p" * 32,
+        "expected_key_id": "external-key-1",
+        "expected_nonce": "n" * 32,
+        "now": 100,
+        "expected_project_id": 1,
+        "expected_pipeline_id": 2,
+        "expected_job_id": 3,
+        "expected_commit_sha": "a" * 40,
+        "expected_ref": "wip/test",
+        "consume_nonce": lambda nonce: True,
+    }
+
+
+def _stub_verified_attestation(monkeypatch):
+    monkeypatch.setattr(
+        targeted_test_runner,
+        "verify_signed_gitlab_trace_attestation",
+        lambda *args, **kwargs: {"trusted_for_narrowing": True},
+    )
+
+
 def _completed(returncode: int, stdout: str = "ok\n"):
     return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
 
@@ -46,11 +70,14 @@ def test_matched_fingerprint_runs_targeted_then_full(tmp_path, monkeypatch):
         return _completed(0)
 
     monkeypatch.setattr(targeted_test_runner.subprocess, "run", fake_run)
+    _stub_verified_attestation(monkeypatch)
     result = targeted_test_runner.run_targeted_then_full(
-        tmp_path, tmp_path / "artifacts", failure_log
+        tmp_path, tmp_path / "artifacts", failure_log,
+        attestation_context=_external_trust_context(),
     )
 
     assert result["status"] == "PASS"
+    assert result["attestation_status"] == "VERIFIED_AND_NONCE_CONSUMED"
     assert result["selection"]["mode"] == "TARGETED_THEN_FULL"
     assert calls[0][-1] == "tests/test_worker.py::test_x"
     assert calls[1] == ["python", "-m", "pytest", "-q"]
@@ -72,8 +99,10 @@ def test_targeted_failure_stops_before_full_suite(tmp_path, monkeypatch):
         lambda command, **kwargs: (calls.append(command) or _completed(1, "still failing\n")),
     )
 
+    _stub_verified_attestation(monkeypatch)
     result = targeted_test_runner.run_targeted_then_full(
-        tmp_path, tmp_path / "artifacts", failure_log
+        tmp_path, tmp_path / "artifacts", failure_log,
+        attestation_context=_external_trust_context(),
     )
 
     assert result["status"] == "TARGETED_FAILED"
