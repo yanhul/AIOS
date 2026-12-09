@@ -97,3 +97,18 @@ def test_verify_rejects_unknown_status_claiming_match():
     fp["status"] = "MATCHED"
     with pytest.raises(ValueError, match="status is inconsistent"):
         verify_failure_fingerprint(fp)
+
+
+def test_fingerprint_normalizes_timestamped_gitlab_trace_without_inventing_nodeids():
+    log = (
+        '2026-12-09T03:38:13.444381Z 01E Traceback (most recent call last):\n'
+        '2026-12-09T03:38:13.457293Z 01E   File "/builds/group/AIOS/scripts/targeted_test_runner.py", line 16, in <module>\n'
+        '2026-12-09T03:38:13.457294Z 01E ModuleNotFoundError: No module named "core"\n'
+    )
+    result = build_failure_fingerprint(log)
+
+    assert result["status"] == "UNKNOWN"
+    assert result["failed_nodeids"] == []
+    assert result["exception_types"] == ["ModuleNotFoundError"]
+    assert result["source_paths"] == ["scripts/targeted_test_runner.py"]
+    assert len(result["log_sha256"]) == 64
