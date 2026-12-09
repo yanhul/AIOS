@@ -402,3 +402,29 @@ Still open (unchanged, not resolved by this work): scheduler/wake loop,
 timer-to-worker dispatch, outbox, FreeHand sandbox evidence, F7 trust anchor
 and key custody. Bool-vs-int equality on persisted `attempt` fields in
 gateway_effect_adapter/effect_authority/runtime is unaudited.
+
+
+## 17. Review follow-up: diagnostic-only triage, containment, exact counters (2026-12-09)
+
+Local developer-environment execution only (Linux, CPython 3.13, pytest 9.1,
+HARNESS_GATEWAY_CLI = harness-gateway ec6a2b5). No CI pipeline ran for these
+commits; nothing here is a CI PASS claim.
+
+- `scripts/ci_failure_triage.py` is DIAGNOSTIC_ONLY. `--run-targeted` never
+  exits 0 (targeted PASS exits 10, TARGETED_PASS_NOT_FINAL). Reports carry
+  `final_verdict: false` and `full_suite_required: true`; a session that was
+  interrupted, truncated, internally errored or count-inconsistent is UNKNOWN.
+- `is_safe_nodeid(nodeid, test_root)` now enforces containment and rejects
+  symlinked components, sharing one helper with `select_pytest_targets`.
+- Exact-type audit of attempt / fence / generation / execution fences across
+  gateway_effect_adapter, effect_authority, runtime, repair_reconcile found
+  and fixed bool/float look-alike acceptance, including a Gateway response
+  with `replayed=1, execute_allowed=True` being treated as a fresh executable
+  attempt. Pre-existing `int(current["attempt"])` sites in effect_authority
+  operate only on effects already validated as exact ints by
+  `_validate_persisted_effect`; they were left unchanged.
+
+Still BLOCKED, unchanged by this work and not to be marked resolved without
+independent evidence: F7 trust anchor, HMAC/Ed25519 key custody (KMS/HSM +
+external append-only high-water anchor), FreeHand OS sandbox isolation,
+scheduler/wake loop, timer-to-worker dispatch, outbox.
