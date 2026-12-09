@@ -1,0 +1,97 @@
+name: F7 targeted runner verification
+
+on:
+  push:
+    branches:
+      - wip/f7-sigstore-provenance-main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: f7-targeted-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  targeted:
+    name: f7-targeted-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
+      - name: Run F7 and targeted-runner regression tests
+        run: |
+          python -m pytest -q \
+            tests/test_failure_fingerprint.py \
+            tests/test_gitlab_trace_provenance.py \
+            tests/test_ed25519_trace_attestation.py \
+            tests/test_targeted_test_selection.py \
+            tests/test_targeted_test_runner.py \
+            tests/test_durable_wal.py \
+            tests/test_durable_timers.py
+
+  full-suite:
+    name: full-suite
+    needs: targeted
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
+      - name: Run full AIOS test suite
+        run: python -m pytest -q
+      - name: Create immutable F7 run evidence
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          python - <<'PY'
+          import json, os
+          evidence = {
+              "schema": "aios.f7.github-actions-evidence/v1",
+              "repository": os.environ["REPOSITORY"],
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "ref": os.environ["REF_NAME"],
+              "workflow_ref": os.environ["WORKFLOW_REF"],
+              "run_id": int(os.environ["RUN_ID"]),
+              "run_attempt": int(os.environ["RUN_ATTEMPT"]),
+              "targeted_and_full_suite": "passed",
+          }
+          with open("f7-evidence.json", "w", encoding="utf-8") as f:
+              json.dump(evidence, f, sort_keys=True, separators=(",", ":"))
+              f.write("\\n")
+          PY
+      - name: Generate Sigstore artifact attestation
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/attest@v4
+        with:
+          subject-path: f7-evidence.json
+      - name: Upload F7 evidence
+        if: ${{ always() && github.event_name != 'pull_request' && hashFiles('f7-evidence.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: f7-sigstore-evidence
+          path: f7-evidence.json
+          if-no-files-found: error
