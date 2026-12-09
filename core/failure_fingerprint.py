@@ -11,6 +11,8 @@ import re
 from typing import Any
 
 _SCHEMA = 1
+_GITLAB_TRACE_PREFIX_RE = re.compile(r"(?m)^\\d{4}-\\d{2}-\\d{2}T[^\\s]+\\s+\\d{2}[OE]\\s?")
+_ANSI_ESCAPE_RE = re.compile(r"\\x1b\\[[0-?]*[ -/]*[@-~]")
 _NODE_RE = re.compile(
     r"(?im)^\s*(?:FAILED|ERROR(?:\s+collecting)?)\s+"
     r"((?:tests?|test)/[^\s:]+\.py(?:::\S+)?)"
@@ -34,8 +36,7 @@ def build_failure_fingerprint(log: str) -> dict[str, Any]:
     if not isinstance(log, str):
         raise TypeError("failure log must be text")
 
-    normalized = log.replace("\\", "/")
-    nodeids = sorted(set(match.group(1) for match in _NODE_RE.finditer(normalized)))
+    # GitLab job traces prefix each line with a timestamp and stream marker.\n    # Strip only that transport framing; retain the original log hash above.\n    normalized = _ANSI_ESCAPE_RE.sub("", log)\n    normalized = _GITLAB_TRACE_PREFIX_RE.sub("", normalized)\n    normalized = normalized.replace("\\\\", "/")\n    nodeids = sorted(set(match.group(1) for match in _NODE_RE.finditer(normalized)))
     exceptions = sorted(set(match.group(1) for match in _EXCEPTION_RE.finditer(normalized)))
 
     source_paths = set(match.group(1) for match in _SOURCE_RE.finditer(normalized))
