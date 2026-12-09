@@ -103,6 +103,22 @@ def test_run_bounded_inherits_secrets(sandbox):
 # Site 1: adapters/process.py SubprocessAdapter (untrusted provider)
 # ---------------------------------------------------------------------------
 
+def test_run_bounded_scrubs_explicit_environment(sandbox):
+    from adapters.bounded_process import run_bounded
+
+    explicit = dict(os.environ)
+    explicit.update(FAKE)
+    run_bounded(
+        [sys.executable, sandbox["probe"]],
+        input=b"{}",
+        timeout=30,
+        max_stdout_bytes=65536,
+        max_stderr_bytes=65536,
+        env=explicit,
+    )
+    _assert_no_secrets(_read_dump(sandbox), "run_bounded(explicit env)")
+
+
 def test_site1_subprocess_adapter(sandbox):
     from adapters.process import SubprocessAdapter
 
