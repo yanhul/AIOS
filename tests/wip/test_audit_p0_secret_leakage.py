@@ -317,7 +317,7 @@ def test_pcb_eda_kit_child_environment_is_scrubbed(sandbox):
     from core.pcb_eda import PcbEdaRequest
 
     kit = Path(sandbox["tmp"]) / "kit"
-    entrypoint = kit / "tools/altium-audit/audit_kit.py"
+    entrypoint = kit / "tools/altium-audit/e2e_phase.py"
     entrypoint.parent.mkdir(parents=True)
     _write_executable(
         entrypoint,
