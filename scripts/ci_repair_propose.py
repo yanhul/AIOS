@@ -39,7 +39,8 @@ def show(sha: str, path: str) -> str:
 
 def show_complete(sha: str, path: str) -> str:
     """Read a complete tracked file; never silently pass a truncated snapshot to TRY."""
-    p = subprocess.run(["git", "show", f"{sha}:{path}"], text=True, capture_output=True, check=False)
+    p = subprocess.run(["git", "show", f"{sha}:{path}"], text=True, capture_output=True, check=False,
+                        env=child_process_environment())
     if p.returncode:
         return ""
     return p.stdout
