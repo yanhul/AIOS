@@ -230,11 +230,7 @@ def test_authority_directory_symlink_outside_state_is_rejected(tmp_path):
     assert rec.escaped() == [], f"loader opened outside state directory: {rec.escaped()}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P1.1 confirmed: parent directory can be swapped after realpath validation and before open",
-)
-def test_load_permit_rejects_parent_directory_symlink_swap(aios_dir, tmp_path, monkeypatch):
+def test_reproduces_parent_directory_symlink_swap_read_outside(aios_dir, tmp_path, monkeypatch):
     """Deterministic TOCTOU reproducer for _path() -> _load().
 
     The _load hook runs only after load_permit has completed _path(). Replacing
@@ -273,5 +269,6 @@ def test_load_permit_rejects_parent_directory_symlink_swap(aios_dir, tmp_path, m
     monkeypatch.setattr(authority_module, "_load", swap_then_load)
     record = load_permit(str(aios_dir), PERMIT_ID)
 
-    # A secure loader must not follow the replacement symlink into outside.
-    assert record.get("marker") != "READ_FROM_OUTSIDE"
+    # This assertion intentionally passes only when the outside record was read.
+    # A passing test therefore confirms the TOCTOU behavior, not a security fix.
+    assert record.get("marker") == "READ_FROM_OUTSIDE"
