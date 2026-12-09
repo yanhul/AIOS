@@ -19,18 +19,30 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from core.failure_fingerprint import build_failure_fingerprint
+from core.failure_fingerprint import build_failure_fingerprint, verify_failure_fingerprint
 from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targets
 
 
 def _run(command: list[str], root: Path) -> dict[str, Any]:
-    completed = subprocess.run(
-        command,
-        cwd=str(root),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=str(root),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        output = f"{type(exc).__name__}: {exc}\\n"
+        print(output, end="")
+        return {
+            "command": command,
+            "returncode": 127,
+            "status": "ERROR",
+            "error_type": type(exc).__name__,
+            "output": output,
+        }
+
     output = (completed.stdout or "") + (completed.stderr or "")
     print(output, end="" if output.endswith("\n") or not output else "\n")
     return {
@@ -60,7 +72,23 @@ def run_targeted_then_full(
             log_read_status = "UNREADABLE"
 
     fingerprint = build_failure_fingerprint(log_text)
-    selection = select_pytest_targets(fingerprint, root)
+    # Structural consistency only; this does not authenticate the log producer.
+    try:
+        verify_failure_fingerprint(fingerprint)
+        fingerprint_integrity = "CONSISTENT"
+    except (TypeError, ValueError):
+        fingerprint = None
+        fingerprint_integrity = "REJECTED"
+
+    if fingerprint is None:
+        selection = {
+            "mode": "FULL_SUITE",
+            "nodeids": [],
+            "command": list(FULL_PYTEST_COMMAND),
+            "reason": "fingerprint_integrity_check_failed",
+        }
+    else:
+        selection = select_pytest_targets(fingerprint, root)
     extra_args = list(pytest_args or [])
     attempts: list[dict[str, Any]] = []
 
@@ -71,8 +99,9 @@ def run_targeted_then_full(
         if targeted["returncode"] != 0:
             result = {
                 "schema": 1,
-                "status": "TARGETED_FAILED",
+                "status": "TARGETED_EXECUTION_ERROR" if targeted["status"] == "ERROR" else "TARGETED_FAILED",
                 "log_read_status": log_read_status,
+                "fingerprint_integrity": fingerprint_integrity,
                 "fingerprint": fingerprint,
                 "selection": selection,
                 "attempts": attempts,
@@ -88,8 +117,13 @@ def run_targeted_then_full(
 
     result = {
         "schema": 1,
-        "status": "PASS" if full["returncode"] == 0 else "FULL_SUITE_FAILED",
+        "status": (
+            "PASS" if full["returncode"] == 0
+            else "FULL_SUITE_EXECUTION_ERROR" if full["status"] == "ERROR"
+            else "FULL_SUITE_FAILED"
+        ),
         "log_read_status": log_read_status,
+        "fingerprint_integrity": fingerprint_integrity,
         "fingerprint": fingerprint,
         "selection": selection,
         "attempts": attempts,
