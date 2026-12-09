@@ -59,4 +59,51 @@ def build_failure_fingerprint(log: str) -> dict[str, Any]:
     }
 
 
-__all__ = ["build_failure_fingerprint"]
+_HEX64_RE = re.compile(r"[0-9a-f]{64}")
+_IDENTITY_KEYS = ("schema", "failed_nodeids", "exception_types", "source_paths")
+
+
+def _sorted_unique_strings(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and all(isinstance(item, str) and item for item in value)
+        and value == sorted(set(value))
+    )
+
+
+def verify_failure_fingerprint(fingerprint: Any) -> dict[str, Any]:
+    """Fail-closed structural check of a stamped fingerprint.
+
+    Recomputes the identity digest with the producer's exact canonical form so
+    producer and consumers cannot drift. Passing this check only proves the
+    record is internally consistent; it is never evidence of reproduction,
+    repair or PASS. Raises ValueError on any deviation.
+    """
+    if not isinstance(fingerprint, dict):
+        raise ValueError("fingerprint is not an object")
+    expected_keys = set(_IDENTITY_KEYS) | {"status", "fingerprint", "log_sha256"}
+    if set(fingerprint) != expected_keys:
+        raise ValueError("fingerprint fields are missing or unexpected")
+    schema = fingerprint["schema"]
+    if type(schema) is not int or schema != _SCHEMA:
+        raise ValueError("fingerprint schema is unsupported")
+    for key in ("failed_nodeids", "exception_types", "source_paths"):
+        if not _sorted_unique_strings(fingerprint[key]):
+            raise ValueError(f"fingerprint {key} must be sorted unique non-empty strings")
+    expected_status = "MATCHED" if fingerprint["failed_nodeids"] else "UNKNOWN"
+    if fingerprint["status"] != expected_status:
+        raise ValueError("fingerprint status is inconsistent with failed_nodeids")
+    digest = fingerprint["fingerprint"]
+    if (not isinstance(digest, str) or not digest.startswith("sha256:")
+            or not _HEX64_RE.fullmatch(digest[len("sha256:"):])):
+        raise ValueError("fingerprint digest is malformed")
+    log_digest = fingerprint["log_sha256"]
+    if not isinstance(log_digest, str) or not _HEX64_RE.fullmatch(log_digest):
+        raise ValueError("fingerprint log_sha256 is malformed")
+    identity = {key: fingerprint[key] for key in _IDENTITY_KEYS}
+    if digest != "sha256:" + _canonical_digest(identity):
+        raise ValueError("fingerprint digest mismatch")
+    return fingerprint
+
+
+__all__ = ["build_failure_fingerprint", "verify_failure_fingerprint"]

@@ -7,7 +7,6 @@ records with the exact proposal patch and the trusted test result.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 from typing import Mapping, Sequence
@@ -18,6 +17,7 @@ from .effect_authority import (
     _verify_provider_receipt,
 )
 from .evidence import verify_evidence
+from .failure_fingerprint import verify_failure_fingerprint
 from .mutation import TransitionError, canonical_json
 
 
@@ -143,6 +143,8 @@ def reconcile_repair(
     results = test.get('results')
     if not isinstance(results, list) or not results:
         raise TransitionError('trusted test evidence has no command results')
+    if any(not isinstance(result, dict) for result in results):
+        raise TransitionError('trusted test command results are malformed')
 
     full_command = ['python', '-m', 'pytest', '-q']
     selection = test.get('selection')
@@ -179,26 +181,10 @@ def reconcile_repair(
                 raise TransitionError('targeted test selection lacks a MATCHED AIOS fingerprint')
             if fingerprint.get('failed_nodeids') != nodeids:
                 raise TransitionError('targeted test nodeids differ from the stamped failure fingerprint')
-            if not all(isinstance(fingerprint.get(k), str) and len(fingerprint[k]) == 64
-                       for k in ('fingerprint', 'log_sha256')):
-                raise TransitionError('targeted test fingerprint digests are malformed')
-            identity = {
-                'schema': fingerprint.get('schema'),
-                'failed_nodeids': fingerprint.get('failed_nodeids'),
-                'exception_types': fingerprint.get('exception_types'),
-                'source_paths': fingerprint.get('source_paths'),
-            }
-            if (identity['schema'] != 1 or not isinstance(identity['exception_types'], list)
-                    or not isinstance(identity['source_paths'], list)
-                    or any(not isinstance(x, str) for x in identity['exception_types'] + identity['source_paths'])
-                    or identity['exception_types'] != sorted(set(identity['exception_types']))
-                    or identity['source_paths'] != sorted(set(identity['source_paths']))):
-                raise TransitionError('targeted test fingerprint identity is malformed')
-            fingerprint_digest = hashlib.sha256(
-                json.dumps(identity, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
-            ).hexdigest()
-            if fingerprint.get('fingerprint') != fingerprint_digest:
-                raise TransitionError('targeted test fingerprint digest mismatch')
+            try:
+                verify_failure_fingerprint(fingerprint)
+            except ValueError as exc:
+                raise TransitionError(f'targeted test fingerprint is invalid: {exc}') from exc
             for proposal in proposals:
                 if proposal.get('failure_fingerprint') != fingerprint:
                     raise TransitionError('proposal failure fingerprint differs from trusted test selection')
@@ -212,7 +198,9 @@ def reconcile_repair(
             raise TransitionError('trusted test selection mode is unsupported')
 
     for result in results:
-        if result.get('returncode') != 0:
+        # bool is an int subclass (False == 0): require an exact int zero.
+        returncode = result.get('returncode')
+        if type(returncode) is not int or returncode != 0:
             raise TransitionError('trusted test command did not exit successfully')
     expected_refs = [f"test:{index}:{result['returncode']}" for index, result in enumerate(results)]
     if test.get('evidence_refs') != expected_refs:
