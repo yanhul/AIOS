@@ -50,7 +50,7 @@ FAKE = {name: "wip-audit-fake-" + name.lower() + "-0123456789abcdef" for name in
 # Child probe: dump the environment it actually received, then behave well.
 PROBE_SRC = """
 import json, os, sys
-dump = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AIOS_TEST_ENV_DUMP"))
+dump = next((arg for arg in sys.argv[1:] if arg.endswith("env_dump.json")), os.environ.get("AIOS_TEST_ENV_DUMP"))
 if dump:
     with open(dump, "w", encoding="utf-8") as fh:
         json.dump(dict(os.environ), fh)
