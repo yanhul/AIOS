@@ -618,7 +618,7 @@ from scripts.ci_failure_triage import _detail_match_kind  # noqa: E402
     ("ValueError: waiting...", "waiting", None),             # nothing was cut: not truncation
     ("ValueError: waiting...", "waiting for lock", "truncated"),
     ("ValueError: wait... done", "wait... done", "exact"),
-    ("ValueError: a...", "a... and more", "truncated"),
+    ("ValueError: a...", "a... and more", None),           # dots may be original (round 7)
 ])
 def test_detail_match_kind_tiers(detail, section_msg, expected):
     assert _detail_match_kind(detail, ["E   ValueError: " + section_msg]) == expected
@@ -642,3 +642,30 @@ def test_real_ellipsis_message_without_any_exact_phase_is_not_misread_as_cut():
     log = log.replace("2 errors in 0.1s", "1 error in 0.1s")
     w = _evidence(parse_failures(log), "tests/test_w.py::test_w")
     assert [(e["phase"], e["root_frame"]["kind"]) for e in w] == [("error", "UNKNOWN")]
+
+
+# ---- round 7: '...' present in the traceback message at the cut point ------
+
+@pytest.mark.parametrize("detail, section_msg", [
+    ("ValueError: waiting...", "waiting... for lock"),
+    ("ValueError: waiting ...", "waiting ... for lock"),
+    ("ValueError: a...", "a...b"),
+])
+def test_dots_present_in_traceback_are_not_treated_as_truncation(detail, section_msg):
+    assert _detail_match_kind(detail, ["E   ValueError: " + section_msg]) is None
+
+
+def test_genuine_truncation_still_matches_by_prefix():
+    assert _detail_match_kind("ValueError: waiting...",
+                              ["E   ValueError: waiting for lock"]) == "truncated"
+
+
+def test_single_candidate_with_dots_in_traceback_stays_unattributed():
+    log = _errors_log("ERROR tests/test_w.py::test_w - ValueError: waiting...",
+                      setup=("ValueError", "waiting... for lock"),
+                      teardown=("KeyError", "k"))
+    log = log.replace("2 errors in 0.1s", "1 error in 0.1s")
+    report = parse_failures(log)
+    w = _evidence(report, "tests/test_w.py::test_w")
+    assert [(e["phase"], e["root_frame"]["kind"]) for e in w] == [("error", "UNKNOWN")]
+    assert report["status"] == "UNKNOWN"

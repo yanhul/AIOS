@@ -194,7 +194,9 @@ def _detail_match_kind(detail: str | None, section: list[str] | None) -> str | N
     ends in '...' and its non-empty kept part is a STRICT prefix of the
     section message (pytest's _format_trimmed appends '...' only after
     cutting characters, so a kept part equal to the whole message is not a
-    truncation); None otherwise. A message that genuinely ends in '...' is
+    truncation), and the section message must not itself continue with the
+    summary's '...' (then the dots may be original text); None otherwise.
+    Undecidable cases therefore stay unattributed. A message that genuinely ends in '...' is
     matched by the exact tier first, and _evidence_phases only falls back to
     'truncated' when no candidate phase matches exactly. Missing detail or
     missing traceback is never a match.
@@ -212,7 +214,11 @@ def _detail_match_kind(detail: str | None, section: list[str] | None) -> str | N
         return "exact"
     if summary_msg.endswith("..."):
         kept = summary_msg[:-3].rstrip()
-        if kept and found[1] != kept and found[1].startswith(kept):
+        # If the traceback message itself carries the '...' at the cut point
+        # ('waiting...' vs 'waiting... for lock'), the dots may be original
+        # text rather than pytest's ellipsis: not enough evidence, no match.
+        if (kept and found[1] != kept and found[1].startswith(kept)
+                and not found[1].startswith(summary_msg)):
             return "truncated"
     return None
 
