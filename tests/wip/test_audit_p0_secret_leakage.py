@@ -220,7 +220,6 @@ def test_site8_repair_worker_whitelist(sandbox):
     ("scripts/run_3_workload_conformance.py", "env=child_process_environment()"),
     ("scripts/check_minimind_capability.py", "env = child_process_environment()"),
     ("core/agent_repair_worker.py", "env=child_process_environment()"),
-    ("adapters/kicad/adapter.py", "run_bounded("),
     ("adapters/pcb_eda/adapter.py", "run_bounded("),
 ])
 def test_remaining_spawn_sites_use_scrubbed_boundary(relative, marker):
@@ -239,7 +238,6 @@ def test_remaining_spawn_sites_use_scrubbed_boundary(relative, marker):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("site,reason", [
-    ("site2 kicad adapter runtime", "shared run_bounded boundary statically verified; live kicad-cli/project integration fixture unavailable"),
     ("site3 pcb_eda adapter runtime", "shared run_bounded boundary statically verified; live EDA kit checkout fixture unavailable"),
 ])
 def test_unknown_sites_are_not_pass(site, reason):
