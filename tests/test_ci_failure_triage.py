@@ -112,7 +112,7 @@ FAILED tests/test_r.py::test_r - AssertionError: Regex pattern did not match.
 1 failed in 0.1s
 """
     group = parse_failures(log)["groups"][0]
-    assert group["observations"]["tests/test_r.py::test_r"]["raises_actual_message"] == \
+    assert group["evidence"][0]["raises_actual_message"] == \
         "'targeted test fingerprint digests are malformed'"
 
 
@@ -143,8 +143,7 @@ def test_collection_error_is_grouped_and_interrupted_session_is_unknown():
     assert report["status"] == "UNKNOWN"
 
 
-def test_setup_error_and_teardown_error_on_failed_test_are_distinguished():
-    log = """==================================== ERRORS ====================================
+FAILED_PLUS_TEARDOWN = """==================================== ERRORS ====================================
 ___________________ ERROR at setup of test_s ___________________
 tests/conftest.py:4: in fixture_x
 E   RuntimeError: fixture broke
@@ -161,13 +160,74 @@ ERROR tests/test_s.py::test_s - RuntimeError: fixture broke
 ERROR tests/test_t.py::test_t - OSError: busy
 1 failed, 2 errors in 0.3s
 """
-    report = parse_failures(log)
+
+
+def _evidence(report, nodeid):
+    return sorted((e for g in report["groups"] for e in g["evidence"] if e["nodeid"] == nodeid),
+                  key=lambda e: e["phase"])
+
+
+def test_failed_and_teardown_error_on_one_node_keep_separate_evidence():
+    report = parse_failures(FAILED_PLUS_TEARDOWN)
     assert report["anomalies"] == [] and report["status"] == "MATCHED"
-    by_test = {g["tests"][0]: g for g in report["groups"]}
-    assert by_test["tests/test_s.py::test_s"]["kind"] == "SETUP_OR_TEARDOWN_ERROR"
-    assert by_test["tests/test_s.py::test_s"]["exception_type"] == "RuntimeError"
-    assert by_test["tests/test_t.py::test_t"]["observations"]["tests/test_t.py::test_t"]["outcomes"] == \
-        ["ERROR", "FAILED"]
+    assert report["evidence_count"] == 3 and report["failed_count"] == 2
+    t = _evidence(report, "tests/test_t.py::test_t")
+    assert [(e["phase"], e["outcome"], e["exception_type"]) for e in t] == [
+        ("call", "FAILED", "AssertionError"), ("teardown", "ERROR", "OSError")]
+    # Teardown root frame is preserved, not replaced by the call frame.
+    assert t[1]["root_frame"]["file"] == "core/cleanup.py" and t[1]["root_frame"]["kind"] == "project"
+    assert t[0]["root_frame"]["file"] == "tests/test_t.py"
+    kinds = {g["kind"] for g in report["groups"] if "tests/test_t.py::test_t" in g["tests"]}
+    assert kinds == {"TEST_FAILURE", "TEARDOWN_ERROR"}
+
+
+def test_setup_error_keeps_setup_phase_and_frame():
+    s = _evidence(parse_failures(FAILED_PLUS_TEARDOWN), "tests/test_s.py::test_s")
+    assert [(e["phase"], e["exception_type"], e["root_frame"]["file"]) for e in s] == [
+        ("setup", "RuntimeError", "tests/conftest.py")]
+
+
+def test_setup_and_teardown_errors_on_one_node_without_failure():
+    log = """==================================== ERRORS ====================================
+___________________ ERROR at setup of test_u ___________________
+core/fixtures.py:3: in open_db
+E   ConnectionError: refused
+___________________ ERROR at teardown of test_u ___________________
+core/fixtures.py:9: in close_db
+E   RuntimeError: not open
+=========================== short test summary info ============================
+ERROR tests/test_u.py::test_u - ConnectionError: refused
+ERROR tests/test_u.py::test_u - RuntimeError: not open
+2 errors in 0.1s
+"""
+    report = parse_failures(log)
+    u = _evidence(report, "tests/test_u.py::test_u")
+    assert [(e["phase"], e["exception_type"], e["root_frame"]["line"]) for e in u] == [
+        ("setup", "ConnectionError", 3), ("teardown", "RuntimeError", 9)]
+    assert report["group_count"] == 2 and report["status"] == "MATCHED"
+
+
+def test_error_without_traceback_section_is_unattributed_not_borrowed():
+    log = """=================================== FAILURES ===================================
+___________________ test_v ___________________
+tests/test_v.py:2: in test_v
+E   AssertionError: call failed
+=========================== short test summary info ============================
+FAILED tests/test_v.py::test_v - AssertionError: call failed
+ERROR tests/test_v.py::test_v - OSError: teardown
+1 failed, 1 error in 0.1s
+"""
+    report = parse_failures(log)
+    v = _evidence(report, "tests/test_v.py::test_v")
+    err = next(e for e in v if e["outcome"] == "ERROR")
+    assert err["phase"] == "error" and err["root_frame"]["kind"] == "UNKNOWN"
+    assert err["exception_type"] == "OSError"  # from the summary line only
+    assert report["status"] == "UNKNOWN"
+
+
+def test_exact_duplicate_summary_lines_count_once():
+    log = ("FAILED tests/test_a.py::test_a - ValueError: v\n" * 2) + "1 failed in 0.1s\n"
+    assert parse_failures(log)["evidence_count"] == 1
 
 
 @pytest.mark.parametrize("log, anomaly", [
@@ -322,3 +382,50 @@ def test_cli_rejects_unreadable_report(tmp_path):
     bad = tmp_path / "r.json"
     bad.write_text("{not json")
     assert triage.main(["--run-targeted", "--input", str(bad)]) == triage.EXIT_INVALID_REPORT
+
+
+# ---- parse mode never masks the original pytest status -------------------
+
+FAILING_LOG = SHARED_ROOT
+PASSING_LOG = "10 passed in 1.00s\n"
+
+
+@pytest.mark.parametrize("log, code, expected", [
+    (FAILING_LOG, None, triage.EXIT_PARSE_ONLY_NO_VERDICT),
+    (PASSING_LOG, None, triage.EXIT_PARSE_ONLY_NO_VERDICT),
+    (FAILING_LOG, 1, 1),
+    (PASSING_LOG, 1, 1),            # truncated/odd log: pytest's failure still wins
+    (COLLECTION_ERROR, 2, 2),
+    (PASSING_LOG, 5, 5),
+    (PASSING_LOG, 0, 0),            # pytest's own 0, passed through
+    (FAILING_LOG, 0, triage.EXIT_LOG_CONTRADICTS_EXIT),
+    ("", 0, triage.EXIT_LOG_CONTRADICTS_EXIT),
+    (PASSING_LOG, True, triage.EXIT_LOG_CONTRADICTS_EXIT),
+    (PASSING_LOG, -1, triage.EXIT_LOG_CONTRADICTS_EXIT),
+    (PASSING_LOG, 256, triage.EXIT_LOG_CONTRADICTS_EXIT),
+])
+def test_parse_mode_exit_contract(log, code, expected):
+    assert triage.parse_mode_exit(parse_failures(log), code) == expected
+
+
+def test_parse_mode_exit_codes_do_not_collide_with_zero():
+    assert 0 not in {triage.EXIT_PARSE_ONLY_NO_VERDICT, triage.EXIT_LOG_CONTRADICTS_EXIT}
+
+
+@pytest.mark.parametrize("pytest_code", [1, 2])
+def test_cli_parse_mode_propagates_failure_through_shell(tmp_path, pytest_code):
+    """`pytest ... | tee log; triage log --pytest-exit-code $rc` must stay red."""
+    log = tmp_path / "pytest.log"
+    log.write_text(FAILING_LOG)
+    proc = subprocess.run(
+        [sys.executable, "-B", str(REPO / "scripts" / "ci_failure_triage.py"), str(log),
+         "--summary", "--pytest-exit-code", str(pytest_code)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == pytest_code, proc.stdout + proc.stderr
+
+
+def test_cli_parse_mode_without_exit_code_is_never_success(tmp_path):
+    log = tmp_path / "pytest.log"
+    log.write_text(PASSING_LOG)
+    assert triage.main([str(log), "--summary"]) == triage.EXIT_PARSE_ONLY_NO_VERDICT

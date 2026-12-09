@@ -6,6 +6,9 @@ DIAGNOSTIC_ONLY. Nothing this tool emits is trusted evidence:
 * A grouping is a routing hint. Report ``status`` is never ``PASS``; the best
   it can say is ``MATCHED`` (every failure attributed) or
   ``NO_FAILURES_OBSERVED`` (which is not a PASS either).
+* Parse mode never masks the original pytest status (see parse_mode_exit):
+  without ``--pytest-exit-code`` it exits 20, with a non-zero code it exits
+  with that code unchanged.
 * ``--run-targeted`` NEVER exits 0. A targeted PASS exits
   ``EXIT_TARGETED_PASS_NOT_FINAL`` so no shell ``&&``, CI step or wrapper can
   mistake it for the final verdict. The complete suite remains mandatory and
@@ -34,7 +37,7 @@ if str(ROOT) not in sys.path:
 
 from core.targeted_test_selection import FULL_PYTEST_COMMAND, is_safe_nodeid  # noqa: E402
 
-SCHEMA = "aios.ci-failure-triage/v2"
+SCHEMA = "aios.ci-failure-triage/v3"
 MAX_TARGETED = 50
 TARGETED_TIMEOUT_SECONDS = 900
 
@@ -44,6 +47,16 @@ EXIT_TARGETED_FAIL = 11
 EXIT_NO_TARGETS = 12
 EXIT_INVALID_REPORT = 13
 EXIT_TARGETED_TIMEOUT = 14
+
+# Parse-mode exit contract. Parsing a log is not a test verdict, so parse
+# mode never turns a failing pytest run into success:
+# * --pytest-exit-code N, N != 0      -> exit N (original failure propagates)
+# * --pytest-exit-code 0, log shows NO_FAILURES_OBSERVED -> exit 0 (this is
+#   pytest's own verdict passed through, not a triage claim)
+# * --pytest-exit-code 0, log shows failures/UNKNOWN -> EXIT_LOG_CONTRADICTS_EXIT
+# * no --pytest-exit-code             -> EXIT_PARSE_ONLY_NO_VERDICT (never 0)
+EXIT_PARSE_ONLY_NO_VERDICT = 20
+EXIT_LOG_CONTRADICTS_EXIT = 21
 
 _RESULT_RE = re.compile(r"^(FAILED|ERROR)\s+(.+?)(?:\s+-\s+(.*))?$")
 _HEADING_RE = re.compile(
@@ -139,16 +152,45 @@ def _sections(lines: list[str]) -> dict[str, list[str]]:
     return sections
 
 
-def _section_for(nodeid: str, outcome: str, sections: dict[str, list[str]]) -> list[str]:
+def _names(nodeid: str) -> list[str]:
     path, _, rest = nodeid.partition("::")
-    names = [n for n in (nodeid, rest, rest.replace("::", "."), rest.rsplit("::", 1)[-1], path) if n]
-    phases = ("call",) if outcome == "FAILED" else ("collection", "setup", "teardown", "call")
-    for phase in phases:
-        for name in names:
-            key = f"{phase}|{name}"
-            if key in sections:
-                return sections[key]
-    return []
+    return [n for n in (nodeid, rest, rest.replace("::", "."), rest.rsplit("::", 1)[-1], path) if n]
+
+
+def _find_section(nodeid: str, phase: str, sections: dict[str, list[str]]) -> list[str] | None:
+    for name in _names(nodeid):
+        key = f"{phase}|{name}"
+        if key in sections:
+            return sections[key]
+    return None
+
+
+def _evidence_phases(nodeid: str, outcomes: list[str], sections: dict[str, list[str]]) -> list[str]:
+    """Assign each summary outcome of one node to its own pytest phase.
+
+    FAILED is always the call phase. An ERROR on a file-level id is a
+    collection error. Otherwise ERRORs are setup/teardown: a FAILED call
+    implies setup passed, so its ERROR is teardown; with no FAILED, ERRORs
+    are matched to setup first then teardown. Unattributable ERRORs keep
+    phase 'error' and an UNKNOWN root frame rather than borrowing another
+    phase's traceback.
+    """
+    phases: list[str] = []
+    has_failed = "FAILED" in outcomes
+    remaining = (["teardown"] if has_failed else ["setup", "teardown"])
+    for outcome in outcomes:
+        if outcome == "FAILED":
+            phases.append("call")
+        elif "::" not in nodeid:
+            phases.append("collection")
+        else:
+            chosen = next((ph for ph in remaining if _find_section(nodeid, ph, sections) is not None), None)
+            if chosen is None:
+                phases.append("error")
+            else:
+                remaining.remove(chosen)
+                phases.append(chosen)
+    return phases
 
 
 def _final_counts(lines: list[str]) -> dict[str, int] | None:
@@ -163,11 +205,17 @@ def _final_counts(lines: list[str]) -> dict[str, int] | None:
     return None
 
 
+_PHASE_KIND = {"call": "TEST_FAILURE", "collection": "COLLECTION_ERROR",
+               "setup": "SETUP_ERROR", "teardown": "TEARDOWN_ERROR", "error": "ERROR_UNATTRIBUTED"}
+
+
 def parse_failures(log: str) -> dict[str, Any]:
     if not isinstance(log, str):
         raise TypeError("pytest log must be text")
     lines = log.replace("\r\n", "\n").splitlines()
-    observed: dict[str, dict[str, Any]] = {}
+    # Every FAILED/ERROR summary line is its own evidence item. Exact
+    # duplicate lines (same node, outcome, detail) are de-duplicated.
+    summary: dict[str, list[tuple[str, str | None]]] = {}
     for raw in lines:
         match = _RESULT_RE.match(raw.strip())
         if not match:
@@ -175,9 +223,10 @@ def parse_failures(log: str) -> dict[str, Any]:
         nodeid = match.group(2).replace("\\", "/")
         if not nodeid.startswith(_TEST_PREFIXES):
             continue
-        entry = observed.setdefault(nodeid, {"outcomes": set(), "detail": None})
-        entry["outcomes"].add(match.group(1))
-        entry["detail"] = entry["detail"] or match.group(3)
+        item = (match.group(1), match.group(3))
+        bucket = summary.setdefault(nodeid, [])
+        if item not in bucket:
+            bucket.append(item)
     sections = _sections(lines)
 
     anomalies: list[str] = []
@@ -188,39 +237,44 @@ def parse_failures(log: str) -> dict[str, Any]:
     if any(_NO_TESTS_RE.match(line.strip()) for line in lines):
         anomalies.append("NO_TESTS_RAN")
     counts = _final_counts(lines)
+    evidence_total = sum(len(v) for v in summary.values())
     if counts is None:
         anomalies.append("NO_FINAL_SUMMARY")
     else:
         expected = counts.get("failed", 0) + counts.get("errors", 0)
-        failed_lines = sum(len(e["outcomes"]) for e in observed.values())
-        if expected != failed_lines:
-            anomalies.append(f"COUNT_MISMATCH(summary={expected},observed={failed_lines})")
+        if expected != evidence_total:
+            anomalies.append(f"COUNT_MISMATCH(summary={expected},observed={evidence_total})")
 
-    grouped: dict[str, list[str]] = defaultdict(list)
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     details: dict[str, dict[str, Any]] = {}
-    per_test: dict[str, dict[str, Any]] = {}
-    for nodeid in sorted(observed):
-        entry = observed[nodeid]
-        outcome = "ERROR" if "ERROR" in entry["outcomes"] and "FAILED" not in entry["outcomes"] else "FAILED"
-        section = _section_for(nodeid, outcome, sections)
-        exception = _exception_type(section, entry["detail"])
-        root = _root_frame(_frames(section), nodeid)
-        kind = ("COLLECTION_ERROR" if outcome == "ERROR" and "::" not in nodeid
-                else "SETUP_OR_TEARDOWN_ERROR" if outcome == "ERROR" else "TEST_FAILURE")
-        key = {"exception": exception, "root_frame": f"{root['file']}:{root['line']}", "kind": kind}
-        if root["kind"] == "UNKNOWN":
-            key["nodeid"] = nodeid  # UNKNOWN is never merged
-        fingerprint = "sha256:" + hashlib.sha256(
-            json.dumps(key, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        grouped[fingerprint].append(nodeid)
-        details[fingerprint] = {"exception_type": exception, "root_frame": root, "kind": kind}
-        per_test[nodeid] = {"outcomes": sorted(entry["outcomes"]),
-                            "raises_actual_message": _raises_actual(section)}
+    for nodeid in sorted(summary):
+        items = summary[nodeid]
+        # FAILED first so phase assignment knows the call phase happened.
+        items = sorted(items, key=lambda it: (it[0] != "FAILED", it[0], it[1] or ""))
+        phases = _evidence_phases(nodeid, [o for o, _ in items], sections)
+        for (outcome, detail), phase in zip(items, phases):
+            section = _find_section(nodeid, phase, sections) if phase != "error" else None
+            section = section or []
+            exception = _exception_type(section, detail)
+            root = _root_frame(_frames(section), nodeid)
+            kind = _PHASE_KIND[phase]
+            key = {"exception": exception, "root_frame": f"{root['file']}:{root['line']}", "kind": kind}
+            if root["kind"] == "UNKNOWN":
+                key["nodeid"] = nodeid  # UNKNOWN is never merged
+            fingerprint = "sha256:" + hashlib.sha256(
+                json.dumps(key, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+            grouped[fingerprint].append({
+                "nodeid": nodeid, "outcome": outcome, "phase": phase,
+                "exception_type": exception, "root_frame": root,
+                "raises_actual_message": _raises_actual(section),
+            })
+            details[fingerprint] = {"exception_type": exception, "root_frame": root, "kind": kind}
 
     groups = []
-    for fingerprint, nodeids in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+    for fingerprint, evidence in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         info = details[fingerprint]
         matched = info["root_frame"]["kind"] != "UNKNOWN" and info["exception_type"] != "UNKNOWN"
+        nodeids = sorted({item["nodeid"] for item in evidence})
         groups.append({
             "fingerprint": fingerprint,
             "kind": info["kind"],
@@ -229,7 +283,7 @@ def parse_failures(log: str) -> dict[str, Any]:
             "status": "MATCHED" if matched else "UNKNOWN",
             "tests": nodeids,
             "test_files": sorted({node.split("::", 1)[0] for node in nodeids}),
-            "observations": {node: per_test[node] for node in nodeids},
+            "evidence": sorted(evidence, key=lambda e: (e["nodeid"], e["phase"])),
         })
 
     if anomalies or any(g["status"] != "MATCHED" for g in groups):
@@ -246,7 +300,8 @@ def parse_failures(log: str) -> dict[str, Any]:
         "status": status,
         "anomalies": anomalies,
         "summary_counts": counts,
-        "failed_count": len(observed),
+        "failed_count": len(summary),
+        "evidence_count": evidence_total,
         "group_count": len(groups),
         "groups": groups,
         "log_sha256": hashlib.sha256(log.encode("utf-8")).hexdigest(),
@@ -313,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-targeted", action="store_true",
                         help="rerun only failed node IDs; never exits 0 (see docstring)")
     parser.add_argument("--summary", action="store_true", help="print one line per group instead of JSON")
+    parser.add_argument("--pytest-exit-code", type=int, default=None,
+                        help="exit status of the original pytest run; propagated unchanged when non-zero")
     args = parser.parse_args(argv)
     if args.run_targeted:
         if not args.input:
@@ -338,8 +395,20 @@ def main(argv: list[str] | None = None) -> int:
                   f"{group['exception_type']} @ {frame['file']}:{frame['line']} ({frame['function']})")
     else:
         print(rendered, end="")
-    # Parsing succeeded; this is not a test verdict (the report says so).
-    return 0
+    return parse_mode_exit(report, args.pytest_exit_code)
+
+
+def parse_mode_exit(report: dict[str, Any], pytest_exit_code: Any) -> int:
+    """Exit status for parse mode; see the contract next to the EXIT_* codes."""
+    if pytest_exit_code is None:
+        return EXIT_PARSE_ONLY_NO_VERDICT
+    if type(pytest_exit_code) is not int or not 0 <= pytest_exit_code <= 255:
+        return EXIT_LOG_CONTRADICTS_EXIT
+    if pytest_exit_code != 0:
+        return pytest_exit_code
+    if report.get("status") == "NO_FAILURES_OBSERVED" and not report.get("anomalies"):
+        return 0
+    return EXIT_LOG_CONTRADICTS_EXIT
 
 
 if __name__ == "__main__":
