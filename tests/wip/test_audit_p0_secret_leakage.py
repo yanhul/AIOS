@@ -234,6 +234,29 @@ def test_remaining_spawn_sites_use_scrubbed_boundary(relative, marker):
 
 
 # ---------------------------------------------------------------------------
+# Internal Git / runner subprocesses: scrub deployment-held secrets too
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("relative", "spawn_count"), [
+    ("scripts/ci_repair_apply.py", 1),
+    ("scripts/ci_repair_apply_attempt.py", 1),
+    ("scripts/ci_repair_propose.py", 3),
+    ("scripts/ci_repair_publish.py", 1),
+    ("scripts/test_audit_gate.py", 1),
+    ("scripts/run_pcb_eda_schematic_durable.py", 2),
+    ("scripts/product_e2e_durable_crash_recovery.py", 1),
+])
+def test_internal_subprocesses_use_scrubbed_environment(relative, spawn_count):
+    source = (REPO_ROOT / relative).read_text(encoding="utf-8")
+    calls = source.count("subprocess.run(") + source.count("subprocess.check_output(")
+    assert calls == spawn_count, f"{relative} spawn inventory changed: expected {spawn_count}, found {calls}"
+    assert "from core.process_env import child_process_environment" in source
+    assert source.count("env=child_process_environment()") == spawn_count, (
+        f"{relative} has a subprocess that does not scrub authority/evidence secrets"
+    )
+
+
+# ---------------------------------------------------------------------------
 # UNKNOWN sites: reported, never PASS
 # ---------------------------------------------------------------------------
 
