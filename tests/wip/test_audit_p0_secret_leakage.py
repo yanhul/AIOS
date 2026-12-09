@@ -1,28 +1,19 @@
-"""P0 reproducer: authority/evidence secret leakage to spawned processes.
+"""P0 verification: authority/evidence secrets must not cross child-process boundaries.
 
-AUDIT TEST ONLY - this is not a patch. It demonstrates/verifies findings;
-failures here are EVIDENCE, not test bugs.
+This test module injects only FAKE secrets. It never reads or sets real secrets.
 
-Scope (site IDs refer to the P0 inventory table, 20 sites):
-  root-cause : adapters/bounded_process.py run_bounded(env=None -> inherit)
-  site 1     : adapters/process.py      SubprocessAdapter.execute
-  site 4     : core/gateway_effect_adapter.py  request()  (class located by shape)
-  site 7     : adapters/minimind/runner.py     child_environment / WITHHELD_ENV
-  site 8     : core/agent_repair_worker.py     run_trusted_tests (whitelist: must PASS)
-  unknown    : sites 2,3,5,6,18,19 are NOT instrumented here without production
-               setup -> reported as UNKNOWN, never counted as PASS.
+Coverage:
+  - shared run_bounded boundary: inherited and explicit environments;
+  - site 1 SubprocessAdapter, site 4 gateway adapter, site 7 MiniMind;
+  - site 8 repair worker's explicit test-command allowlist;
+  - workload/conformance/capability scripts and selected internal utility spawns;
+  - static routing checks for the PCB-EDA adapter through the shared boundary.
 
-Injects only FAKE secrets. Never reads or sets real ones.
+KiCad is deferred and excluded from this batch. PCB-EDA runtime integration remains
+UNKNOWN because its external EDA-kit fixture is unavailable; it is not counted PASS.
+Any inventory site without a direct reproducer or static guard remains UNKNOWN.
 
-Expected outcome on an unpatched tree:
-  test_run_bounded_inherits_secrets          FAIL (root cause)
-  test_site1_subprocess_adapter              FAIL
-  test_site4_gateway_effect_adapter          FAIL
-  test_site7_minimind_child_environment      FAIL (WITHHELD_ENV gap)
-  test_site8_repair_worker_whitelist         PASS
-  instrumentable-failure / skip reasons      UNKNOWN (excluded from PASS count)
-
-Run:  python -m pytest tests/wip/test_audit_p0_secret_leakage.py -v
+Run: python -m pytest tests/wip/test_audit_p0_secret_leakage.py -v
 """
 
 from __future__ import annotations
