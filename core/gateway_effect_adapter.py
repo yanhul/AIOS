@@ -30,7 +30,7 @@ from .authority_store import recover_authority_store, commit_authority_batch
 from .mutation import canonical_json
 from .try_operation_receipt import verify_try_operation_receipt
 from .gateway_retry_permit import GatewayRetryPermitSigner
-from adapters.bounded_process import child_process_environment
+from core.process_env import child_process_environment
 
 GATEWAY_PROTOCOL_VERSION = 5
 REQUIRED_WORKLOAD_FIELDS = (
