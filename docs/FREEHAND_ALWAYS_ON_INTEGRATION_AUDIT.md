@@ -428,3 +428,21 @@ Still BLOCKED, unchanged by this work and not to be marked resolved without
 independent evidence: F7 trust anchor, HMAC/Ed25519 key custody (KMS/HSM +
 external append-only high-water anchor), FreeHand OS sandbox isolation,
 scheduler/wake loop, timer-to-worker dispatch, outbox.
+
+
+## 18. Review round 3 (2026-12-09)
+
+Local developer-environment execution only; no CI pipeline ran. Not a CI PASS.
+
+- `gateway_retry_dispatch` validates persisted `attempt_fence` and `attempt`
+  as exact positive ints before `+ 1` arithmetic, independent of the loader.
+- `GatewayCLITransport.begin_effect` requires an exact-bool `replayed`.
+- Failure triage schema v3 keeps one evidence item per FAILED/ERROR summary
+  line with its own phase, exception and root frame; unattributable ERRORs
+  are UNKNOWN rather than borrowing another phase's traceback.
+- Parse-mode exit contract: without `--pytest-exit-code` exit 20; a non-zero
+  pytest code propagates unchanged; exit 0 only when pytest exited 0 and the
+  log shows no failures or anomalies (otherwise 21). `--run-targeted` never
+  exits 0. Triage output remains DIAGNOSTIC_ONLY.
+
+F7 trust anchor, key custody and FreeHand OS sandbox isolation remain BLOCKED.
