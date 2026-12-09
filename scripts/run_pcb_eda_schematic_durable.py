@@ -115,7 +115,7 @@ class Executor:
             [sys.executable, str(self.a.kit_root / "tools/altium-audit/e2e_phase.py"),
              "--phase", "schematic", "--input", str(self.a.input), "--output", str(output),
              "--config", str(self.a.config)],
-            text=True, capture_output=True, check=False,
+            text=True, capture_output=True, check=False, env=child_process_environment(),
         )
         receipt_path = output / "phase_receipt.json"
         if not receipt_path.is_file():
