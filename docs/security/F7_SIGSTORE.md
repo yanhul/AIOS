@@ -117,3 +117,4 @@ as BLOCKED.
 ## CI execution policy
 
 Pushes to `wip/f7-attestor-gitlab-sync` run the focused F7 regression job first and then the full AIOS pytest suite. A skipped or unavailable full-suite job is not PASS evidence.
+The WIP workflow does not cancel an in-progress full-suite run when a newer push arrives; queued verification must finish rather than being silently superseded.
