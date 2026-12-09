@@ -186,7 +186,7 @@ def test_load_contract_valid_id_identity_check(aios_dir, monkeypatch):
     path.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(authority_module, "_resolve_policy", lambda *_args: None)
     loaded = load_contract(str(aios_dir), cid)
-    assert loaded["contract_id"] == cid
+    assert contract_identity(loaded) == cid
 
 
 # ---------------------------------------------------------------------------
