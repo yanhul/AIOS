@@ -171,3 +171,29 @@ def test_pytest_launch_error_is_recorded_and_never_passes(tmp_path, monkeypatch)
     assert result["full_suite"] == "ERROR"
     manifest = json.loads((tmp_path / "artifacts/result.json").read_text())
     assert manifest["status"] == "FULL_SUITE_EXECUTION_ERROR"
+
+
+def test_fast_loop_runs_only_mapped_tests_and_is_not_release_signal(tmp_path, monkeypatch):
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_worker.py").write_text("def test_x(): pass\\n", encoding="utf-8")
+    failure_log = tmp_path / "previous.log"
+    failure_log.write_text(
+        "FAILED tests/test_worker.py::test_x - AssertionError: mismatch\\n",
+        encoding="utf-8",
+    )
+    calls = []
+    monkeypatch.setattr(
+        targeted_test_runner.subprocess,
+        "run",
+        lambda command, **kwargs: (calls.append(command) or _completed(0)),
+    )
+    result = targeted_test_runner.run_targeted_then_full(
+        tmp_path, tmp_path / "artifacts", failure_log, fast_loop=True
+    )
+    assert result["status"] == "TARGETED_PASS_NOT_RELEASE_SIGNAL"
+    assert result["selection"]["mode"] == "TARGETED_THEN_FULL"
+    assert result["full_suite"] == "NOT_RUN_FAST_LOOP"
+    assert len(calls) == 1
+    assert calls[0][-1] == "tests/test_worker.py::test_x"
+    assert result["attestation_status"] == "BLOCKED_INDEPENDENT_SIGSTORE_VERIFIER_UNAVAILABLE"
