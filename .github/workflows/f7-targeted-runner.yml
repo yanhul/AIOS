@@ -46,8 +46,8 @@ jobs:
             tests/test_durable_timers.py
 
   full-suite:
-    name: full-suite-manual
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
+    name: full-suite
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_full_suite) }}
     needs: targeted
     runs-on: ubuntu-latest
     timeout-minutes: 35
