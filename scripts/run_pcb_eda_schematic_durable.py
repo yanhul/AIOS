@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.continue_contract import build_continue_contract
+from core.process_env import child_process_environment
 from core.durable_loop import LoopPolicy, run_durable_loop
 from core.pcb_eda import validate_schematic_receipt
 from core.wal_state_store import WalStateStore
@@ -48,7 +49,7 @@ def workload_identity(a: argparse.Namespace) -> dict[str, str]:
         raise FileNotFoundError(f"EDA config not found: {a.config}")
     proc = subprocess.run(
         ["git", "-C", str(a.kit_root), "rev-parse", "--verify", "HEAD"],
-        text=True, capture_output=True, check=False,
+        text=True, capture_output=True, check=False, env=child_process_environment(),
     )
     if proc.returncode != 0:
         raise ValueError("cannot resolve exact Audit Kit checkout commit: " + proc.stderr[-1000:])
