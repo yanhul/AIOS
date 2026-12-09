@@ -606,3 +606,39 @@ def test_untruncated_prefix_summary_does_not_attribute_phase():
     w = _evidence(report, "tests/test_w.py::test_w")
     assert [(e["phase"], e["root_frame"]["kind"]) for e in w] == [("error", "UNKNOWN")]
     assert report["status"] == "UNKNOWN"
+
+
+# ---- round 6: a message that genuinely ends in '...' ------------------------
+
+from scripts.ci_failure_triage import _detail_match_kind  # noqa: E402
+
+
+@pytest.mark.parametrize("detail, section_msg, expected", [
+    ("ValueError: waiting...", "waiting...", "exact"),       # real '...' in message
+    ("ValueError: waiting...", "waiting", None),             # nothing was cut: not truncation
+    ("ValueError: waiting...", "waiting for lock", "truncated"),
+    ("ValueError: wait... done", "wait... done", "exact"),
+    ("ValueError: a...", "a... and more", "truncated"),
+])
+def test_detail_match_kind_tiers(detail, section_msg, expected):
+    assert _detail_match_kind(detail, ["E   ValueError: " + section_msg]) == expected
+
+
+def test_real_ellipsis_message_prefers_exact_phase_over_prefix_phase():
+    # Setup message really is 'waiting...'; teardown message merely starts
+    # with 'waiting'. Before round 6 both phases matched -> ambiguous.
+    log = _errors_log("ERROR tests/test_w.py::test_w - ValueError: waiting...",
+                      setup=("ValueError", "waiting..."),
+                      teardown=("ValueError", "waiting for lock"))
+    log = log.replace("2 errors in 0.1s", "1 error in 0.1s")
+    w = _evidence(parse_failures(log), "tests/test_w.py::test_w")
+    assert [e["phase"] for e in w] == ["setup"]
+
+
+def test_real_ellipsis_message_without_any_exact_phase_is_not_misread_as_cut():
+    log = _errors_log("ERROR tests/test_w.py::test_w - ValueError: waiting...",
+                      setup=("ValueError", "waiting"),
+                      teardown=("ValueError", "waiting"))
+    log = log.replace("2 errors in 0.1s", "1 error in 0.1s")
+    w = _evidence(parse_failures(log), "tests/test_w.py::test_w")
+    assert [(e["phase"], e["root_frame"]["kind"]) for e in w] == [("error", "UNKNOWN")]

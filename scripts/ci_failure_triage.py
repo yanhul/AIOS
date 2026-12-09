@@ -186,31 +186,40 @@ def _section_exception(section: list[str]) -> tuple[str, str] | None:
     return None
 
 
-def _detail_matches_section(detail: str | None, section: list[str] | None) -> bool:
-    """True only when the summary line's exception is evidenced by the section.
+def _detail_match_kind(detail: str | None, section: list[str] | None) -> str | None:
+    """How the summary line's exception is evidenced by the section.
 
-    The summary detail must name an exception whose short type equals the
-    section's final E-line type, and its message must equal the section
-    message after whitespace normalization. Only a summary ending in '...'
-    (pytest truncation) may match by prefix, and the kept part must be
-    non-empty. Missing detail or missing traceback is never a match.
+    Returns 'exact' when the short exception types are equal and the messages
+    are equal after whitespace normalization; 'truncated' when the summary
+    ends in '...' and its non-empty kept part is a STRICT prefix of the
+    section message (pytest's _format_trimmed appends '...' only after
+    cutting characters, so a kept part equal to the whole message is not a
+    truncation); None otherwise. A message that genuinely ends in '...' is
+    matched by the exact tier first, and _evidence_phases only falls back to
+    'truncated' when no candidate phase matches exactly. Missing detail or
+    missing traceback is never a match.
     """
     if not detail or not section:
-        return False
+        return None
     found = _section_exception(section)
     match = _DETAIL_RE.match(detail.strip())
     if found is None or match is None:
-        return False
+        return None
     if match.group(1).rsplit(".", 1)[-1] != found[0]:
-        return False
+        return None
     summary_msg = _norm(match.group(2))
+    if summary_msg == found[1]:
+        return "exact"
     if summary_msg.endswith("..."):
-        # pytest truncated the summary: the kept part must be a non-empty
-        # prefix of the traceback message.
         kept = summary_msg[:-3].rstrip()
-        return bool(kept) and found[1].startswith(kept)
-    # Not truncated: messages must be identical after whitespace normalization.
-    return summary_msg == found[1]
+        if kept and found[1] != kept and found[1].startswith(kept):
+            return "truncated"
+    return None
+
+
+def _detail_matches_section(detail: str | None, section: list[str] | None) -> bool:
+    """True when the summary exception is evidenced exactly or as a pytest truncation."""
+    return _detail_match_kind(detail, section) is not None
 
 
 def _evidence_phases(nodeid: str, items: list[tuple[str, str | None]],
@@ -236,8 +245,13 @@ def _evidence_phases(nodeid: str, items: list[tuple[str, str | None]],
         elif "::" not in nodeid:
             phases[index] = "collection"
         else:
-            options[index] = {ph for ph in allowed
-                              if _detail_matches_section(detail, _find_section(nodeid, ph, sections))}
+            kinds = {ph: _detail_match_kind(detail, _find_section(nodeid, ph, sections))
+                     for ph in allowed}
+            exact = {ph for ph, kind in kinds.items() if kind == "exact"}
+            # An exact match always outranks a truncated-prefix match, so a
+            # message that really ends in '...' cannot be paired by prefix
+            # with another phase's longer message.
+            options[index] = exact or {ph for ph, kind in kinds.items() if kind == "truncated"}
     claimed: set[str] = set()
     progress = True
     while progress:
