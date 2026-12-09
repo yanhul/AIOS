@@ -103,10 +103,6 @@ def _load(path, *, trusted_root=None):
             os.close(fd)
 
 
-def _load(path):
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
-
 
 def _canonical_contract(contract):
     if not isinstance(contract, dict):
