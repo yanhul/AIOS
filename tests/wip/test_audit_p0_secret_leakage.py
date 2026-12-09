@@ -65,6 +65,9 @@ def sandbox(tmp_path, monkeypatch):
     probe = tmp_path / "env_probe.py"
     probe.write_text(PROBE_SRC, encoding="utf-8")
     dump = tmp_path / "env_dump.json"
+    # The child probe writes its environment only when this path is provided.
+    # Set it in the parent fixture so every instrumented spawn site can be observed.
+    monkeypatch.setenv("AIOS_TEST_ENV_DUMP", str(dump))
     return {"tmp": tmp_path, "probe": str(probe), "dump": str(dump)}
 
 
