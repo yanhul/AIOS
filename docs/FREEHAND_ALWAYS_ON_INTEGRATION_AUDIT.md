@@ -446,3 +446,17 @@ Local developer-environment execution only; no CI pipeline ran. Not a CI PASS.
   exits 0. Triage output remains DIAGNOSTIC_ONLY.
 
 F7 trust anchor, key custody and FreeHand OS sandbox isolation remain BLOCKED.
+
+
+## 19. Review round 4 (2026-12-09)
+
+Local developer-environment execution only; no CI pipeline ran. Not a CI PASS.
+
+- ERROR phase attribution is evidence-based: a setup/teardown phase is
+  assigned only when the summary exception matches exactly one unclaimed
+  traceback section of that phase. Ambiguous or unevidenced ERRORs stay
+  UNKNOWN. The previous alphabetical pairing is removed.
+- CLI invalid input exits 21 in parse mode and 13 in targeted mode; argparse
+  exit 2 and `--help` exit 0 can no longer occur.
+
+F7 trust anchor, key custody and FreeHand OS sandbox isolation remain BLOCKED.
