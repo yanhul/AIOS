@@ -17,6 +17,7 @@ from .effect_authority import (
     _verify_provider_receipt,
 )
 from .evidence import verify_evidence
+from .exact_types import exact_int_equal, is_exact_int
 from .failure_fingerprint import verify_failure_fingerprint
 from .mutation import TransitionError, canonical_json
 
@@ -70,7 +71,8 @@ def reconcile_repair(
     reconciled_effects = []
     final_paths: dict[str, str] = {}
     for effect_item, proposal in zip(effects, proposals):
-        if effect_item.get('attempt') != proposal.get('attempt'):
+        if (not is_exact_int(effect_item.get('attempt'), minimum=1)
+                or not exact_int_equal(effect_item.get('attempt'), proposal.get('attempt'))):
             raise TransitionError('effect/proposal attempt binding mismatch')
         if (proposal.get('run_id') != run_id or proposal.get('repository') != repository
                 or proposal.get('base_sha') != base_sha or proposal.get('schema') != 2):

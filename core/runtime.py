@@ -7,6 +7,7 @@ resume, planning and agent loops belong to an external execution substrate.
 from dataclasses import dataclass
 from typing import Protocol
 
+from .exact_types import exact_int_equal
 from .authority import authorize, load_contract, load_permit
 from .durable_runtime import DurableRuntime, validate_submission
 from .effect_authority import (
@@ -239,7 +240,7 @@ def execute_retry_attempt(aios_dir, contract_id, permit_id, effect, actor, adapt
         raise PermissionError("UNKNOWN effect requires explicit retry authorization")
     if retry_auth.get("effect_id") != effect.get("effect_id"):
         raise PermissionError("retry authorization effect binding mismatch")
-    if retry_auth.get("attempt") != attempt:
+    if not exact_int_equal(retry_auth.get("attempt"), attempt):
         raise PermissionError("retry authorization attempt mismatch")
 
     authorize(aios_dir, contract_id, permit_id)

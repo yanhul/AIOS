@@ -27,6 +27,7 @@ from collections.abc import Mapping
 from .authority import authorize, load_contract, load_permit
 from .contract import verify_permit
 from .evidence import EvidenceRecord, verify_evidence
+from .exact_types import exact_equal, exact_int_equal, is_exact_int
 from .mutation import TransitionError, canonical_json
 from .authority_store import commit_authority_batch as commit_batch, recover_authority_store as recover_pending
 from . import provider_ed25519 as _ed
@@ -86,7 +87,7 @@ def _validate_persisted_effect(aios_dir, effect):
         effect["actor"], effect["effect_type"])
     if effect["policy_digest"] != contract["policy_digest"]:
         raise TransitionError("effect policy digest differs from authorized contract")
-    if effect["max_attempts"] != contract["max_attempts"]:
+    if not exact_int_equal(effect["max_attempts"], contract["max_attempts"]):
         raise TransitionError("effect attempt budget differs from authorized contract")
     # Gateway metadata is an indivisible, persisted attempt binding. Legacy
     # non-Gateway effects remain valid, but a partial Gateway binding fails closed.
@@ -108,7 +109,7 @@ def _validate_persisted_effect(aios_dir, effect):
         if (effect.get("provider") != "try.repair"
                 or operation_binding.get("request_id") != effect.get("attempt_id")
                 or operation_binding.get("sha") != effect.get("target_sha")
-                or operation_binding.get("attempt") != effect.get("attempt")
+                or not exact_int_equal(operation_binding.get("attempt"), effect.get("attempt"))
                 or not isinstance(operation_binding.get("request_digest"), str)
                 or not re.fullmatch(r"[0-9a-f]{64}", operation_binding["request_digest"])
                 or not isinstance(operation_binding.get("repository"), str)
@@ -402,8 +403,11 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
         "next_attempt_number": attempt, "next_attempt_id": gateway_fields["gateway_attempt_id"],
         "next_fence": gateway_fields["attempt_fence"],
     }
+    if not is_exact_int(gateway_fields["attempt_fence"], minimum=1):
+        raise TransitionError("Gateway retry fence must be an exact positive integer")
     for key, value in expected.items():
-        if retry_permit.get(key) != value:
+        # Exact type: a bool/float counter must not satisfy an int binding.
+        if not exact_equal(retry_permit.get(key), value):
             raise TransitionError(f"Gateway retry permit {key} binding mismatch")
     if (gateway_attempt.get("effect_id") != effect_id
             or gateway_attempt.get("ticket_id") != retry_permit.get("ticket_id")
@@ -414,9 +418,9 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
         raise TransitionError("Gateway retry response effect/contract/authority/actor/ticket binding mismatch")
     if gateway_attempt.get("retry_permit_id") != permit_id:
         raise TransitionError("Gateway retry response permit binding mismatch")
-    if gateway_attempt.get("attempt_number") != attempt:
+    if not exact_int_equal(gateway_attempt.get("attempt_number"), attempt):
         raise TransitionError("Gateway retry response attempt number mismatch")
-    if gateway_fields["attempt_fence"] != int(current["attempt_fence"]) + 1:
+    if not exact_int_equal(gateway_fields["attempt_fence"], current["attempt_fence"] + 1):
         raise TransitionError("Gateway retry fence did not increase by exactly one")
     if gateway_fields["target_sha"] != current.get("target_sha"):
         raise TransitionError("Gateway retry target SHA mismatch")
@@ -736,7 +740,7 @@ def _verify_retry_authorization(aios_dir, supplied, current, actor, attempt, att
                        ("previous_attempt_id", current.get("attempt_id")),
                        ("unknown_reason", current.get("unknown_reason")),
                        ("effect_state_digest", _effect_state_digest(current))):
-        if record.get(key) != value:
+        if not exact_equal(record.get(key), value):
             raise TransitionError(f"retry authorization {key} binding mismatch")
     t = _now(now)
     if not _is_finite_number(record["issued_at"]) or not _is_finite_number(record["expires_at"]):
@@ -747,7 +751,7 @@ def _verify_retry_authorization(aios_dir, supplied, current, actor, attempt, att
         raise TransitionError("retry authorization is issued in the future")
     if isinstance(supplied, dict):
         for key in supplied:
-            if key not in record or supplied[key] != record[key]:
+            if key not in record or not exact_equal(supplied[key], record[key]):
                 raise TransitionError(f"supplied retry authorization differs from issued record: {key}")
     return rel, record
 

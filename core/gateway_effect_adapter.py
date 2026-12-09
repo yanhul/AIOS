@@ -18,6 +18,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from .exact_types import exact_int_equal, is_exact_bool, is_exact_int
 from .attestation import verify_attestation
 from .authority import authorize, load_attestation, load_contract, load_permit
 from .contract import verify_permit
@@ -122,7 +123,7 @@ def build_gateway_effect_contract(
     stored_permit_id = _required_text(current_effect.get("permit_id"), "persisted effect.permit_id")
     stored_actor = _required_text(current_effect.get("actor"), "persisted effect.actor")
     stored_action = _required_text(current_effect.get("effect_type"), "persisted effect.effect_type")
-    if current_effect.get("state") != "PLANNED" or current_effect.get("attempt") != 0:
+    if current_effect.get("state") != "PLANNED" or not exact_int_equal(current_effect.get("attempt"), 0):
         raise ValueError("Gateway ticket creation requires a PLANNED effect with attempt=0")
     if effect_id != stored_effect_id:
         raise ValueError("effect_id does not match persisted effect")
@@ -235,7 +236,7 @@ class GatewayCLITransport:
 
     def begin_effect(self, *, ticket: str, target_sha: str) -> dict[str, object]:
         effect = self.request("BEGIN_EFFECT", ticket=ticket, target_sha=target_sha)["effect"]
-        if effect.get("execute_allowed") not in (True, False):
+        if not is_exact_bool(effect.get("execute_allowed")):
             raise GatewayTransportError("Gateway attempt response lacks execute_allowed fence")
         if effect.get("replayed") is True and effect.get("execute_allowed") is not False:
             raise GatewayTransportError("replayed Gateway attempt cannot be executable")
@@ -243,7 +244,7 @@ class GatewayCLITransport:
 
     def retry_effect(self, *, ticket: str, retry_permit: Mapping[str, object]) -> dict[str, object]:
         effect = self.request("RETRY_EFFECT", ticket=ticket, retry_permit=dict(retry_permit))["effect"]
-        if effect.get("execute_allowed") not in (True, False) or effect.get("replayed") not in (True, False):
+        if not is_exact_bool(effect.get("execute_allowed")) or not is_exact_bool(effect.get("replayed")):
             raise GatewayTransportError("Gateway retry response lacks execution/replay fence")
         if effect.get("replayed") is True and effect.get("execute_allowed") is not False:
             raise GatewayTransportError("replayed Gateway retry attempt cannot be executable")
@@ -273,7 +274,7 @@ def begin_and_dispatch_aios_effect(
     required = ("effect_id", "state", "actor", "attempt")
     if any(effect.get(key) in (None, "") for key in required):
         raise GatewayTransportError("AIOS effect is missing dispatch identity/state")
-    if effect.get("state") != "PLANNED" or effect.get("attempt") != 0:
+    if effect.get("state") != "PLANNED" or not exact_int_equal(effect.get("attempt"), 0):
         raise GatewayTransportError("AIOS effect snapshot must be PLANNED attempt=0 before Gateway dispatch")
     target_sha = _required_text(target_sha, "target_sha")
     provider = _required_text(provider, "provider")
@@ -295,11 +296,11 @@ def begin_and_dispatch_aios_effect(
         raise GatewayTransportError("Gateway target_sha does not match requested worker revision")
     if response.get("ticket_id") != ticket:
         raise GatewayTransportError("Gateway ticket identity mismatch")
-    if response.get("attempt_number") != 1:
+    if not exact_int_equal(response.get("attempt_number"), 1):
         raise GatewayTransportError("Gateway returned an unsupported attempt number")
     replayed = response.get("replayed") is True
     execute_allowed = response.get("execute_allowed") is True
-    if response.get("replayed") not in (True, False) or response.get("execute_allowed") not in (True, False):
+    if not is_exact_bool(response.get("replayed")) or not is_exact_bool(response.get("execute_allowed")):
         raise GatewayTransportError("Gateway attempt response lacks boolean replay/execution fence")
     if replayed and execute_allowed:
         raise GatewayTransportError("replayed Gateway attempt cannot be executable")
@@ -316,6 +317,8 @@ def begin_and_dispatch_aios_effect(
         raise GatewayTransportError("AIOS effect actor does not match dispatch actor")
 
     mapped_now = False
+    if not is_exact_int(current.get("attempt"), minimum=0):
+        raise GatewayTransportError("persisted AIOS effect attempt is not an exact integer")
     if current.get("state") == "PLANNED" and current.get("attempt") == 0:
         aios_attempt_id = f"{effect_id}:attempt:1"
         try:
@@ -426,7 +429,7 @@ def prepare_gateway_retry_permit(
     attempts = ticket_state.get("attempt_history", [])
     receipts = ticket_state.get("receipt_history", [])
     if (not isinstance(attempts, list) or not attempts
-            or ticket_state.get("attempts") != current.get("attempt")
+            or not exact_int_equal(ticket_state.get("attempts"), current.get("attempt"))
             or attempts[-1].get("attempt_id") != current.get("gateway_attempt_id")):
         raise GatewayTransportError("Gateway has a later/unmapped attempt; explicit reconciliation is required before another permit")
     prior_attempt = next((item for item in reversed(attempts)
@@ -436,14 +439,14 @@ def prepare_gateway_retry_permit(
     if prior_attempt is None or prior_receipt is None:
         raise GatewayTransportError("Gateway prior attempt/receipt history is incomplete")
     prior_receipt_body = prior_receipt.get("receipt")
-    if (prior_attempt.get("fence") != current.get("attempt_fence")
-            or prior_attempt.get("attempt_number") != current.get("attempt")
+    if (not exact_int_equal(prior_attempt.get("fence"), current.get("attempt_fence"))
+            or not exact_int_equal(prior_attempt.get("attempt_number"), current.get("attempt"))
             or prior_attempt.get("status") not in {"UNKNOWN", "FAILED"}
             or not isinstance(prior_receipt_body, Mapping)
             or prior_receipt_body.get("status") not in {"UNKNOWN", "FAILED"}
             or prior_receipt_body.get("ticket_id") != ticket
             or prior_receipt_body.get("attempt_id") != current.get("gateway_attempt_id")
-            or prior_receipt_body.get("attempt_fence") != current.get("attempt_fence")
+            or not exact_int_equal(prior_receipt_body.get("attempt_fence"), current.get("attempt_fence"))
             or prior_receipt_body.get("target_sha") != current.get("target_sha")
             or prior_receipt_body.get("effect_id") != effect_id
             or prior_receipt_body.get("evidence_ref") != current.get("evidence_ref")
@@ -454,7 +457,9 @@ def prepare_gateway_retry_permit(
     if not isinstance(prior_receipt_digest, str) or prior_receipt_digest != computed_prior_receipt_digest:
         raise GatewayTransportError("Gateway prior receipt digest is invalid or does not match its body")
 
-    next_attempt = int(current.get("attempt", 0)) + 1
+    if not is_exact_int(current.get("attempt"), minimum=1):
+        raise GatewayTransportError("persisted AIOS effect attempt is not an exact positive integer")
+    next_attempt = current["attempt"] + 1
     retry_auth = issue_retry_authorization(
         aios_dir, effect_id, actor, next_attempt, issuer, reason,
         issuer_secret=issuer_secret, keyring=retry_keyring, now=now,
