@@ -7,11 +7,10 @@ Coverage:
   - site 1 SubprocessAdapter, site 4 gateway adapter, site 7 MiniMind;
   - site 8 repair worker's explicit test-command allowlist;
   - workload/conformance/capability scripts and selected internal utility spawns;
-  - static routing checks for the PCB-EDA adapter through the shared boundary.
+  - live KiCad CLI and PCB-EDA kit child-process probes using fake executables/fixtures.
 
-KiCad is deferred and excluded from this batch. PCB-EDA runtime integration remains
-UNKNOWN because its external EDA-kit fixture is unavailable; it is not counted PASS.
-Any inventory site without a direct reproducer or static guard remains UNKNOWN.
+These tests verify the adapter-to-child runtime boundary without requiring KiCad or
+an external EDA-kit checkout. They do not certify the external tools themselves.
 
 Run: python -m pytest tests/wip/test_audit_p0_secret_leakage.py -v
 """
@@ -272,12 +271,90 @@ def test_internal_subprocesses_use_scrubbed_environment(relative, spawn_count):
     )
 
 
+
+# ---------------------------------------------------------------------------
+# Live adapter child-process probes: KiCad and PCB-EDA
+# ---------------------------------------------------------------------------
+
+def _write_executable(path: Path, source: str) -> Path:
+    path.write_text("#!" + sys.executable + "\\n" + source, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable fixture; Windows adapter process boundary is covered separately")
+def test_kicad_cli_child_environment_is_scrubbed(sandbox):
+    from adapters.kicad.adapter import KicadAdapter
+
+    project = Path(sandbox["tmp"]) / "design.kicad_sch"
+    project.write_text("(kicad_sch (version 20250114))", encoding="utf-8")
+    cli = _write_executable(
+        Path(sandbox["tmp"]) / "fake-kicad-cli",
+        """import json, os, pathlib, sys
+args = sys.argv[1:]
+dump = os.environ["AIOS_TEST_ENV_DUMP"]
+pathlib.Path(dump).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+report = pathlib.Path(args[args.index("--output") + 1])
+report.write_text("No violations\\n", encoding="utf-8")
+print("fake kicad cli completed")
+""",
+    )
+    adapter = KicadAdapter(
+        executable=str(cli), workspace_root=str(sandbox["tmp"]),
+        project_path=project.name, timeout_seconds=10,
+    )
+    effect = {"effect_id": "kicad-p0", "attempt_id": "kicad-p0:attempt:1", "operation": "erc_check"}
+    receipt = adapter.execute(contract={}, effect=effect, attempt_id=effect["attempt_id"])
+
+    assert receipt.outcome == "OBSERVED_SUCCESS"
+    _assert_no_secrets(_read_dump(sandbox), "KiCad CLI runtime")
+
+
+@pytest.mark.skipif(not getattr(os, "O_DIRECTORY", None) or not getattr(os, "O_NOFOLLOW", None),
+                    reason="PCB-EDA receipt boundary requires dir_fd/O_NOFOLLOW support")
+def test_pcb_eda_kit_child_environment_is_scrubbed(sandbox):
+    from adapters.pcb_eda.adapter import run_kit
+    from core.pcb_eda import PcbEdaRequest
+
+    kit = Path(sandbox["tmp"]) / "kit"
+    entrypoint = kit / "tools/altium-audit/audit_kit.py"
+    entrypoint.parent.mkdir(parents=True)
+    _write_executable(
+        entrypoint,
+        """import json, os, pathlib, sys
+args = sys.argv[1:]
+dump = os.environ["AIOS_TEST_ENV_DUMP"]
+pathlib.Path(dump).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+output = pathlib.Path(args[args.index("--output") + 1])
+(output / "phase_receipt.json").write_text(json.dumps({
+  "schema": "altium-audit-e2e-phase/v2",
+  "phase": "SCHEMATIC",
+  "status": "PASS",
+  "evidence": {
+    "required_gates": {"G0_INTAKE": "VERIFIED", "G1_PARSE": "VERIFIED",
+                       "G2_COMPILE": "VERIFIED", "G3_CONNECTIVITY": "VERIFIED"},
+    "finding_inventory": {"errors": [], "blocking": [],
+                          "deferred_non_gating": [], "unknown": []},
+    "required_unknown_findings": []
+  }
+}), encoding="utf-8")
+""",
+    )
+    input_dir = Path(sandbox["tmp"]) / "pcb-input"
+    output_dir = Path(sandbox["tmp"]) / "pcb-output"
+    input_dir.mkdir()
+    output_dir.mkdir()
+    request = PcbEdaRequest(
+        task_id="pcb-p0-runtime", input_dir=str(input_dir),
+        output_dir=str(output_dir), kit_root=str(kit), phase="SCHEMATIC",
+    )
+    code, receipt = run_kit(request, timeout_seconds=10)
+    assert code == 0
+    assert receipt["status"] == "PASS"
+    _assert_no_secrets(_read_dump(sandbox), "PCB-EDA kit runtime")
+
+
 # ---------------------------------------------------------------------------
 # UNKNOWN sites: reported, never PASS
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("site,reason", [
-    ("site3 pcb_eda adapter runtime", "shared run_bounded boundary statically verified; live EDA kit checkout fixture unavailable"),
-])
-def test_unknown_sites_are_not_pass(site, reason):
-    pytest.skip(f"UNKNOWN [{site}]: {reason}")
