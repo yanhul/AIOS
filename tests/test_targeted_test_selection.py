@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
-
-from core.failure_fingerprint import build_failure_fingerprint
 from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targets
 
 
@@ -14,11 +14,20 @@ from core.targeted_test_selection import FULL_PYTEST_COMMAND, select_pytest_targ
 
 
 def _fingerprint(*nodeids):
-    log = "\n".join(
-        f"FAILED {nodeid} - AssertionError: synthetic" for nodeid in nodeids
-    )
-    return build_failure_fingerprint(log)
-
+    identity = {
+        "schema": 1,
+        "failed_nodeids": sorted(set(nodeids)),
+        "exception_types": [],
+        "source_paths": [],
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return {
+        **identity,
+        "status": "MATCHED" if nodeids else "UNKNOWN",
+        "fingerprint": "sha256:" + digest,
+        "log_sha256": "0" * 64,
+    }
 
 def test_exact_failed_nodeid_selects_one_test(tmp_path):
     tests = tmp_path / "tests"
