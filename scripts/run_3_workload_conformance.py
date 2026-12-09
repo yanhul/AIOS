@@ -10,7 +10,7 @@ import argparse
 import json
 import subprocess
 import sys
-from adapters.bounded_process import child_process_environment
+from core.process_env import child_process_environment
 from pathlib import Path
 
 WORKLOADS = {
