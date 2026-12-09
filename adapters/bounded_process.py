@@ -99,7 +99,8 @@ def _ps_table() -> dict[int, tuple[str, int, int]] | None:
     """Portable fallback (macOS/BSD): ``ps`` with a bounded timeout."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat="], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=5, check=True).stdout
+                             stderr=subprocess.DEVNULL, timeout=5, check=True,
+                             env=child_process_environment()).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     table: dict[int, tuple[str, int, int]] = {}
