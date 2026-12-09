@@ -203,3 +203,15 @@ def test_valid_format_missing_file_fails_cleanly(aios_dir):
         _, exc = _call_loader(load_permit, aios_dir, missing)
     assert exc is not None
     assert rec.escaped() == []
+
+
+
+def test_valid_id_symlink_to_outside_is_rejected(aios_dir, tmp_path):
+    outside = tmp_path / "outside-record.json"
+    outside.write_text(json.dumps({"permit_id": PERMIT_ID}), encoding="utf-8")
+    link = aios_dir / "authority" / "permits" / (PERMIT_ID + ".json")
+    link.symlink_to(outside)
+    with OpenRecorder(aios_dir) as rec:
+        _, exc = _call_loader(load_permit, aios_dir, PERMIT_ID)
+    assert isinstance(exc, ValueError), f"symlink escape was not rejected: {exc!r}"
+    assert rec.escaped() == [], f"loader opened a path outside aios_dir: {rec.escaped()}"
