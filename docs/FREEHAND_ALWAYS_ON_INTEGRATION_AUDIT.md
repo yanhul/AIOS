@@ -371,3 +371,34 @@ attempt remains unresolved and is not represented as reconciled.
 
 **Status:** source and regression test committed; not executed. No CI run or
 runtime PASS is claimed.
+
+
+## 16. Local execution evidence and targeted-runner reconciliation fix (2026-12-09)
+
+Executed locally (Linux, CPython 3.13, pytest 9.1, pinned harness-gateway
+ec6a2b5 for HARNESS_GATEWAY_CLI). This is a developer-environment run, not a
+CI pipeline result and not OS-sandbox evidence.
+
+- Baseline at bc72e63: 5 failed / 955 passed / 20 skipped.
+- Root causes:
+  1. Producer/consumer format drift: `build_failure_fingerprint` emits
+     `sha256:<hex>`; `reconcile_repair` required a bare 64-char digest, so
+     every TARGETED_THEN_FULL bundle was rejected (fail-closed, but the
+     targeted path could never reconcile). Fixed by a shared
+     `verify_failure_fingerprint` that recomputes the producer's digest.
+  2. Stale tests after 6db0a9b / c9910f7 message and parser changes; one
+     fixture aliased a single fingerprint dict across proposal and selection,
+     so the unbound-selector test passed for the wrong reason.
+- Hardening found during the fix: `returncode=False` and completion
+  `generation=True` passed integer equality checks; both now require exact
+  ints.
+- After fixes: full suite 0 failed (see report for exact counts/commit).
+- Section 12 statement "targeted test selection is not yet implemented" is
+  superseded: selection + reconciliation exist and are now exercised by
+  executed tests. Targeted PASS is still never terminal; full suite remains
+  mandatory.
+
+Still open (unchanged, not resolved by this work): scheduler/wake loop,
+timer-to-worker dispatch, outbox, FreeHand sandbox evidence, F7 trust anchor
+and key custody. Bool-vs-int equality on persisted `attempt` fields in
+gateway_effect_adapter/effect_authority/runtime is unaudited.
