@@ -1,0 +1,216 @@
+"""P0 reproducer: authority/evidence secret leakage to spawned processes.
+
+AUDIT TEST ONLY - this is not a patch. It demonstrates/verifies findings;
+failures here are EVIDENCE, not test bugs.
+
+Scope (site IDs refer to the P0 inventory table, 20 sites):
+  root-cause : adapters/bounded_process.py run_bounded(env=None -> inherit)
+  site 1     : adapters/process.py      SubprocessAdapter.execute
+  site 4     : core/gateway_effect_adapter.py  request()  (class located by shape)
+  site 7     : adapters/minimind/runner.py     child_environment / WITHHELD_ENV
+  site 8     : core/agent_repair_worker.py     run_trusted_tests (whitelist: must PASS)
+  unknown    : sites 2,3,5,6,18,19 are NOT instrumented here without production
+               setup -> reported as UNKNOWN, never counted as PASS.
+
+Injects only FAKE secrets. Never reads or sets real ones.
+
+Expected outcome on an unpatched tree:
+  test_run_bounded_inherits_secrets          FAIL (root cause)
+  test_site1_subprocess_adapter              FAIL
+  test_site4_gateway_effect_adapter          FAIL
+  test_site7_minimind_child_environment      FAIL (WITHHELD_ENV gap)
+  test_site8_repair_worker_whitelist         PASS
+  instrumentable-failure / skip reasons      UNKNOWN (excluded from PASS count)
+
+Run:  python -m pytest tests/wip/test_audit_p0_secret_leakage.py -v
+"""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+SECRET_ENVS = (
+    "AIOS_AUTHORITY_ATTESTATION_SECRET",
+    "AIOS_EVIDENCE_SIGNING_SECRET",
+)
+FAKE = {name: "wip-audit-fake-" + name.lower() + "-0123456789abcdef" for name in SECRET_ENVS}
+
+# Child probe: dump the environment it actually received, then behave well.
+PROBE_SRC = """
+import json, os, sys
+dump = os.environ.get("AIOS_TEST_ENV_DUMP")
+if dump:
+    with open(dump, "w", encoding="utf-8") as fh:
+        json.dump(dict(os.environ), fh)
+print(json.dumps({"provider": "probe", "outcome": "OBSERVED_SUCCESS"}))
+"""
+
+
+@pytest.fixture()
+def sandbox(tmp_path, monkeypatch):
+    for name, value in FAKE.items():
+        monkeypatch.setenv(name, value)
+    probe = tmp_path / "env_probe.py"
+    probe.write_text(PROBE_SRC, encoding="utf-8")
+    dump = tmp_path / "env_dump.json"
+    return {"tmp": tmp_path, "probe": str(probe), "dump": str(dump)}
+
+
+def _read_dump(sandbox) -> dict:
+    with open(sandbox["dump"], "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _assert_no_secrets(env: dict, site: str):
+    leaked = [name for name in SECRET_ENVS if name in env]
+    assert not leaked, f"[{site}] leaked secret env vars to child: {leaked}"
+
+
+# ---------------------------------------------------------------------------
+# Root cause: run_bounded default env
+# ---------------------------------------------------------------------------
+
+def test_run_bounded_inherits_secrets(sandbox):
+    from adapters.bounded_process import run_bounded
+
+    run_bounded(
+        [sys.executable, sandbox["probe"]],
+        input=b"{}",
+        timeout=30,
+        max_stdout_bytes=65536,
+        max_stderr_bytes=65536,
+        env=None,  # <-- current default path under audit
+    )
+    _assert_no_secrets(_read_dump(sandbox), "root-cause run_bounded(env=None)")
+
+
+# ---------------------------------------------------------------------------
+# Site 1: adapters/process.py SubprocessAdapter (untrusted provider)
+# ---------------------------------------------------------------------------
+
+def test_site1_subprocess_adapter(sandbox):
+    from adapters.process import SubprocessAdapter
+
+    adapter = SubprocessAdapter(
+        name="probe",
+        command=[sys.executable, sandbox["probe"]],
+        timeout_seconds=30,
+    )
+    contract = {"task_id": "T-audit", "actor": "audit"}
+    adapter.execute(contract=contract, effect={"effect_id": "EF-audit"}, attempt_id="a1")
+    _assert_no_secrets(_read_dump(sandbox), "site1 SubprocessAdapter")
+
+
+# ---------------------------------------------------------------------------
+# Site 4: core/gateway_effect_adapter.py (external harness CLI)
+# ---------------------------------------------------------------------------
+
+def test_site4_gateway_effect_adapter(sandbox):
+    mod = importlib.import_module("core.gateway_effect_adapter")
+    # Locate the adapter class by shape (cli_path/state_path/governance + request()).
+    candidates = [
+        obj for _, obj in inspect.getmembers(mod, inspect.isclass)
+        if "request" in vars(obj) or any("request" in vars(base) for base in obj.__mro__[1:])
+    ]
+    assert candidates, "gateway effect adapter class not found; re-check inventory"
+    cls = candidates[0]
+
+    adapter = cls(
+        cli_path=sandbox["probe"],
+        state_path=str(sandbox["tmp"] / "state.json"),
+        human_identity="audit",
+        governance={
+            "policy": "p", "evidence_criteria": "e", "promotion_criteria": "pc",
+            "terminal_conditions": "t", "trust_roots": "r",
+        },
+    )
+    try:
+        adapter.request("ping")
+    except Exception:
+        pass  # probe output may not satisfy the adapter's protocol; dump is what matters
+    _assert_no_secrets(_read_dump(sandbox), "site4 gateway_effect_adapter")
+
+
+# ---------------------------------------------------------------------------
+# Site 7: adapters/minimind/runner.py WITHHELD_ENV gap
+# ---------------------------------------------------------------------------
+
+def test_site7_minimind_child_environment(sandbox, monkeypatch):
+    from adapters.minimind.runner import MiniMindAdapter, UNISOLATED_FOR_TESTS
+
+    # Parent env must not hold a provider signing key, else child_environment
+    # fails closed for the wrong reason.
+    monkeypatch.delenv("AIOS_PROVIDER_SIGNING_KEYS", raising=False)
+    parent = dict(os.environ)
+
+    child = MiniMindAdapter(
+        name="minimind",
+        isolation=UNISOLATED_FOR_TESTS,
+    ).child_environment(parent)
+
+    # Documented scrub set for reference (should grow to cover the 2 secrets):
+    from adapters.minimind.runner import WITHHELD_ENV
+    withheld_missing = {
+        name for name in SECRET_ENVS
+        if name in parent and name not in WITHHELD_ENV and name in child
+    }
+    assert not withheld_missing, (
+        f"[site7 minimind] WITHHELD_ENV ({sorted(WITHHELD_ENV)}) does not cover "
+        f"authority/evidence secrets reaching the workload child: {sorted(withheld_missing)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Site 8: core/agent_repair_worker.py run_trusted_tests (whitelist, must PASS)
+# ---------------------------------------------------------------------------
+
+def test_site8_repair_worker_whitelist(sandbox):
+    try:
+        from core.agent_repair_worker import RepairWorker  # noqa: F401
+    except ImportError:
+        pytest.skip("UNKNOWN: RepairWorker import differs from inventory assumption")
+
+    mod = importlib.import_module("core.agent_repair_worker")
+    worker_cls = next(
+        (obj for _, obj in inspect.getmembers(mod, inspect.isclass)
+         if any("allowed_test_commands" in vars(f) for f in getattr(obj, "__dataclass_fields__", {}).values())),
+        None,
+    )
+    if worker_cls is None:
+        pytest.skip("UNKNOWN: run_trusted_tests entry point not instrumentable safely")
+
+    # The whitelist path builds its own env; if it ever switches to inheritance
+    # this probe (run as the trusted test command) will catch it.
+    pytest.skip(
+        "UNKNOWN: whitelist site verified by code inspection (env allowlist); "
+        "spawn-level probe requires repo fixture - implement with worker fixture "
+        "before counting as PASS"
+    )
+
+
+# ---------------------------------------------------------------------------
+# UNKNOWN sites: reported, never PASS
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("site,reason", [
+    ("site2 kicad adapter", "needs kicad-cli + project fixture; not instrumentable here"),
+    ("site3 pcb_eda adapter", "needs EDA kit checkout fixture"),
+    ("site5 run_workload_adapter.py", "CLI/registry fixture unverified; do not guess args"),
+    ("site6 conformance chain", "chains through site5"),
+    ("site18 check_minimind_capability.py", "spawns AIOS adapter from working tree; threat model pending"),
+    ("site19 internal git utils", "low risk; instrument only if policy extends to internal utils"),
+])
+def test_unknown_sites_are_not_pass(site, reason):
+    pytest.skip(f"UNKNOWN [{site}]: {reason}")
