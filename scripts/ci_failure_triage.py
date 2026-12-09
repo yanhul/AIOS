@@ -8,7 +8,8 @@ DIAGNOSTIC_ONLY. Nothing this tool emits is trusted evidence:
   ``NO_FAILURES_OBSERVED`` (which is not a PASS either).
 * Parse mode never masks the original pytest status (see parse_mode_exit):
   without ``--pytest-exit-code`` it exits 20, with a non-zero code it exits
-  with that code unchanged.
+  with that code unchanged, and any invalid input (bad arguments or exit
+  code value, unreadable log, unwritable output) exits 21.
 * ``--run-targeted`` NEVER exits 0. A targeted PASS exits
   ``EXIT_TARGETED_PASS_NOT_FINAL`` so no shell ``&&``, CI step or wrapper can
   mistake it for the final verdict. The complete suite remains mandatory and
@@ -55,8 +56,11 @@ EXIT_TARGETED_TIMEOUT = 14
 #   pytest's own verdict passed through, not a triage claim)
 # * --pytest-exit-code 0, log shows failures/UNKNOWN -> EXIT_LOG_CONTRADICTS_EXIT
 # * no --pytest-exit-code             -> EXIT_PARSE_ONLY_NO_VERDICT (never 0)
+# * invalid input of any kind (bad/missing --pytest-exit-code value, bad
+#   arguments, unreadable log, unwritable --output) -> EXIT_INVALID_INPUT
 EXIT_PARSE_ONLY_NO_VERDICT = 20
 EXIT_LOG_CONTRADICTS_EXIT = 21
+EXIT_INVALID_INPUT = 21  # same status: the CLI cannot vouch for its inputs
 
 _RESULT_RE = re.compile(r"^(FAILED|ERROR)\s+(.+?)(?:\s+-\s+(.*))?$")
 _HEADING_RE = re.compile(
@@ -165,32 +169,86 @@ def _find_section(nodeid: str, phase: str, sections: dict[str, list[str]]) -> li
     return None
 
 
-def _evidence_phases(nodeid: str, outcomes: list[str], sections: dict[str, list[str]]) -> list[str]:
-    """Assign each summary outcome of one node to its own pytest phase.
+_E_LINE_RE = re.compile(rf"^E\s+({_EXC_NAME})(?::\s*(.*))?$")
+_DETAIL_RE = re.compile(rf"^({_EXC_NAME})(?::\s*(.*))?$")
 
-    FAILED is always the call phase. An ERROR on a file-level id is a
-    collection error. Otherwise ERRORs are setup/teardown: a FAILED call
-    implies setup passed, so its ERROR is teardown; with no FAILED, ERRORs
-    are matched to setup first then teardown. Unattributable ERRORs keep
-    phase 'error' and an UNKNOWN root frame rather than borrowing another
-    phase's traceback.
+
+def _norm(text: str | None) -> str:
+    return " ".join((text or "").split())
+
+
+def _section_exception(section: list[str]) -> tuple[str, str] | None:
+    """(short exception type, first message line) of the section's final E line."""
+    for line in reversed(section):
+        match = _E_LINE_RE.match(line.strip())
+        if match:
+            return match.group(1).rsplit(".", 1)[-1], _norm(match.group(2))
+    return None
+
+
+def _detail_matches_section(detail: str | None, section: list[str] | None) -> bool:
+    """True only when the summary line's exception is evidenced by the section.
+
+    The summary detail must name an exception whose short type equals the
+    section's final E-line type; a non-empty summary message must be a prefix
+    of the section message (pytest may truncate the summary with '...').
+    Missing detail or missing traceback is never a match.
     """
-    phases: list[str] = []
-    has_failed = "FAILED" in outcomes
-    remaining = (["teardown"] if has_failed else ["setup", "teardown"])
-    for outcome in outcomes:
+    if not detail or not section:
+        return False
+    found = _section_exception(section)
+    match = _DETAIL_RE.match(detail.strip())
+    if found is None or match is None:
+        return False
+    if match.group(1).rsplit(".", 1)[-1] != found[0]:
+        return False
+    summary_msg = _norm(match.group(2))
+    if summary_msg.endswith("..."):
+        summary_msg = summary_msg[:-3].rstrip()
+    return not summary_msg or found[1].startswith(summary_msg)
+
+
+def _evidence_phases(nodeid: str, items: list[tuple[str, str | None]],
+                     sections: dict[str, list[str]]) -> list[str]:
+    """Assign each summary outcome of one node to a pytest phase from evidence.
+
+    FAILED is the call phase; a file-level ERROR is collection. A node-level
+    ERROR is attributed to setup or teardown ONLY when its summary exception
+    is evidenced by exactly one still-unclaimed traceback section of that
+    phase (see _detail_matches_section). A FAILED call means setup passed, so
+    setup is not a candidate. Ambiguous (several candidates, or several
+    ERRORs competing for one section) or unevidenced ERRORs get phase
+    'error' and an UNKNOWN root frame. Input order and message text order
+    never decide attribution.
+    """
+    has_failed = any(outcome == "FAILED" for outcome, _ in items)
+    allowed = ("teardown",) if has_failed else ("setup", "teardown")
+    phases: list[str | None] = [None] * len(items)
+    options: dict[int, set[str]] = {}
+    for index, (outcome, detail) in enumerate(items):
         if outcome == "FAILED":
-            phases.append("call")
+            phases[index] = "call"
         elif "::" not in nodeid:
-            phases.append("collection")
+            phases[index] = "collection"
         else:
-            chosen = next((ph for ph in remaining if _find_section(nodeid, ph, sections) is not None), None)
-            if chosen is None:
-                phases.append("error")
-            else:
-                remaining.remove(chosen)
-                phases.append(chosen)
-    return phases
+            options[index] = {ph for ph in allowed
+                              if _detail_matches_section(detail, _find_section(nodeid, ph, sections))}
+    claimed: set[str] = set()
+    progress = True
+    while progress:
+        progress = False
+        singles: dict[str, list[int]] = defaultdict(list)
+        for index, opts in options.items():
+            live = opts - claimed
+            if len(live) == 1:
+                singles[next(iter(live))].append(index)
+        for phase, indexes in singles.items():
+            if len(indexes) == 1:
+                phases[indexes[0]] = phase
+                claimed.add(phase)
+                del options[indexes[0]]
+                progress = True
+    return [phase or "error" for phase in phases]
 
 
 def _final_counts(lines: list[str]) -> dict[str, int] | None:
@@ -249,9 +307,7 @@ def parse_failures(log: str) -> dict[str, Any]:
     details: dict[str, dict[str, Any]] = {}
     for nodeid in sorted(summary):
         items = summary[nodeid]
-        # FAILED first so phase assignment knows the call phase happened.
-        items = sorted(items, key=lambda it: (it[0] != "FAILED", it[0], it[1] or ""))
-        phases = _evidence_phases(nodeid, [o for o, _ in items], sections)
+        phases = _evidence_phases(nodeid, items, sections)
         for (outcome, detail), phase in zip(items, phases):
             section = _find_section(nodeid, phase, sections) if phase != "error" else None
             section = section or []
@@ -265,6 +321,7 @@ def parse_failures(log: str) -> dict[str, Any]:
                 json.dumps(key, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
             grouped[fingerprint].append({
                 "nodeid": nodeid, "outcome": outcome, "phase": phase,
+                "summary_detail": _norm(detail) or None,
                 "exception_type": exception, "root_frame": root,
                 "raises_actual_message": _raises_actual(section),
             })
@@ -359,8 +416,42 @@ def run_targeted(report: dict[str, Any], *, test_root: Path | str = ROOT,
                          EXIT_TARGETED_FAIL)
 
 
+class _UsageError(Exception):
+    pass
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """argparse exits 2 on bad input, which collides with pytest's exit 2
+    (interrupted). Raise instead so main() applies the documented codes."""
+
+    def error(self, message: str):  # type: ignore[override]
+        raise _UsageError(message)
+
+    def exit(self, status: int = 0, message: str | None = None):  # type: ignore[override]
+        # --help would otherwise exit 0; no invocation of this tool may
+        # produce a success status without a verdict.
+        if message:
+            print(message, file=sys.stderr, end="")
+        raise _HelpExit()
+
+
+class _HelpExit(Exception):
+    pass
+
+
+def _parse_exit_code(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not re.fullmatch(r"[0-9]{1,3}", text) or int(text) > 255:
+        raise _UsageError(f"--pytest-exit-code must be an integer 0..255, got {raw!r}")
+    return int(text)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = list(sys.argv[1:] if argv is None else argv)
+    targeted = "--run-targeted" in argv
+    parser = _ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("log", nargs="?", help="pytest log to fingerprint")
     parser.add_argument("--output", help="write JSON report to this path")
     parser.add_argument("--input", help="existing JSON report for --run-targeted")
@@ -368,24 +459,43 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-targeted", action="store_true",
                         help="rerun only failed node IDs; never exits 0 (see docstring)")
     parser.add_argument("--summary", action="store_true", help="print one line per group instead of JSON")
-    parser.add_argument("--pytest-exit-code", type=int, default=None,
-                        help="exit status of the original pytest run; propagated unchanged when non-zero")
-    args = parser.parse_args(argv)
+    parser.add_argument("--pytest-exit-code", default=None,
+                        help="exit status (0..255) of the original pytest run; non-zero propagates unchanged")
+    try:
+        args = parser.parse_args(argv)
+        if args.run_targeted:
+            if not args.input:
+                raise _UsageError("--run-targeted requires --input")
+            if args.pytest_exit_code is not None or args.log:
+                raise _UsageError("--run-targeted does not accept a log or --pytest-exit-code")
+        else:
+            pytest_exit_code = _parse_exit_code(args.pytest_exit_code)
+            if not args.log:
+                raise _UsageError("a pytest log is required unless --run-targeted is used")
+    except _HelpExit:
+        return EXIT_INVALID_REPORT if targeted else EXIT_PARSE_ONLY_NO_VERDICT
+    except _UsageError as exc:
+        print(f"TRIAGE_INVALID_INPUT {exc}", file=sys.stderr)
+        if targeted:
+            return _emit_verdict("INVALID_REPORT", [], None, EXIT_INVALID_REPORT)
+        return EXIT_INVALID_INPUT
+
     if args.run_targeted:
-        if not args.input:
-            parser.error("--run-targeted requires --input")
         try:
             report = json.loads(Path(args.input).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             print(f"TRIAGE_INVALID_REPORT {exc}", file=sys.stderr)
             return _emit_verdict("INVALID_REPORT", [], None, EXIT_INVALID_REPORT)
         return run_targeted(report, test_root=args.test_root)
-    if not args.log:
-        parser.error("a pytest log is required unless --run-targeted is used")
-    report = parse_failures(Path(args.log).read_text(encoding="utf-8", errors="replace"))
-    rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
-    if args.output:
-        Path(args.output).write_text(rendered, encoding="utf-8")
+
+    try:
+        report = parse_failures(Path(args.log).read_text(encoding="utf-8", errors="replace"))
+        rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
+        if args.output:
+            Path(args.output).write_text(rendered, encoding="utf-8")
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"TRIAGE_INVALID_INPUT {exc}", file=sys.stderr)
+        return EXIT_INVALID_INPUT
     if args.summary:
         print(f"# {report['status']} DIAGNOSTIC_ONLY failed={report['failed_count']} "
               f"groups={report['group_count']} anomalies={report['anomalies']}")
@@ -395,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"{group['exception_type']} @ {frame['file']}:{frame['line']} ({frame['function']})")
     else:
         print(rendered, end="")
-    return parse_mode_exit(report, args.pytest_exit_code)
+    return parse_mode_exit(report, pytest_exit_code)
 
 
 def parse_mode_exit(report: dict[str, Any], pytest_exit_code: Any) -> int:
@@ -403,7 +513,7 @@ def parse_mode_exit(report: dict[str, Any], pytest_exit_code: Any) -> int:
     if pytest_exit_code is None:
         return EXIT_PARSE_ONLY_NO_VERDICT
     if type(pytest_exit_code) is not int or not 0 <= pytest_exit_code <= 255:
-        return EXIT_LOG_CONTRADICTS_EXIT
+        return EXIT_INVALID_INPUT
     if pytest_exit_code != 0:
         return pytest_exit_code
     if report.get("status") == "NO_FAILURES_OBSERVED" and not report.get("anomalies"):

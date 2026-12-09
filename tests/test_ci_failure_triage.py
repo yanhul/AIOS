@@ -429,3 +429,141 @@ def test_cli_parse_mode_without_exit_code_is_never_success(tmp_path):
     log = tmp_path / "pytest.log"
     log.write_text(PASSING_LOG)
     assert triage.main([str(log), "--summary"]) == triage.EXIT_PARSE_ONLY_NO_VERDICT
+
+
+# ---- P1: ERROR phase attribution is evidence-based, not order-based -------
+
+def _errors_log(summary_lines, setup=("ZeroDivisionError", "z"), teardown=("AttributeError", "a")):
+    return f"""==================================== ERRORS ====================================
+___________________ ERROR at setup of test_w ___________________
+core/res.py:10: in acquire
+E   {setup[0]}: {setup[1]}
+___________________ ERROR at teardown of test_w ___________________
+core/res.py:20: in release
+E   {teardown[0]}: {teardown[1]}
+=========================== short test summary info ============================
+{summary_lines}
+2 errors in 0.1s
+"""
+
+
+@pytest.mark.parametrize("summary", [
+    "ERROR tests/test_w.py::test_w - ZeroDivisionError: z\nERROR tests/test_w.py::test_w - AttributeError: a",
+    "ERROR tests/test_w.py::test_w - AttributeError: a\nERROR tests/test_w.py::test_w - ZeroDivisionError: z",
+])
+def test_error_phase_follows_traceback_not_alphabetical_or_line_order(summary):
+    # 'AttributeError' sorts before 'ZeroDivisionError'; the previous parser
+    # therefore attributed the teardown error to setup.
+    w = _evidence(parse_failures(_errors_log(summary)), "tests/test_w.py::test_w")
+    # Each summary line is paired with the traceback that evidences it.
+    assert [(e["phase"], e["summary_detail"], e["exception_type"], e["root_frame"]["line"]) for e in w] == [
+        ("setup", "ZeroDivisionError: z", "ZeroDivisionError", 10),
+        ("teardown", "AttributeError: a", "AttributeError", 20)]
+
+
+def test_ambiguous_identical_setup_and_teardown_errors_are_unattributed():
+    summary = ("ERROR tests/test_w.py::test_w - OSError: same\n"
+               "ERROR tests/test_w.py::test_w - OSError: other")
+    report = parse_failures(_errors_log(summary, setup=("OSError", "same"), teardown=("OSError", "same")))
+    w = _evidence(report, "tests/test_w.py::test_w")
+    # 'same' matches both sections, 'other' matches none: nothing is guessed.
+    assert {e["phase"] for e in w} == {"error"}
+    assert report["status"] == "UNKNOWN"
+
+
+def test_error_whose_exception_has_no_matching_traceback_is_unattributed():
+    summary = ("ERROR tests/test_w.py::test_w - KeyError: k\n"
+               "ERROR tests/test_w.py::test_w - AttributeError: a")
+    w = _evidence(parse_failures(_errors_log(summary)), "tests/test_w.py::test_w")
+    by_type = {e["exception_type"]: e for e in w}
+    assert by_type["AttributeError"]["phase"] == "teardown"
+    assert by_type["KeyError"]["phase"] == "error" and by_type["KeyError"]["root_frame"]["kind"] == "UNKNOWN"
+
+
+def test_error_without_summary_detail_is_never_attributed_by_position():
+    log = """==================================== ERRORS ====================================
+___________________ ERROR at setup of test_n ___________________
+core/res.py:10: in acquire
+E   RuntimeError: boom
+=========================== short test summary info ============================
+ERROR tests/test_n.py::test_n
+1 error in 0.1s
+"""
+    n = _evidence(parse_failures(log), "tests/test_n.py::test_n")
+    assert n[0]["phase"] == "error" and n[0]["root_frame"]["kind"] == "UNKNOWN"
+
+
+def test_truncated_summary_message_matches_by_prefix():
+    long_msg = "x" * 120
+    log = _errors_log(f"ERROR tests/test_w.py::test_w - ValueError: {long_msg[:40]}...",
+                      setup=("ValueError", long_msg))
+    log = log.replace("2 errors in 0.1s", "1 error in 0.1s")
+    w = _evidence(parse_failures(log), "tests/test_w.py::test_w")
+    assert [(e["phase"], e["root_frame"]["line"]) for e in w] == [("setup", 10)]
+
+
+def test_failed_call_excludes_setup_attribution():
+    log = """==================================== ERRORS ====================================
+___________________ ERROR at setup of test_f ___________________
+core/res.py:10: in acquire
+E   RuntimeError: boom
+=================================== FAILURES ===================================
+___________________ test_f ___________________
+tests/test_f.py:3: in test_f
+E   AssertionError: no
+=========================== short test summary info ============================
+FAILED tests/test_f.py::test_f - AssertionError: no
+ERROR tests/test_f.py::test_f - RuntimeError: boom
+1 failed, 1 error in 0.1s
+"""
+    f = _evidence(parse_failures(log), "tests/test_f.py::test_f")
+    err = next(e for e in f if e["outcome"] == "ERROR")
+    # A failed call proves setup passed; a setup traceback here is inconsistent.
+    assert err["phase"] == "error" and err["root_frame"]["kind"] == "UNKNOWN"
+
+
+# ---- P2: CLI invalid input exits 21 (parse) / 13 (targeted), never 0/2 ------
+
+@pytest.mark.parametrize("extra", [
+    ["--pytest-exit-code", "abc"], ["--pytest-exit-code", "256"], ["--pytest-exit-code", "-1"],
+    ["--pytest-exit-code", "true"], ["--pytest-exit-code", "1.0"], ["--pytest-exit-code", ""],
+    ["--pytest-exit-code"], ["--bogus-flag"],
+])
+def test_cli_invalid_parse_arguments_exit_21(tmp_path, extra):
+    log = tmp_path / "pytest.log"
+    log.write_text(FAILING_LOG)
+    assert triage.main([str(log), *extra]) == triage.EXIT_INVALID_INPUT == 21
+
+
+def test_cli_missing_or_unreadable_log_and_unwritable_output_exit_21(tmp_path):
+    assert triage.main(["--pytest-exit-code", "1"]) == 21
+    assert triage.main([str(tmp_path / "missing.log"), "--pytest-exit-code", "1"]) == 21
+    assert triage.main([str(tmp_path), "--pytest-exit-code", "0"]) == 21  # directory, not a file
+    log = tmp_path / "pytest.log"
+    log.write_text(PASSING_LOG)
+    assert triage.main([str(log), "--pytest-exit-code", "0", "--output", str(tmp_path)]) == 21
+
+
+def test_cli_help_is_not_success():
+    assert triage.main(["--help"]) == triage.EXIT_PARSE_ONLY_NO_VERDICT
+    assert triage.main(["--run-targeted", "--help"]) == triage.EXIT_INVALID_REPORT
+
+
+@pytest.mark.parametrize("argv", [
+    ["--run-targeted"], ["--run-targeted", "--input", "x.json", "--pytest-exit-code", "0"],
+    ["--run-targeted", "--input", "x.json", "--bogus-flag"],
+])
+def test_cli_invalid_targeted_arguments_exit_13(argv):
+    assert triage.main(argv) == triage.EXIT_INVALID_REPORT
+
+
+def test_cli_subprocess_bad_exit_code_value_is_21_not_argparse_2(tmp_path):
+    log = tmp_path / "pytest.log"
+    log.write_text(FAILING_LOG)
+    proc = subprocess.run(
+        [sys.executable, "-B", str(REPO / "scripts" / "ci_failure_triage.py"), str(log),
+         "--pytest-exit-code", "not-a-number"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 21, proc.stdout + proc.stderr
+    assert "TRIAGE_INVALID_INPUT" in proc.stderr
