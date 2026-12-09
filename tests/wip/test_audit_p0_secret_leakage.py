@@ -50,7 +50,7 @@ FAKE = {name: "wip-audit-fake-" + name.lower() + "-0123456789abcdef" for name in
 # Child probe: dump the environment it actually received, then behave well.
 PROBE_SRC = """
 import json, os, sys
-dump = os.environ.get("AIOS_TEST_ENV_DUMP")
+dump = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AIOS_TEST_ENV_DUMP"))
 if dump:
     with open(dump, "w", encoding="utf-8") as fh:
         json.dump(dict(os.environ), fh)
@@ -203,7 +203,7 @@ def test_site8_repair_worker_whitelist(sandbox):
     worker = AgentRepairWorker(
         sandbox["tmp"],
         authority=object(),
-        allowed_test_commands=((sys.executable, sandbox["probe"]),),
+        allowed_test_commands=((sys.executable, sandbox["probe"], sandbox["dump"]),),
         timeout_seconds=30,
     )
     evidence = worker.test()
