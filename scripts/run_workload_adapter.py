@@ -13,7 +13,7 @@ from pathlib import Path
 AIOS_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AIOS_ROOT))
 
-from adapters.bounded_process import child_process_environment
+from core.process_env import child_process_environment
 import yaml
 
 from core.capability_catalog import load_catalog
