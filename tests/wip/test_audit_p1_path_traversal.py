@@ -230,22 +230,13 @@ def test_authority_directory_symlink_outside_state_is_rejected(tmp_path):
     assert rec.escaped() == [], f"loader opened outside state directory: {rec.escaped()}"
 
 
-def test_reproduces_parent_directory_symlink_swap_read_outside(aios_dir, tmp_path, monkeypatch):
-    """Deterministic TOCTOU reproducer for _path() -> _load().
-
-    The _load hook runs only after load_permit has completed _path(). Replacing
-    the checked 'permits' directory with a symlink at that point models an
-    attacker able to mutate the authority tree concurrently. The path string
-    returned by realpath still traverses the replacement directory at open().
-    """
+def test_parent_directory_symlink_swap_is_rejected(aios_dir, tmp_path, monkeypatch):
+    """A directory swap after path validation must not read an outside record."""
     import core.authority as authority_module
 
     outside = tmp_path / "outside-authority"
     outside.mkdir()
-    outside_record = {
-        "permit_id": PERMIT_ID,
-        "marker": "READ_FROM_OUTSIDE",
-    }
+    outside_record = {"permit_id": PERMIT_ID, "marker": "READ_FROM_OUTSIDE"}
     (outside / (PERMIT_ID + ".json")).write_text(
         json.dumps(outside_record), encoding="utf-8"
     )
@@ -254,7 +245,7 @@ def test_reproduces_parent_directory_symlink_swap_read_outside(aios_dir, tmp_pat
     original_load = authority_module._load
     swapped = {"done": False}
 
-    def swap_then_load(path):
+    def swap_then_load(path, **kwargs):
         if not swapped["done"] and Path(path).name == PERMIT_ID + ".json":
             backup = permits_dir.with_name("permits.checked")
             permits_dir.rename(backup)
@@ -264,11 +255,10 @@ def test_reproduces_parent_directory_symlink_swap_read_outside(aios_dir, tmp_pat
                 backup.rename(permits_dir)
                 pytest.skip("directory symlinks are unavailable on this platform")
             swapped["done"] = True
-        return original_load(path)
+        return original_load(path, **kwargs)
 
     monkeypatch.setattr(authority_module, "_load", swap_then_load)
-    record = load_permit(str(aios_dir), PERMIT_ID)
+    with pytest.raises(ValueError, match="opened authority record escapes trusted authority root"):
+        load_permit(str(aios_dir), PERMIT_ID)
 
-    # This assertion intentionally passes only when the outside record was read.
-    # A passing test therefore confirms the TOCTOU behavior, not a security fix.
-    assert record.get("marker") == "READ_FROM_OUTSIDE"
+    assert swapped["done"], "TOCTOU swap was not exercised"
