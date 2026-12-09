@@ -190,9 +190,10 @@ def _detail_matches_section(detail: str | None, section: list[str] | None) -> bo
     """True only when the summary line's exception is evidenced by the section.
 
     The summary detail must name an exception whose short type equals the
-    section's final E-line type; a non-empty summary message must be a prefix
-    of the section message (pytest may truncate the summary with '...').
-    Missing detail or missing traceback is never a match.
+    section's final E-line type, and its message must equal the section
+    message after whitespace normalization. Only a summary ending in '...'
+    (pytest truncation) may match by prefix, and the kept part must be
+    non-empty. Missing detail or missing traceback is never a match.
     """
     if not detail or not section:
         return False
@@ -204,8 +205,12 @@ def _detail_matches_section(detail: str | None, section: list[str] | None) -> bo
         return False
     summary_msg = _norm(match.group(2))
     if summary_msg.endswith("..."):
-        summary_msg = summary_msg[:-3].rstrip()
-    return not summary_msg or found[1].startswith(summary_msg)
+        # pytest truncated the summary: the kept part must be a non-empty
+        # prefix of the traceback message.
+        kept = summary_msg[:-3].rstrip()
+        return bool(kept) and found[1].startswith(kept)
+    # Not truncated: messages must be identical after whitespace normalization.
+    return summary_msg == found[1]
 
 
 def _evidence_phases(nodeid: str, items: list[tuple[str, str | None]],

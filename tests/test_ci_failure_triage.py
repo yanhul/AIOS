@@ -567,3 +567,42 @@ def test_cli_subprocess_bad_exit_code_value_is_21_not_argparse_2(tmp_path):
     )
     assert proc.returncode == 21, proc.stdout + proc.stderr
     assert "TRIAGE_INVALID_INPUT" in proc.stderr
+
+
+# ---- round 5: prefix matching only for pytest-truncated ('...') summaries --
+
+from scripts.ci_failure_triage import _detail_matches_section  # noqa: E402
+
+_SEC = ["core/res.py:10: in acquire", "E   ValueError: permission denied"]
+
+
+@pytest.mark.parametrize("detail, expected", [
+    ("ValueError: permission denied", True),            # exact
+    ("ValueError:   permission   denied", True),        # whitespace-normalized exact
+    ("ValueError: permission...", True),                # truncated prefix
+    ("ValueError: permission", False),                  # untruncated prefix is NOT a match
+    ("ValueError: permission denied!", False),
+    ("ValueError: perm...", True),
+    ("ValueError: other...", False),
+    ("ValueError: ...", False),                         # empty kept part
+    ("ValueError", False),                              # empty vs non-empty message
+    ("KeyError: permission denied", False),
+    ("", False), (None, False),
+])
+def test_detail_match_requires_equality_unless_truncated(detail, expected):
+    assert _detail_matches_section(detail, _SEC) is expected
+    assert _detail_matches_section(detail, []) is False
+
+
+def test_detail_match_empty_messages_on_both_sides():
+    assert _detail_matches_section("ValueError", ["E   ValueError"]) is True
+
+
+def test_untruncated_prefix_summary_does_not_attribute_phase():
+    log = _errors_log("ERROR tests/test_w.py::test_w - ValueError: permission",
+                      setup=("ValueError", "permission denied"))
+    log = log.replace("2 errors in 0.1s", "1 error in 0.1s")
+    report = parse_failures(log)
+    w = _evidence(report, "tests/test_w.py::test_w")
+    assert [(e["phase"], e["root_frame"]["kind"]) for e in w] == [("error", "UNKNOWN")]
+    assert report["status"] == "UNKNOWN"
