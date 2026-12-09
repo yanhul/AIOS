@@ -161,12 +161,10 @@ def test_load_attestation_valid_id(aios_dir):
     assert load_attestation(str(aios_dir), PERMIT_ID) == att
 
 
-def test_load_contract_valid_id(aios_dir):
-    """Full positive path including the identity re-check.
+def test_load_contract_valid_id_identity_check(aios_dir, monkeypatch):
+    """Positive loader control; policy authority is isolated from this path test."""
+    import core.authority as authority_module
 
-    Depends on policy resolution (resolve_policy). If the fixture policy is not
-    present this test SKIPs as UNKNOWN rather than failing for the wrong reason.
-    """
     contract = {
         "contract_type": "EXECUTION_CONTRACT",
         "task_id": "T-audit",
@@ -186,10 +184,8 @@ def test_load_contract_valid_id(aios_dir):
     record["contract_id"] = cid
     path = aios_dir / "authority" / "contracts" / (cid + ".json")
     path.write_text(json.dumps(record), encoding="utf-8")
-    try:
-        loaded = load_contract(str(aios_dir), cid)
-    except Exception as exc:
-        pytest.skip(f"UNKNOWN: contract positive path needs policy fixture: {exc}")
+    monkeypatch.setattr(authority_module, "_resolve_policy", lambda *_args: None)
+    loaded = load_contract(str(aios_dir), cid)
     assert loaded["contract_id"] == cid
 
 
@@ -215,3 +211,20 @@ def test_valid_id_symlink_to_outside_is_rejected(aios_dir, tmp_path):
         _, exc = _call_loader(load_permit, aios_dir, PERMIT_ID)
     assert isinstance(exc, ValueError), f"symlink escape was not rejected: {exc!r}"
     assert rec.escaped() == [], f"loader opened a path outside aios_dir: {rec.escaped()}"
+
+
+def test_authority_directory_symlink_outside_state_is_rejected(tmp_path):
+    state = tmp_path / "aios-state"
+    state.mkdir()
+    outside = tmp_path / "outside-authority"
+    (outside / "permits").mkdir(parents=True)
+    (outside / "contracts").mkdir()
+    (outside / "attestations").mkdir()
+    (outside / "permits" / (PERMIT_ID + ".json")).write_text(
+        json.dumps({"permit_id": PERMIT_ID}), encoding="utf-8"
+    )
+    (state / "authority").symlink_to(outside, target_is_directory=True)
+    with OpenRecorder(state) as rec:
+        _, exc = _call_loader(load_permit, state, PERMIT_ID)
+    assert isinstance(exc, ValueError), f"authority-root symlink escape was not rejected: {exc!r}"
+    assert rec.escaped() == [], f"loader opened outside state directory: {rec.escaped()}"
