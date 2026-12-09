@@ -196,27 +196,19 @@ def test_site7_minimind_child_environment(sandbox, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_site8_repair_worker_whitelist(sandbox):
-    try:
-        from core.agent_repair_worker import RepairWorker  # noqa: F401
-    except ImportError:
-        pytest.skip("UNKNOWN: RepairWorker import differs from inventory assumption")
+    from core.agent_repair_worker import AgentRepairWorker
 
-    mod = importlib.import_module("core.agent_repair_worker")
-    worker_cls = next(
-        (obj for _, obj in inspect.getmembers(mod, inspect.isclass)
-         if any("allowed_test_commands" in vars(f) for f in getattr(obj, "__dataclass_fields__", {}).values())),
-        None,
+    # A real worker instance executes only the explicitly allowlisted probe.
+    # Its PatchAuthority is not consulted by the test() path.
+    worker = AgentRepairWorker(
+        sandbox["tmp"],
+        authority=object(),
+        allowed_test_commands=((sys.executable, sandbox["probe"]),),
+        timeout_seconds=30,
     )
-    if worker_cls is None:
-        pytest.skip("UNKNOWN: run_trusted_tests entry point not instrumentable safely")
-
-    # The whitelist path builds its own env; if it ever switches to inheritance
-    # this probe (run as the trusted test command) will catch it.
-    pytest.skip(
-        "UNKNOWN: whitelist site verified by code inspection (env allowlist); "
-        "spawn-level probe requires repo fixture - implement with worker fixture "
-        "before counting as PASS"
-    )
+    evidence = worker.test()
+    assert evidence.status == "PASS", evidence
+    _assert_no_secrets(_read_dump(sandbox), "site8 AgentRepairWorker.test allowlist")
 
 
 # ---------------------------------------------------------------------------
