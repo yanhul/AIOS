@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from adapters.bounded_process import child_process_environment
 from pathlib import Path
 
 
@@ -20,7 +21,7 @@ def main() -> int:
 
     root = Path(args.root).resolve()
     adapter = Path(args.adapter).resolve()
-    env = os.environ.copy()
+    env = child_process_environment()
     env["MINIMIND_ROOT"] = str(root)
     proc = subprocess.run(
         [sys.executable, str(adapter)],
