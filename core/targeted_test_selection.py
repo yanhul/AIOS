@@ -17,6 +17,13 @@ _NODEID_RE = re.compile(
 )
 
 
+def is_safe_nodeid(nodeid: Any) -> bool:
+    """Syntactic allowlist for a relative pytest node id (no path traversal)."""
+    if not isinstance(nodeid, str) or not _NODEID_RE.fullmatch(nodeid):
+        return False
+    return ".." not in Path(nodeid.split("::", 1)[0]).parts
+
+
 def select_pytest_targets(fingerprint: Any, test_root: Path) -> dict[str, Any]:
     """Return a safe targeted command or an explicit full-suite fallback."""
     fallback = {
@@ -68,4 +75,4 @@ def select_pytest_targets(fingerprint: Any, test_root: Path) -> dict[str, Any]:
     }
 
 
-__all__ = ["FULL_PYTEST_COMMAND", "select_pytest_targets"]
+__all__ = ["FULL_PYTEST_COMMAND", "is_safe_nodeid", "select_pytest_targets"]
