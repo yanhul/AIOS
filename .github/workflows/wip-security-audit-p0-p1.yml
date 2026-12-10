@@ -98,3 +98,37 @@ jobs:
             exit 1
           fi
           echo "Both audit test files exited 0. Review SKIP/UNKNOWN counts before any PASS conclusion."
+
+  p1-windows:
+    name: P1 authority path boundary (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact audited commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pytest PyYAML cryptography
+
+      - name: Run P1 authority path boundary tests on Windows
+        shell: pwsh
+        run: |
+          python -m pytest tests/wip/test_audit_p1_path_traversal.py -vv -rs --junitxml=audit-p1-windows-junit.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows P1 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aios-wip-p1-windows-${{ github.sha }}
+          path: audit-p1-windows-junit.xml
+          if-no-files-found: warn
+          retention-days: 30
