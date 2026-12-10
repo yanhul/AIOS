@@ -216,8 +216,11 @@ def main() -> int:
     result["digest"] = compute_test_evidence_digest(result)
     Path("repair-test-result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
     print(json.dumps({"status": result["status"], "returncode": run["returncode"],
-                      "completion": completion.get("status"), "patch_digest": expected_patch,
-                      "isolation": result["isolation"]}))
+                      "completion": completion.get("status"),
+                      "completion_reasons": completion.get("reasons", []),
+                      "oracle_events": [r.get("event") for r in run.get("records", [])],
+                      "junit_present": run.get("junit_xml") is not None,
+                      "patch_digest": expected_patch, "isolation": result["isolation"]}))
     return 0
 
 
