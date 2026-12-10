@@ -145,12 +145,11 @@ def main() -> int:
             # its private extracted source trees, HOME and TMPDIR. The oracle
             # plugin directory stays runner-owned and read-only.
             os.chmod(home, 0o700)
-            os.chmod(tmp, 0o700)
+            # Set traversal before chown: an unprivileged runner cannot chmod a
+            # directory after ownership has been transferred to the sandbox UID.
+            os.chmod(tmp, 0o711)
             subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(base_root), str(test_root),
                             str(home), str(tmp)], check=True, capture_output=True, text=True)
-            # Permit runner traversal (not directory listing) to read JUnit after sandbox exit.
-            # The sandbox UID still owns the directory and candidate-controlled report.
-            os.chmod(tmp, 0o711)
         try:
             base_env = _trusted_test_env(test_root=base_root, home=home, tmp=tmp,
                                          run_id=run_id, repository=repository)
