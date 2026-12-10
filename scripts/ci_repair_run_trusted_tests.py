@@ -217,7 +217,7 @@ def main() -> int:
     Path("repair-test-result.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
     print(json.dumps({"status": result["status"], "returncode": run["returncode"],
                       "completion": completion.get("status"),
-                      "completion_reasons": completion.get("reasons", []),
+                      "completion_detail": completion,
                       "oracle_events": [r.get("event") for r in run.get("records", [])],
                       "junit_present": run.get("junit_xml") is not None,
                       "patch_digest": expected_patch, "isolation": result["isolation"]}))
