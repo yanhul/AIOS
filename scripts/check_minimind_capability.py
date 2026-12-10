@@ -7,8 +7,15 @@ import json
 import os
 import subprocess
 import sys
-from core.process_env import child_process_environment
 from pathlib import Path
+
+# Invoked as python scripts/check_minimind_capability.py, Python places the
+# scripts/ directory rather than the repository root at sys.path[0].
+# Add the repository root so the shared core package is importable in CI.
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY_ROOT))
+
+from core.process_env import child_process_environment
 
 
 def main() -> int:
