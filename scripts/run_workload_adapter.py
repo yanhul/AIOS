@@ -13,6 +13,7 @@ from pathlib import Path
 AIOS_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AIOS_ROOT))
 
+from core.process_env import child_process_environment
 import yaml
 
 from core.capability_catalog import load_catalog
@@ -217,7 +218,7 @@ def main() -> int:
             print(canonical_json(saved))
             return 0
 
-        env = os.environ.copy()
+        env = child_process_environment()
         env.update({"AIOS_POLICY_DIGEST": args.policy_digest, "AIOS_CONTRACT_ID": contract_identity(contract),
                     "AIOS_EXECUTION_ID": args.execution_id, "AIOS_CAPABILITY": capability_ref,
                     "AIOS_PROBLEM": args.problem})

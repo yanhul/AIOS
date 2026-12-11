@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from core.authority import load_contract, persist_contract, persist_permit
+from core.process_env import child_process_environment
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import contract_identity
 from core.effect_authority import PROVIDER_RECEIPT_SCOPE, ProviderKeyring, create_effect, dispatch
@@ -119,6 +120,7 @@ def main() -> int:
             [sys.executable, __file__, "--child-root", str(root), "--marker", str(marker)],
             text=True,
             capture_output=True,
+            env=child_process_environment(),
         )
         if proc.returncode != 42:
             raise RuntimeError(f"crash fixture did not die at the intended boundary: rc={proc.returncode}")

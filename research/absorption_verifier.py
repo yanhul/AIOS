@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib, json, os, re, subprocess, sys
 from pathlib import Path
 from core.evidence import EvidenceRecord, attest_evidence
+from core.process_env import child_process_environment
 
 DEFAULT_INPUT = Path("research/artifacts/absorption-executor.json")
 DEFAULT_OUT = Path("research/artifacts/absorption-verification.json")
@@ -33,6 +34,7 @@ def run_independent_tests() -> tuple[bool, str]:
          "tests/test_absorption_pipeline.py", "tests/test_absorption_verifier.py",
          "tests/test_absorption_repair.py", "-v"],
         capture_output=True, text=True, timeout=120,
+        env=child_process_environment(),
     )
     output = (proc.stdout or "") + (proc.stderr or "")
     return proc.returncode == 0, hashlib.sha256(output.encode("utf-8")).hexdigest()
