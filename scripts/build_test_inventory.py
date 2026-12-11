@@ -84,6 +84,11 @@ def classify(tid: str) -> dict:
 
 
 def build(files: dict[str, bytes]) -> dict:
+    # The audit suite may have imported this script earlier from another checkout.
+    # Resolve the contract module at call time so the builder and verifier use the
+    # same already-loaded module (and therefore the same inventory schema).
+    from core import blackbox_contract as current_bc
+    bc = current_bc
     cases = []
     for path in sorted(p for p in files if bc.is_contract_path(p) and p != bc.INVENTORY_PATH):
         cases.extend(bc.validate_contract_document(path, bc.strict_loads(files[path], max_bytes=bc.MAX_CONTRACT_BYTES)))
