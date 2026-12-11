@@ -148,7 +148,7 @@ def test_wal_append_repairs_complete_record_missing_final_newline(tmp_path):
 
     store.save(first)
     raw = wal_path.read_bytes()
-    assert raw.endswith(b"\\n")
+    assert raw.endswith(b"\n")
     wal_path.write_bytes(raw[:-1])
 
     # The final record is checksum-valid, but its JSONL delimiter was torn.
