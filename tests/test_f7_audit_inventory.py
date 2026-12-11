@@ -15,12 +15,19 @@ import sys
 from pathlib import Path
 
 import pytest
+import importlib.util
 
 from core import blackbox_contract as bc  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-import build_test_inventory as bti  # noqa: E402
+# Load the builder from this checkout by absolute path. A bare import can reuse a
+# same-named module left in sys.modules by another test/plugin/checkout.
+_BUILDER_SPEC = importlib.util.spec_from_file_location(
+    "_aios_build_test_inventory", ROOT / "scripts" / "build_test_inventory.py")
+assert _BUILDER_SPEC and _BUILDER_SPEC.loader
+bti = importlib.util.module_from_spec(_BUILDER_SPEC)
+_BUILDER_SPEC.loader.exec_module(bti)
 
 
 @pytest.fixture(scope="module")
