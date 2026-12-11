@@ -1,5 +1,5 @@
 {
- "case_inventory_digest": "b6eee7f58378854cb877e260e519c5245b2fe9a609bdb0f54ab384575f2a6c68",
+ "case_inventory_digest": "18f65eac653c77e69af3526f3e8039bbc2ee88519f2bbf6a837703b96afa9578",
  "collection": {
   "algorithm": "aios.static-pytest-case-ids/v1",
   "collection_config_digest": "872afdcdc9770d4f4846f88fb3ba62b99dd34fa00c893fb02746b6e4fdad147a",
@@ -2044,46 +2044,15 @@
    "unknown_reason": null
   },
   {
-   "case_status": "STATIC_VERIFIED",
-   "cases": [
-    {
-     "case_id": "contract_id-CT-other",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[contract_id-CT-other]"
-    },
-    {
-     "case_id": "permit_id-PERMIT-other",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[permit_id-PERMIT-other]"
-    },
-    {
-     "case_id": "receipt_id-PR-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[receipt_id-PR-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb]"
-    },
-    {
-     "case_id": "issued_at-1.0",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[issued_at-1.0]"
-    },
-    {
-     "case_id": "expires_at-9000000000000.0",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[expires_at-9000000000000.0]"
-    },
-    {
-     "case_id": "signature-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected[signature-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]"
-    }
-   ],
+   "case_status": "UNKNOWN",
+   "cases": [],
    "class": "SECURITY_CRITICAL",
    "contracts": [],
    "id": "tests/test_audit_f04_minimind_trust_boundary.py::test_auth_field_changed_after_signing_rejected",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
    "source_sha256": "d3f4519d3332cbaad203f8dd188716c1c5b4b3493d45f50298bf3b3dd6a745fb",
-   "unknown_reason": null
+   "unknown_reason": "value value[5] is a string over 100 chars; its pytest id depends on the pytest version and configuration"
   },
   {
    "case_status": "STATIC_VERIFIED",
@@ -11382,7 +11351,7 @@
    "id": "tests/test_f7_case_inventory.py::test_collection_hook_still_makes_the_whole_inventory_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11399,7 +11368,7 @@
    "id": "tests/test_f7_case_inventory.py::test_environment_does_not_change_the_derived_inventory",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11421,7 +11390,7 @@
    "id": "tests/test_f7_case_inventory.py::test_inherited_test_methods_fail_closed",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11438,7 +11407,7 @@
    "id": "tests/test_f7_case_inventory.py::test_inventory_result_without_case_derivation_is_unknown_to_the_verifier",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11510,7 +11479,7 @@
    "id": "tests/test_f7_case_inventory.py::test_manifest_cannot_hide_forge_or_reclassify_cases",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11527,7 +11496,7 @@
    "id": "tests/test_f7_case_inventory.py::test_manifest_cases_equal_the_verifiers_own_derivation",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11544,7 +11513,7 @@
    "id": "tests/test_f7_case_inventory.py::test_marking_a_derivable_test_unknown_or_an_unknown_test_verified_is_rejected",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11636,6 +11605,11 @@
      "node_id": "tests/test_f7_case_inventory.py::test_non_derivable_parametrization_is_unknown_not_guessed[list-rebound]"
     },
     {
+     "case_id": "long-string-value",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_case_inventory.py::test_non_derivable_parametrization_is_unknown_not_guessed[long-string-value]"
+    },
+    {
      "case_id": "platform-dependent",
      "class": "SECURITY_CRITICAL",
      "node_id": "tests/test_f7_case_inventory.py::test_non_derivable_parametrization_is_unknown_not_guessed[platform-dependent]"
@@ -11651,7 +11625,7 @@
    "id": "tests/test_f7_case_inventory.py::test_non_derivable_parametrization_is_unknown_not_guessed",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11668,7 +11642,7 @@
    "id": "tests/test_f7_case_inventory.py::test_parametrized_conftest_fixture_makes_cases_in_scope_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11685,7 +11659,7 @@
    "id": "tests/test_f7_case_inventory.py::test_pytest_configuration_makes_every_case_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11702,7 +11676,7 @@
    "id": "tests/test_f7_case_inventory.py::test_real_repository_every_runtime_node_is_verified_or_under_an_unknown_test",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11734,7 +11708,7 @@
    "id": "tests/test_f7_case_inventory.py::test_source_change_without_manifest_change_is_rejected",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11751,7 +11725,7 @@
    "id": "tests/test_f7_case_inventory.py::test_static_case_ids_equal_real_pytest_collection",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -11768,7 +11742,7 @@
    "id": "tests/test_f7_case_inventory.py::test_verifier_refuses_attestation_when_a_case_is_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "49c8884ccaff77b1044ba4ece2575ee796bbbbddccdb4f3d14f9820347032ff5",
+   "source_sha256": "0f781b6a930be73882a38b9a048f1a25ed1dec1c220eef1a24fd2a02a7f015ee",
    "unknown_reason": null
   },
   {
@@ -12744,61 +12718,15 @@
    "unknown_reason": null
   },
   {
-   "case_status": "STATIC_VERIFIED",
-   "cases": [
-    {
-     "case_id": "import os\\nos._exit(0)\\n-lifecycle",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import os\\nos._exit(0)\\n-lifecycle]"
-    },
-    {
-     "case_id": "import ctypes\\nctypes.string_at(0)\\n-abnormally",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import ctypes\\nctypes.string_at(0)\\n-abnormally]"
-    },
-    {
-     "case_id": "import time\\ntime.sleep(60)\\n-timed out",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import time\\ntime.sleep(60)\\n-timed out]"
-    },
-    {
-     "case_id": "import atexit, os\\nVALUE = 1\\natexit.register(lambda: os._exit(0))\\n-differs",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import atexit, os\\nVALUE = 1\\natexit.register(lambda: os._exit(0))\\n-differs]"
-    },
-    {
-     "case_id": "import os, sys, subprocess\\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\\nos._exit(0)\\n-lifecycle",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import os, sys, subprocess\\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\\nos._exit(0)\\n-lifecycle]"
-    },
-    {
-     "case_id": "import sys\\n_r = sys.modules['aios_oracle_worker_reporter']\\n_r._NONCE = 'f' * 64\\nVALUE = 2\\n-nonce",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import sys\\n_r = sys.modules['aios_oracle_worker_reporter']\\n_r._NONCE = 'f' * 64\\nVALUE = 2\\n-nonce]"
-    },
-    {
-     "case_id": "import sys, os, json\\n_r = sys.modules['aios_oracle_worker_reporter']\\nos.write(_r._FD, (json.dumps({'event': 'finish', 'exitstatus': 0, 'nonce': '0' * 64, 'seq': 99}) + '\\\\n').encode())\\nVALUE = 2\\n-nonce",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import sys, os, json\\n_r = sys.modules['aios_oracle_worker_reporter']\\nos.write(_r._FD, (json.dumps({'event': 'finish', 'exitstatus': 0, 'nonce': '0' * 64, 'seq': 99}) + '\\\\n').encode())\\nVALUE = 2\\n-nonce]"
-    },
-    {
-     "case_id": "import sys\\n_r = sys.modules['aios_oracle_worker_reporter']\\n_r._SEQ[0] = 7\\nVALUE = 2\\n-order",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import sys\\n_r = sys.modules['aios_oracle_worker_reporter']\\n_r._SEQ[0] = 7\\nVALUE = 2\\n-order]"
-    },
-    {
-     "case_id": "import pytest\\npytest.skip('hide', allow_module_level=True)\\n-collect",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown[import pytest\\npytest.skip('hide', allow_module_level=True)\\n-collect]"
-    }
-   ],
+   "case_status": "UNKNOWN",
+   "cases": [],
    "class": "SECURITY_CRITICAL",
    "contracts": [],
    "id": "tests/test_f7_f6_independent_oracle.py::test_termination_channel_and_inventory_attacks_are_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
    "source_sha256": "6aa5a9e3a9e3d78d974dd4a6ce80ac9a6a68ccad0fccd22f1bce823d9612767f",
-   "unknown_reason": null
+   "unknown_reason": "value module[4] is a string over 100 chars; its pytest id depends on the pytest version and configuration"
   },
   {
    "case_status": "STATIC_VERIFIED",
@@ -13457,36 +13385,15 @@
    "unknown_reason": null
   },
   {
-   "case_status": "STATIC_VERIFIED",
-   "cases": [
-    {
-     "case_id": "no markers at all\\n1 passed in 0.1s",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_mutation_aggregation.py::test_missing_or_malformed_result_block_is_unknown[no markers at all\\n1 passed in 0.1s]"
-    },
-    {
-     "case_id": "AIOS-MUTATION-RESULT-BEGIN\\n{not json\\nAIOS-MUTATION-RESULT-END",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_mutation_aggregation.py::test_missing_or_malformed_result_block_is_unknown[AIOS-MUTATION-RESULT-BEGIN\\n{not json\\nAIOS-MUTATION-RESULT-END]"
-    },
-    {
-     "case_id": "AIOS-MUTATION-RESULT-BEGIN\\n{}\\nAIOS-MUTATION-RESULT-END\\nAIOS-MUTATION-RESULT-BEGIN\\n{}\\nAIOS-MUTATION-RESULT-END",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_mutation_aggregation.py::test_missing_or_malformed_result_block_is_unknown[AIOS-MUTATION-RESULT-BEGIN\\n{}\\nAIOS-MUTATION-RESULT-END\\nAIOS-MUTATION-RESULT-BEGIN\\n{}\\nAIOS-MUTATION-RESULT-END]"
-    },
-    {
-     "case_id": "AIOS-MUTATION-RESULT-END\\n{}\\nAIOS-MUTATION-RESULT-BEGIN",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_mutation_aggregation.py::test_missing_or_malformed_result_block_is_unknown[AIOS-MUTATION-RESULT-END\\n{}\\nAIOS-MUTATION-RESULT-BEGIN]"
-    }
-   ],
+   "case_status": "UNKNOWN",
+   "cases": [],
    "class": "SECURITY_CRITICAL",
    "contracts": [],
    "id": "tests/test_f7_mutation_aggregation.py::test_missing_or_malformed_result_block_is_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
    "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
-   "unknown_reason": null
+   "unknown_reason": "value text[2] is a string over 100 chars; its pytest id depends on the pytest version and configuration"
   },
   {
    "case_status": "STATIC_VERIFIED",
