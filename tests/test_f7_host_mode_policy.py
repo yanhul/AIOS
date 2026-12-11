@@ -80,7 +80,7 @@ def _policy(base, **over):
 def test_valid_policy_loads_and_defines_the_only_host_command(base):
     pol = S.load_signer_policy(str(_policy(base)))
     exp = S.expected_signer_config(pol)
-    assert exp["argv"][:4] == [os.path.realpath(sys.executable), "-I", "-B", "-c"]
+    assert exp["argv"][:5] == [os.path.realpath(sys.executable), "-I", "-S", "-B", "-c"]
     assert "from core.attestation_signer import signer_main" in exp["argv"][4] and len(exp["argv"]) == 5
     assert (exp["worker_uid"], exp["worker_gid"], exp["cwd"], exp["ro_binds"], exp["lease_token"]) == \
         (61002, 61002, "/", [], None)
