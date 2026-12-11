@@ -388,19 +388,20 @@ _ENV_SENSITIVE = re.compile(r"SECRET|TOKEN|PASSW|CREDENTIAL|KEYRING|SIGNING|PRIV
 
 
 def provider_env(source: Mapping[str, str] | None = None,
-                 extra: Mapping[str, str] | None = None) -> dict[str, str]:
+                 *, provider: str | None = None) -> dict[str, str]:
     """Allowlisted environment for provider/tool subprocesses (audit M1).
 
     Never inherit deployment authority material (attestation secrets, signing
-    keys, keyrings, cloud/SCM tokens) into an L1 provider process.
+    keys, keyrings, cloud/SCM tokens) into an L1 provider process. A provider
+    may receive only its own receipt-signing entry via the named provider
+    selector; callers cannot inject arbitrary extra environment variables.
     """
     src = os.environ if source is None else source
     env = {k: v for k, v in src.items()
            if (k.upper() in _ENV_ALLOW_EXACT or k.upper().startswith(_ENV_ALLOW_PREFIX))
            and not _ENV_SENSITIVE.search(k)}
-    # ``extra`` is an explicit, caller-reviewed grant (e.g. one provider's own
-    # scoped key); it is never derived from the ambient environment.
-    env.update(dict(extra or {}))
+    if provider is not None:
+        env.update(scoped_provider_signing_env(provider, source=src))
     return env
 
 
