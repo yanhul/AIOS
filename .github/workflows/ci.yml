@@ -105,6 +105,11 @@ jobs:
           # created in the root-owned signer tree by test subprocesses.
           sudo find /opt/aios-ci-root/core -type d -name __pycache__ -prune -exec rm -rf {} +
           sudo find /opt/aios-ci-root/core -type f -name '*.pyc' -delete
+          # Keep the trusted signer source tree immutable while tests and their child processes run.
+          # -I child interpreters ignore PYTHON* environment variables, so env-based pycache redirection alone is insufficient.
+          sudo mount --bind /opt/aios-ci-root/core /opt/aios-ci-root/core
+          trap 'sudo umount /opt/aios-ci-root/core' EXIT
+          sudo mount -o remount,bind,ro /opt/aios-ci-root/core
           # Redirect bytecode from every Python child process out of the
           # root-owned signer tree. PYTHONDONTWRITEBYTECODE is also set below;
           # the cache prefix protects against child processes that explicitly
