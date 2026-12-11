@@ -122,6 +122,7 @@ class DurableTransitionLog:
             if replay.dropped_tail_records:
                 self._truncate_incomplete_tail()
                 replay = self._replay_unlocked()
+            self._ensure_terminated_tail()
 
             body = {
                 "version": self.VERSION,
@@ -170,6 +171,7 @@ class DurableTransitionLog:
             if replay.dropped_tail_records:
                 self._truncate_incomplete_tail()
                 replay = self._replay_unlocked()
+            self._ensure_terminated_tail()
             for existing in replay.records:
                 if existing.get("transition") != transition:
                     continue
@@ -196,6 +198,31 @@ class DurableTransitionLog:
         """Replay only while holding the cross-process WAL lock."""
         with self._lock, _ProcessFileLock(self.path):
             return self._replay_unlocked()
+
+    def _ensure_terminated_tail(self) -> None:
+        """Terminate a complete final JSON record before a subsequent append.
+
+        A process can stop after the complete record bytes (including checksum)
+        reach the file but before the final newline is written. Replay can
+        validate that record, but appending directly would concatenate the next
+        record onto the same JSONL line. Under the caller's WAL lock, repair only
+        the missing delimiter; never discard a checksum-valid record.
+        """
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                if size == 0:
+                    return
+                fh.seek(-1, os.SEEK_END)
+                terminated = fh.read(1) == b"\\n"
+        except FileNotFoundError:
+            return
+        if not terminated:
+            with open(self.path, "ab") as fh:
+                fh.write(b"\\n")
+                fh.flush()
+                os.fsync(fh.fileno())
 
     def _truncate_incomplete_tail(self) -> None:
         # Preserve the committed prefix in place. Rewriting the whole WAL with
