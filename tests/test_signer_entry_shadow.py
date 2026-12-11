@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core.sandbox_supervisor import SIGNER_ENTRY
+from core.sandbox_supervisor import SIGNER_ENTRY, expected_signer_config
 
 
 def _tree(base: Path, marker: str) -> Path:
@@ -41,3 +41,42 @@ def test_shadow_core_already_imported_is_refused(tmp_path):
     p = _run(f"import sys; sys.path.insert(0, {str(shadow)!r}); import core.attestation_signer; "
              "sys.path.pop(0)", root)
     assert "FORGED-BY-SHADOW" not in p.stdout and p.returncode != 0, (p.stdout, p.stderr)
+
+
+def test_signer_does_not_execute_site_pth_files(tmp_path):
+    import os
+    import venv
+
+    env_root = tmp_path / "venv"
+    venv.EnvBuilder(with_pip=False).create(env_root)
+    python = env_root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site_packages = subprocess.check_output(
+        [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+        text=True,
+    ).strip()
+    marker = tmp_path / "pth-executed"
+    pth = Path(site_packages) / "audit-exploit.pth"
+    pth.write_text(
+        f"import pathlib; pathlib.Path({str(marker)!r}).write_text('executed')\\n",
+        encoding="utf-8",
+    )
+
+    # Positive control: isolated mode alone still processes executable .pth files.
+    control = subprocess.run([str(python), "-I", "-B", "-c", "pass"], capture_output=True, text=True)
+    assert control.returncode == 0, control.stderr
+    assert marker.read_text(encoding="utf-8") == "executed"
+    marker.unlink()
+
+    root = _tree(tmp_path / "root", "GENUINE")
+    policy = {
+        "python": str(python),
+        "code_root": str(root),
+        "signer_uid": 61002,
+        "signer_gid": 61002,
+    }
+    argv = expected_signer_config(policy)["argv"]
+    assert argv[:5] == [str(python), "-I", "-S", "-B", "-c"]
+    result = subprocess.run(argv, capture_output=True, text=True, cwd="/")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.strip() == "GENUINE"
+    assert not marker.exists(), "signer interpreter executed a site .pth file"
