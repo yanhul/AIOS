@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from core.process_env import child_process_environment
 
 CAPABILITY = "minimind.model@1"
 OWNER = "jingyaogong/minimind"
@@ -48,6 +49,7 @@ def git_head(root: Path) -> str | None:
             text=True,
             stderr=subprocess.DEVNULL,
             timeout=5,
+            env=child_process_environment(),
         ).strip()
         return value or None
     except (OSError, subprocess.SubprocessError):

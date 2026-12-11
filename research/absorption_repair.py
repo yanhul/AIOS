@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib, json, os, subprocess, sys
 from pathlib import Path
+from core.process_env import child_process_environment
 
 OUT = Path("research/artifacts/absorption-repair.json")
 MAX_ATTEMPTS = int(os.environ.get("AIOS_ABSORPTION_REPAIR_MAX_ATTEMPTS", "2"))
@@ -15,7 +16,7 @@ def _digest(v):
 
 def _tests():
     p = subprocess.run([sys.executable, "-m", "pytest", *TESTS, "-q"],
-                        capture_output=True, text=True, timeout=180)
+                        capture_output=True, text=True, timeout=180, env=child_process_environment())
     return p.returncode == 0, _digest((p.stdout or "") + (p.stderr or ""))
 
 def _output_path():

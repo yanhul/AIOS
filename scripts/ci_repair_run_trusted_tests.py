@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
+from core.process_env import child_process_environment
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
@@ -62,7 +63,7 @@ def _run_pytest(command: list[str], *, cwd: Path, env: dict[str, str],
         *command,
     ]
     return subprocess.run(isolated, cwd=cwd, text=True, capture_output=True,
-                          timeout=timeout, check=False)
+                          timeout=timeout, check=False, env=child_process_environment())
 
 
 def main() -> int:
@@ -148,7 +149,8 @@ def main() -> int:
             os.chmod(home, 0o700)
             os.chmod(tmp, 0o700)
             subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(test_root),
-                            str(home), str(tmp)], check=True, capture_output=True, text=True)
+                            str(home), str(tmp)], check=True, capture_output=True, text=True,
+                           env=child_process_environment())
         try:
             proc = _run_pytest(command, cwd=test_root, env=test_env, timeout=900,
                                require_os_sandbox=require_sandbox, sandbox_root=temp_root)
@@ -164,7 +166,7 @@ def main() -> int:
                 owner = f"{os.getuid()}:{os.getgid()}"
                 subprocess.run(["sudo", "-n", "chown", "-R", owner,
                                 str(test_root), str(home), str(tmp)],
-                               check=True, capture_output=True, text=True)
+                               check=True, capture_output=True, text=True, env=child_process_environment())
 
     result = {
         "status": "PASS" if returncode == 0 else "FAIL", "run_id": run_id,
