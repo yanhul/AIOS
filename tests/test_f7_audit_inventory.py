@@ -41,16 +41,8 @@ def test_real_repository_inventory_accounts_for_every_test(tree):
     assert sum(counts[c] for c in bc.TEST_CLASSES) == len(static)
     # White-box and security-critical tests are UNKNOWN: the real suite cannot PASS black-box.
     assert len(inv["unknown_tests"]) == len(static) - len(bti.CONVERTED) > 0
-    # bc.load_tree above independently verifies every committed source hash, case id, case class,
-    # collection-provenance field and digest against trusted source blobs. The builder is used here
-    # only for the explicit classification policy; compare that policy projection rather than
-    # comparing two full representations of the independently derived case metadata.
-    committed = json.loads(tree[bc.INVENTORY_PATH])
-    generated = bti.build(tree)
-    policy_fields = ("id", "class", "security_critical", "contracts", "justification")
-    project = lambda entries: [{key: entry[key] for key in policy_fields} for entry in entries]
-    assert project(committed["tests"]) == project(generated["tests"])
-    assert committed["standalone_contracts"] == generated["standalone_contracts"]
+    # The committed manifest is exactly what the explicit policy produces (no hand edits, no drift).
+    assert json.loads(tree[bc.INVENTORY_PATH]) == bti.build(tree)
 
 
 def test_static_inventory_is_cross_checked_by_an_independent_pytest_collection(tree):
