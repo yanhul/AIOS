@@ -227,7 +227,14 @@ def validate_config(cfg):
 SIGNER_POLICY_PATH = "/etc/aios/signer-host-policy.json"
 SIGNER_POLICY_SCHEMA = "aios.signer-host-policy/v1"
 SIGNER_POLICY_KEYS = {"schema", "signer_uid", "signer_gid", "python", "code_root"}
-SIGNER_ENTRY = ("import sys; sys.path.append({root!r}); from core.attestation_signer import signer_main; "
+# code_root stays AFTER stdlib (no stdlib shadowing). R4-H3: a ``core`` package earlier on sys.path (site-packages)
+# would otherwise be imported in place of the policy-verified tree, so every loaded ``core`` module must come
+# from <code_root>/core or the signer refuses. A .pth file run at interpreter start is not covered (needs -S).
+SIGNER_ENTRY = ("import os, sys; sys.path.append({root!r}); from core.attestation_signer import signer_main; "
+                "_r = os.path.join(os.path.realpath({root!r}), 'core') + os.sep; "
+                "_bad = sorted(n for n, m in list(sys.modules.items()) if (n == 'core' or n.startswith('core.')) "
+                "and not os.path.realpath(getattr(m, '__file__', None) or '/').startswith(_r)); "
+                "_bad and sys.exit('signer refused: core imported from outside code_root: ' + ','.join(_bad)); "
                 "raise SystemExit(signer_main())")
 SIGNER_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
               "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}

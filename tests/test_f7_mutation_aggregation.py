@@ -154,14 +154,18 @@ FAKE_RUNNER = '''import json, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import f7_mutation_result as MR
 PLAN = ["m-alpha", "m-beta", "m-gamma"]
+def plans():
+    return [(n, [], ["t.py::x"]) for n in PLAN]
 def plan_ids():
     return list(PLAN)
 if __name__ == "__main__":
-    doc = json.loads(open(sys.argv[1]).read())
+    # The document under test comes from a fixed input file: a mutation run must be exactly
+    # [python, runner] (R4-M1), so nothing can be passed on the command line.
+    src = json.loads(open(os.path.join(os.getcwd(), "inputs", "doc.json")).read())
     print("==== 1 passed in 0.1s ====")
-    print(MR.BEGIN); print(json.dumps(doc)); print(MR.END)
+    print(MR.BEGIN); print(json.dumps(src["doc"])); print(MR.END)
     print("==== 1 failed in 0.15s ====")   # an inner pytest summary printed last
-    raise SystemExit(int(sys.argv[2]))
+    raise SystemExit(int(src["rc"]))
 '''
 
 
@@ -179,19 +183,19 @@ def mrepo(tmp_path):
     (repo / "scripts" / "f7_runtime_mutation.py").write_text(FAKE_RUNNER)
     shutil.copy(ROOT / "scripts" / "f7_mutation_result.py", repo / "scripts" / "f7_mutation_result.py")
     (repo / ".gitignore").write_text("evidence/\ninputs/\n")
+    (repo / "t.py").write_text("def test_x():\n    pass\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "c1")
     (repo / "inputs").mkdir()
     return repo
 
 
-def _ev(repo, doc, rc, label="mutation"):
+def _ev(repo, doc, rc, label="mutation", command=None, kind="mutation"):
     tool = ROOT / "scripts" / "f7_evidence.py"
-    src = repo / "inputs" / f"{label}.json"
-    src.write_text(json.dumps(doc))
+    (repo / "inputs" / "doc.json").write_text(json.dumps({"doc": doc, "rc": rc}))
+    command = command or [sys.executable, "scripts/f7_runtime_mutation.py"]
     p = subprocess.run([sys.executable, str(tool), "run", "--repo", str(repo), "--out", str(repo / "evidence"),
-                        "--label", label, "--kind", "mutation", "--", sys.executable,
-                        "scripts/f7_runtime_mutation.py", str(src), str(rc)], capture_output=True, text=True,
+                        "--label", label, "--kind", kind, "--", *command], capture_output=True, text=True,
                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert p.returncode == 0, p.stderr
     m = json.loads((repo / "evidence" / "manifest.json").read_text())
@@ -239,3 +243,33 @@ def test_tampered_mutation_status_in_the_manifest_is_rejected(mrepo):
     out = json.loads(v.stdout)
     assert v.returncode == 1 and out["verdict"] == "REJECTED", out
     assert "re-assessed" in " ".join(out["runs"][0]["errors"]), out
+
+
+# ------------------------------------------------------------- R4-M1: a run must be the real runner
+
+def test_forged_mutation_command_is_never_pass(mrepo):
+    doc = json.dumps(good_doc())
+    forged = [sys.executable, "-c", f"import sys; print({MR.BEGIN!r}); print({doc!r}); print({MR.END!r})"]
+    entry, out = _ev(mrepo, good_doc(), 0, command=forged)
+    assert out["verdict"] == "REJECTED" and out["runs"][0]["result"] is None, out
+    assert any("exactly [python" in e for e in out["runs"][0]["errors"]), out
+    assert out["runs"][0]["command"] == forged, out
+
+
+def test_command_kind_labelled_mutation_is_rejected(mrepo):
+    entry, out = _ev(mrepo, good_doc(), 0, kind="command", command=["true"])
+    assert out["verdict"] == "REJECTED" and out["runs"][0]["result"] is None, out
+
+
+@pytest.mark.parametrize("case", ["mutant-tests-empty", "mutant-tests-changed", "control-tests-changed"])
+def test_records_whose_tests_differ_from_the_plan_are_unknown(mrepo, case):
+    d = good_doc()
+    if case == "mutant-tests-empty":
+        d["mutants"][0]["tests"] = []
+    elif case == "mutant-tests-changed":
+        d["mutants"][2]["tests"] = ["t.py::other"]
+    else:
+        d["control"]["tests"] = ["t.py::x", "t.py::extra"]
+    entry, out = _ev(mrepo, d, 0)
+    assert entry["mutation"]["status"] == "UNKNOWN", entry
+    assert out["runs"][0]["result"] != "PASS", out
