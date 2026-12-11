@@ -22,7 +22,7 @@ def test_autonomous_repair_entrypoint_is_hard_disabled():
     jobs = workflow["jobs"]
     # Do not let workflow_run or workflow_dispatch reach TRY while the independent
     # issuer, reconciled durable state, and external trust anchor remain unresolved.
-    assert "false" in str(jobs["propose1"].get("if", "")).lower()
+    assert str(jobs["propose1"].get("if", "")).strip().startswith("${{ false &&")
 
 
 def test_every_autonomous_repair_job_is_downstream_of_disabled_entrypoint():
