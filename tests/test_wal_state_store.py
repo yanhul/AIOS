@@ -138,3 +138,26 @@ def test_load_with_neither_snapshot_nor_wal_is_empty(tmp_path):
     store = WalStateStore(str(tmp_path / "state.json"), str(tmp_path / "wal.jsonl"))
     assert store.load() is None
     assert store.load_namespace("memory", default=[]) == []
+
+def test_wal_append_repairs_complete_record_missing_final_newline(tmp_path):
+    snapshot = tmp_path / "state.json"
+    wal_path = tmp_path / "wal.jsonl"
+    store = WalStateStore(str(snapshot), str(wal_path))
+    first = {"step": 1, "status": "RUNNING", "history": []}
+    second = {"step": 2, "status": "RUNNING", "history": [{"step": 2}]}
+
+    store.save(first)
+    raw = wal_path.read_bytes()
+    assert raw.endswith(b"\\n")
+    wal_path.write_bytes(raw[:-1])
+
+    # The final record is checksum-valid, but its JSONL delimiter was torn.
+    assert store.wal.replay().records[-1]["payload"]["state"] == first
+    store.save(second)
+
+    replay = store.wal.replay()
+    assert len(replay.records) == 2
+    assert replay.records[0]["payload"]["state"] == first
+    assert replay.records[1]["payload"]["state"] == second
+    assert store.load() == second
+\n
