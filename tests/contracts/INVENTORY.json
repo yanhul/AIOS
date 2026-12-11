@@ -19032,7 +19032,7 @@
    "id": "tests/test_m6_process_adapter.py::test_subprocess_adapter_returns_bound_receipt",
    "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
    "security_critical": false,
-   "source_sha256": "92d04278daa01017ceceae8ee592d42d4d07068ed30f89ffa42e07eddc9ff0f5",
+   "source_sha256": "61031621d7b0d106a60ed74500bd2a399476875623e0cfa914217a3612cffb89",
    "unknown_reason": null
   },
   {
@@ -19049,7 +19049,7 @@
    "id": "tests/test_m6_process_adapter.py::test_subprocess_command_is_not_shell_interpolated",
    "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
    "security_critical": false,
-   "source_sha256": "92d04278daa01017ceceae8ee592d42d4d07068ed30f89ffa42e07eddc9ff0f5",
+   "source_sha256": "61031621d7b0d106a60ed74500bd2a399476875623e0cfa914217a3612cffb89",
    "unknown_reason": null
   },
   {
@@ -19066,7 +19066,7 @@
    "id": "tests/test_m6_process_adapter.py::test_subprocess_malformed_output_becomes_unknown",
    "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
    "security_critical": false,
-   "source_sha256": "92d04278daa01017ceceae8ee592d42d4d07068ed30f89ffa42e07eddc9ff0f5",
+   "source_sha256": "61031621d7b0d106a60ed74500bd2a399476875623e0cfa914217a3612cffb89",
    "unknown_reason": null
   },
   {
@@ -19083,7 +19083,7 @@
    "id": "tests/test_m6_process_adapter.py::test_subprocess_output_limit_becomes_unknown",
    "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
    "security_critical": false,
-   "source_sha256": "92d04278daa01017ceceae8ee592d42d4d07068ed30f89ffa42e07eddc9ff0f5",
+   "source_sha256": "61031621d7b0d106a60ed74500bd2a399476875623e0cfa914217a3612cffb89",
    "unknown_reason": null
   },
   {
@@ -19100,7 +19100,7 @@
    "id": "tests/test_m6_process_adapter.py::test_subprocess_timeout_becomes_unknown",
    "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
    "security_critical": false,
-   "source_sha256": "92d04278daa01017ceceae8ee592d42d4d07068ed30f89ffa42e07eddc9ff0f5",
+   "source_sha256": "61031621d7b0d106a60ed74500bd2a399476875623e0cfa914217a3612cffb89",
    "unknown_reason": null
   },
   {
