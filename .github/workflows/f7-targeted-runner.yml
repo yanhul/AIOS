@@ -3,14 +3,16 @@ name: F7 targeted runner verification
 on:
   push:
     branches:
+      - main
       - wip/f7-sigstore-provenance-main
   pull_request:
     branches:
       - main
   workflow_dispatch:
 
-permissions:
-  contents: read
+# Nothing is granted at workflow level. Only the attest job, gated to a push to main,
+# gets an OIDC token; test jobs (pull_request, workflow_dispatch, branch pushes) never do.
+permissions: {}
 
 concurrency:
   group: f7-targeted-${{ github.ref }}
@@ -21,8 +23,18 @@ jobs:
     name: f7-targeted-tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
+      - name: Assert this job has no OIDC token
+        run: |
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::OIDC token is available to a test job"; exit 1
+          fi
+          echo "no OIDC token in this job"
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -53,10 +65,16 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
+      - name: Assert this job has no OIDC token
+        run: |
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::OIDC token is available to a test job"; exit 1
+          fi
+          echo "no OIDC token in this job"
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -64,8 +82,21 @@ jobs:
         run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
       - name: Run full AIOS test suite
         run: python -m pytest -q
+
+  attest:
+    name: attest-f7-evidence
+    needs: [targeted, full-suite]
+    # Trusted ref only: a push to main. Never pull_request (head code is untrusted) and never
+    # workflow_dispatch (the dispatcher picks the ref). Runs no repository code.
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
       - name: Create immutable F7 run evidence
-        if: ${{ github.event_name != 'pull_request' }}
         env:
           REPOSITORY: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
@@ -74,7 +105,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import json, os
           evidence = {
               "schema": "aios.f7.github-actions-evidence/v1",
@@ -88,15 +119,13 @@ jobs:
           }
           with open("f7-evidence.json", "w", encoding="utf-8") as f:
               json.dump(evidence, f, sort_keys=True, separators=(",", ":"))
-              f.write("\\n")
+              f.write("\n")
           PY
       - name: Generate Sigstore artifact attestation
-        if: ${{ github.event_name != 'pull_request' }}
         uses: actions/attest@v4
         with:
           subject-path: f7-evidence.json
       - name: Upload F7 evidence
-        if: ${{ always() && github.event_name != 'pull_request' && hashFiles('f7-evidence.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: f7-sigstore-evidence
