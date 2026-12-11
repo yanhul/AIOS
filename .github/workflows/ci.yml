@@ -213,4 +213,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add tests/contracts/INVENTORY.json
           git commit -m "test(f7): regenerate static test inventory"
-          git push origin HEAD:fix/f7-worker-runtime-policy
+          git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
