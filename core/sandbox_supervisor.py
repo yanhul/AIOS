@@ -229,7 +229,7 @@ SIGNER_POLICY_SCHEMA = "aios.signer-host-policy/v1"
 SIGNER_POLICY_KEYS = {"schema", "signer_uid", "signer_gid", "python", "code_root"}
 # code_root stays AFTER stdlib (no stdlib shadowing). R4-H3: a ``core`` package earlier on sys.path (site-packages)
 # would otherwise be imported in place of the policy-verified tree, so every loaded ``core`` module must come
-# from <code_root>/core or the signer refuses. A .pth file run at interpreter start is not covered (needs -S).
+# from <code_root>/core or the signer refuses. -S disables site initialization, including executable .pth files.
 SIGNER_ENTRY = ("import os, sys; sys.path.append({root!r}); from core.attestation_signer import signer_main; "
                 "_r = os.path.join(os.path.realpath({root!r}), 'core') + os.sep; "
                 "_bad = sorted(n for n, m in list(sys.modules.items()) if (n == 'core' or n.startswith('core.')) "
@@ -328,7 +328,7 @@ def load_signer_policy(path=SIGNER_POLICY_PATH):
 def expected_signer_config(pol):
     """The exact host-mode fields the policy allows (everything else about a host run is a refusal)."""
     return {"worker_uid": pol["signer_uid"], "worker_gid": pol["signer_gid"],
-            "argv": [pol["python"], "-I", "-B", "-c", SIGNER_ENTRY.format(root=pol["code_root"])],
+            "argv": [pol["python"], "-I", "-S", "-B", "-c", SIGNER_ENTRY.format(root=pol["code_root"])],
             "env": dict(SIGNER_ENV), "cwd": SIGNER_CWD, "ro_binds": [], "lease_token": None}
 
 
