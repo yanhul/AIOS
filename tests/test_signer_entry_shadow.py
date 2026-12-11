@@ -57,7 +57,7 @@ def test_signer_does_not_execute_site_pth_files(tmp_path):
     marker = tmp_path / "pth-executed"
     pth = Path(site_packages) / "audit-exploit.pth"
     pth.write_text(
-        f"import pathlib; pathlib.Path({str(marker)!r}).write_text('executed')\\n",
+        f"import pathlib; pathlib.Path({str(marker)!r}).write_text('executed')\n",
         encoding="utf-8",
     )
 
