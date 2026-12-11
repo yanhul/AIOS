@@ -1,7 +1,10 @@
 import json
 import sys
 
+import pytest
+
 from adapters.process import SubprocessAdapter
+from adapters.bounded_process import provider_env
 from core.authority import persist_contract, persist_permit
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import contract_identity
@@ -85,3 +88,28 @@ def test_subprocess_command_is_not_shell_interpolated(tmp_path):
     )
     result = execute(str(tmp_path), cid, pid, "op-1", "agent:test", adapter)
     assert result["state"] == "OBSERVED_SUCCESS"
+
+
+def test_provider_env_cannot_inject_arbitrary_secrets_or_other_provider_keys():
+    source = {
+        "PATH": "/usr/bin",
+        "AIOS_AUTHORITY_ATTESTATION_SECRET": "authority-secret",
+        "GITHUB_TOKEN": "github-token",
+        "CUSTOM_SECRET": "untrusted-secret",
+        "AIOS_PROVIDER_SIGNING_KEYS": json.dumps({
+            "process-provider": "provider-key",
+            "other-provider": "other-provider-key",
+        }),
+    }
+    env = provider_env(source, provider="process-provider")
+    assert env["PATH"] == "/usr/bin"
+    assert env["AIOS_PROVIDER_SIGNING_KEYS"] == json.dumps(
+        {"process-provider": "provider-key"}, sort_keys=True
+    )
+    assert "other-provider-key" not in str(env)
+    assert not ({"AIOS_AUTHORITY_ATTESTATION_SECRET", "GITHUB_TOKEN", "CUSTOM_SECRET"} & set(env))
+
+    without_provider = provider_env(source)
+    assert "AIOS_PROVIDER_SIGNING_KEYS" not in without_provider
+    with pytest.raises(TypeError):
+        provider_env(source, extra={"AIOS_AUTHORITY_ATTESTATION_SECRET": "injected"})
