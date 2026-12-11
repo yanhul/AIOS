@@ -67,3 +67,17 @@ def test_git_head_child_does_not_receive_deployment_secrets(monkeypatch, tmp_pat
     monkeypatch.setattr(adapter.subprocess, "check_output", fake)
     adapter.git_head(tmp_path)
     assert seen["env"] is not None and secret not in seen["env"], seen
+
+
+def test_minimind_adapter_still_runs_as_a_script(tmp_path):
+    """The capability checker runs adapters/minimind/adapter.py as a script (no package on sys.path)."""
+    import json
+    import os
+    import sys
+    from core.process_env import child_process_environment
+    env = child_process_environment()
+    env["MINIMIND_ROOT"] = str(tmp_path)
+    p = subprocess.run([sys.executable, str(ROOT / "adapters" / "minimind" / "adapter.py")], cwd=str(tmp_path),
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout)["provenance"]["adapter"] == "minimind.model@1"

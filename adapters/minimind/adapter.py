@@ -12,8 +12,12 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
-from core.process_env import child_process_environment
+
+if not __package__:  # run as a script (check_minimind_capability.py): make the repository's core importable
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.process_env import child_process_environment  # noqa: E402
 
 CAPABILITY = "minimind.model@1"
 OWNER = "jingyaogong/minimind"
