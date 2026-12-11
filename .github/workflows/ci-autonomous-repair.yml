@@ -35,8 +35,10 @@ env:
 
 jobs:
   propose1:
+    # P0 kill switch: no autonomous TRY proposal/apply/publish until independent issuer,
+    # durable-state reconciliation, and external trust-anchor gates are verified.
     if: >-
-      ${{ (github.event_name == 'workflow_dispatch' ||
+      ${{ false && (github.event_name == 'workflow_dispatch' ||
            (github.event_name == 'push' && github.ref_name == 'aios/autorepair/g4a-live') ||
            (github.event.workflow_run.conclusion == 'failure' &&
             github.event.workflow_run.head_repository.full_name == github.repository) ||
