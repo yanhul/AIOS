@@ -188,7 +188,7 @@ jobs:
   # Manual, branch-scoped inventory refresh. The builder is static (AST only);
   # this job is never run on pull_request and writes only the inventory file.
   refresh-test-inventory:
-    if: (github.event_name == 'workflow_dispatch' && inputs.refresh_test_inventory == true && github.ref == 'refs/heads/fix/f7-worker-runtime-policy') || (github.event_name == 'push' && github.ref == 'refs/heads/fix/six-layer-boundary-hardening')
+    if: github.event_name == 'workflow_dispatch' && inputs.refresh_test_inventory == true && github.ref == 'refs/heads/fix/f7-worker-runtime-policy'
     runs-on: ubuntu-latest
     permissions:
       contents: write
