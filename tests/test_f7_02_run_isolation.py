@@ -251,6 +251,7 @@ def test_hidden_runner_path_cannot_contain_a_sandbox_directory(tmp_path):
                               binds=[(tmp_path / "x", True)])
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="UID leases require root (R4-N1)")
 def test_allocated_ids_are_unused_and_distinct():
     used = ri._used_ids()
     ids = ri.lease_ids(8, owner=ri.secrets.token_hex(16))
@@ -949,17 +950,27 @@ def test_concurrent_real_signing_keeps_each_runs_identity(monkeypatch, first):
             replies[i] = sup.sign(reqs[i][0], reqs[i][2])
         except BaseException as exc:  # noqa: B902 - reported below
             errors.append((i, repr(exc)))
-            first_invoked.set()
-            second_done.set()
-            both_in_flight.abort()
+        finally:
+            with lock:
+                launched = i in invoked
+            # R4-F1: a refusal before launch (e.g. an untrusted policy) returns without ever reaching
+            # run_sandboxed; release every wait at once instead of hanging on the events for minutes.
+            if errors or not launched:
+                if not launched:
+                    errors.append((i, f"returned without launching the signer: {replies.get(i)!r}"))
+                first_invoked.set()
+                second_done.set()
+                both_in_flight.abort()
     try:
         ts = {i: threading.Thread(target=sign, args=(i,)) for i in (first, second)}
         ts[first].start()
         assert first_invoked.wait(timeout=120)  # invocation order is fixed before the second thread exists
+        assert not errors, errors
         ts[second].start()
         for t in ts.values():
             t.join(timeout=300)
         assert not errors and not any(t.is_alive() for t in ts.values()), errors
+        assert all("attestation" in replies[i] for i in range(2)), replies
         assert invoked == [first, second] and completed == [second, first], (invoked, completed)
         uids = [reqs[i][0]["identities"]["worker_uid"] for i in range(2)]
         assert uids[0] != uids[1]

@@ -45,11 +45,13 @@ def _policy_present():
 # ----------------------------------------------------------------- policy loader (in-process, root)
 
 @pytest.fixture
-def base():
-    """A root-owned, 0755 directory whose ancestors are root-owned and not writable by others."""
+def base(monkeypatch):
+    """A root-owned, 0755 directory whose ancestors are root-owned and not writable by others. Its ``code``
+    tree stands in for the supervisor's own tree (R4-H4: the only code root a policy may name)."""
     os.makedirs("/var/lib/aios", exist_ok=True)
     d = tempfile.mkdtemp(prefix="policy-test-", dir="/var/lib/aios")
     os.chmod(d, 0o755)
+    monkeypatch.setattr(S, "SUPERVISOR_CODE_ROOT", str(Path(d) / "code"))
     try:
         yield Path(d)
     finally:
@@ -113,7 +115,8 @@ def test_valid_policy_loads_and_defines_the_only_host_command(base):
                                   "uid-leased-range", "gid-negative", "python-relative", "python-symlink",
                                   "python-writable", "code-writable", "code-symlink", "policy-writable",
                                   "policy-symlink", "policy-not-root", "oversized", "python-not-venv",
-                                  "site-writable", "site-symlink", "site-not-root", "venv-cfg-writable"])
+                                  "site-writable", "site-symlink", "site-not-root", "venv-cfg-writable",
+                                  "code-root-other-tree"])
 def test_malformed_or_untrusted_policy_disables_host_mode(base, case):
     if case == "missing":
         path = base / "absent.json"
@@ -142,6 +145,11 @@ def test_malformed_or_untrusted_policy_disables_host_mode(base, case):
             shutil.copy(os.path.realpath(sys.executable), fake)
             os.chmod(fake, 0o777)
             over = {"python": str(fake)}
+        if case == "code-root-other-tree":  # R4-H4: a valid, root-owned, older checkout is still refused
+            other = base / "older"
+            other.mkdir()
+            os.chmod(other, 0o755)
+            over = {"code_root": str(_code_root(other))}
         path = _policy(base, **over)
         doc = json.loads(path.read_text())
         if case == "extra-key":

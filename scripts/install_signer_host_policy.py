@@ -56,6 +56,9 @@ def main(argv=None) -> int:
     r.add_argument("--if-content", help="remove only if the installed file equals this file byte for byte")
     a = ap.parse_args(argv)
     if a.cmd == "install":
+        own = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if os.path.realpath(a.code_root) != own or a.code_root != own:
+            raise SystemExit(f"--code-root must be this installer's own tree ({own}); the supervisor refuses any other")
         install(a.path, policy_doc(a.signer_uid, a.signer_gid, a.python, a.code_root))
         print(a.path)
         return 0

@@ -238,6 +238,9 @@ def validate_config(cfg):
 SIGNER_POLICY_PATH = "/etc/aios/signer-host-policy.json"
 SIGNER_POLICY_SCHEMA = "aios.signer-host-policy/v1"
 SIGNER_POLICY_KEYS = {"schema", "signer_uid", "signer_gid", "python", "code_root"}
+# R4-H4: the policy may name only the tree this supervisor itself runs from. A policy pointing at another
+# (e.g. older, still root-owned) checkout would let whoever can install a policy downgrade the signer.
+SUPERVISOR_CODE_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 # The signer runs with -I -S: no site initialization, so no .pth file and no user/system site directory can run
 # code before it. Its only third-party dependencies (cryptography) come from ``site``: the site-packages of the
 # policy interpreter's venv, verified root-owned/non-writable/no-symlink by load_signer_policy and appended
@@ -350,6 +353,8 @@ def load_signer_policy(path=SIGNER_POLICY_PATH):
         raise SandboxError("signer policy interpreter is not executable")
     if not isinstance(pol["code_root"], str) or os.path.realpath(pol["code_root"]) != pol["code_root"]:
         raise SandboxError("signer policy code root is not a canonical path")
+    if pol["code_root"] != SUPERVISOR_CODE_ROOT:
+        raise SandboxError("signer policy code root is not the supervisor's own tree (no signer downgrade)")
     _trusted_path(pol["code_root"], "dir")
     _trusted_tree(os.path.join(pol["code_root"], "core"))
     venv = _venv_site_packages(pol["python"])
@@ -582,6 +587,78 @@ def _setattr(mfd, attrs, recursive):
     _fdsys("mount_setattr", ctypes.c_long(mfd), ctypes.c_char_p(b""),
            ctypes.c_long(_AT_EMPTY_PATH | (_AT_RECURSIVE if recursive else 0)), ctypes.byref(attr),
            ctypes.c_size_t(ctypes.sizeof(attr)))
+
+
+def caller_identity(environ=None, ppid=None):
+    """(uid, gids) of whoever asked root to run this supervisor, or None when that caller is root.
+
+    R4-H2: the supervisor (root) bind-mounts caller-chosen sources, so it must not expose a host file the
+    caller itself could not read. When it was exec'd directly by sudo (parent executable is the root-owned
+    sudo binary), sudo itself set SUDO_UID/SUDO_GID to the invoking user and those identify the caller.
+    Any other parent means the caller already runs as root (e.g. a root test session that merely inherited
+    SUDO_* variables), and root may read everything anyway.
+    """
+    environ = os.environ if environ is None else environ
+    ppid = os.getppid() if ppid is None else ppid
+    if os.getuid() != 0:
+        return (os.getuid(), set(os.getgroups()) | {os.getgid()})
+    try:
+        parent = os.readlink(f"/proc/{ppid}/exe")
+    except OSError:
+        parent = ""
+    if os.path.basename(parent) != "sudo":
+        return None
+    try:
+        uid, gid = int(environ["SUDO_UID"]), int(environ["SUDO_GID"])
+    except (KeyError, ValueError) as exc:
+        raise SandboxError("supervisor run by sudo without a valid SUDO_UID/SUDO_GID") from exc
+    gids = {gid}
+    try:
+        import pwd
+        gids |= set(os.getgrouplist(pwd.getpwuid(uid).pw_name, gid))
+    except (KeyError, OSError):
+        pass
+    if uid == 0:
+        return None
+    return (uid, gids)
+
+
+def _dac_allows(st, uid, gids, bits):
+    """POSIX permission check for a non-root identity (``bits`` from 0o4 read, 0o1 search/exec)."""
+    if st.st_uid == uid:
+        return (st.st_mode >> 6) & bits == bits
+    if st.st_gid in gids:
+        return (st.st_mode >> 3) & bits == bits
+    return st.st_mode & bits == bits
+
+
+def check_bind_sources_caller_dac(binds, caller):
+    """Refuse any bind source the caller could not read itself (R4-H2: no DAC bypass through root's binds).
+
+    Every ancestor must be searchable and the source readable (directories also searchable) by the caller.
+    No component may be a symlink (the same rule _open_source enforces when it opens the source).
+    """
+    if caller is None:
+        return
+    uid, gids = caller
+    for src, _dst in binds:
+        if not isinstance(src, str) or not src.startswith("/") or os.path.normpath(src) != src:
+            raise SandboxError(f"bind source {src!r} is not a canonical absolute path")
+        parts = [p for p in src.split("/") if p]
+        cur = "/"
+        for i, name in enumerate([""] + parts):
+            cur = os.path.join(cur, name) if name else "/"
+            try:
+                st = os.lstat(cur)
+            except OSError as exc:
+                raise SandboxError(f"bind source {src}: {exc.strerror}") from exc
+            if stat.S_ISLNK(st.st_mode):
+                raise SandboxError(f"bind source {src}: Too many levels of symbolic links")
+            last = i == len(parts)
+            need = (0o4 | (0o1 if stat.S_ISDIR(st.st_mode) else 0)) if last else 0o1
+            if not _dac_allows(st, uid, gids, need):
+                raise SandboxError(f"bind source {src}: caller uid {uid} cannot "
+                                   f"{'read' if last else 'search'} {cur} (no DAC bypass through binds)")
 
 
 def _open_source(src):
@@ -894,6 +971,8 @@ def supervise(cfg):
             check_lease(cfg["worker_uid"], cfg["worker_gid"], cfg["lease_token"])
         elif cfg["lease_token"] is not None:
             raise SandboxError("host mode (signer key-custody identity) takes no worker lease")
+        status["phase"] = "binds"
+        check_bind_sources_caller_dac(cfg["ro_binds"], caller_identity())
         status["phase"] = "cgroup"
         cg.create()
         cg.join(os.getpid())
