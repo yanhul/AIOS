@@ -30,6 +30,7 @@ from .authority_store import recover_authority_store, commit_authority_batch
 from .mutation import canonical_json
 from .try_operation_receipt import verify_try_operation_receipt
 from .gateway_retry_permit import GatewayRetryPermitSigner
+from core.process_env import child_process_environment
 
 GATEWAY_PROTOCOL_VERSION = 5
 REQUIRED_WORKLOAD_FIELDS = (
@@ -202,6 +203,7 @@ class GatewayCLITransport:
                  "--governance", json.dumps(self.governance, sort_keys=True)],
                 input=json.dumps(payload, sort_keys=True) + "\n",
                 text=True, capture_output=True, check=False, timeout=30,
+                env=child_process_environment(),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GatewayTransportError(f"Gateway transport unavailable: {exc}") from exc
