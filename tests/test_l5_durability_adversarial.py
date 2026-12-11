@@ -389,7 +389,7 @@ def test_destination_traversal_and_staging_targets_rejected(tmp_path, rel):
 def test_journal_destination_into_staging_is_quarantined(tmp_path, monkeypatch):
     root = str(tmp_path / ".aios")
     batch_dir, journal = _crash_after_commit_point(root, monkeypatch)
-    journal["ops"][0]["dest"] = os.path.join(root, ".staging", "x.json")
+    journal["ops"][0]["dest"] = ".staging/x.json"
     with open(os.path.join(batch_dir, "journal.json"), "w") as fh:
         fh.write(canonical_json(journal))
     with pytest.raises(RecoveryQuarantineError, match="staging"):
