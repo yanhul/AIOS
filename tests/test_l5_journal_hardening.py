@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import uuid
@@ -84,3 +85,37 @@ def test_l5_commit_rejects_destination_path_escape(tmp_path):
         commit_batch(str(root), [("../outside.json", {"state": "UNKNOWN"})])
 
     assert not (tmp_path / "outside.json").exists()
+
+
+def test_v2_absolute_journal_remains_recoverable(tmp_path):
+    root = tmp_path / ".aios"
+    staging = root / ".staging"
+    batch_id = uuid.uuid4().hex
+    batch = staging / f"batch-{batch_id}"
+    (root / "effects").mkdir(parents=True)
+    batch.mkdir(parents=True, mode=0o700)
+    payload = b'{"v":1}\n'
+    tmp_name = f"{uuid.uuid4().hex}.tmp"
+    staged = batch / tmp_name
+    staged.write_bytes(payload)
+    os.chmod(staged, 0o600)
+    dest = root / "effects" / "legacy.json"
+    journal = {
+        "version": 2,
+        "batch_id": batch_id,
+        "ops": [{
+            "tmp": str(staged),
+            "dest": str(dest),
+            "digest": hashlib.sha256(payload).hexdigest(),
+            "prior": None,
+        }],
+    }
+    journal_path = batch / "journal.json"
+    journal_path.write_text(canonical_json(journal), encoding="utf-8")
+    os.chmod(journal_path, 0o600)
+
+    recover_pending(str(root))
+
+    assert dest.read_bytes() == payload
+    assert not batch.exists()
+
