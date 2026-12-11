@@ -491,7 +491,7 @@ def _event_relpath(event):
 
 _JOURNAL_NAME = "journal.json"
 _JOURNAL_TMP_NAME = "journal.json.partial"
-_JOURNAL_VERSION = 2
+_JOURNAL_VERSION = 3
 _BATCH_ID_RE = re.compile(r"batch-([0-9a-f]{32})\Z")
 _DONE_ID_RE = re.compile(r"done-[0-9a-f]{32}\Z")
 _DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -510,9 +510,10 @@ def _validate_journal(aios_dir, batch_dir, batch_id, journal_path):
         journal = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         _quarantine(f"authority journal is unreadable: {exc}")
+    version = journal.get("version") if isinstance(journal, dict) else None
     if (not isinstance(journal, dict)
             or set(journal) != {"version", "batch_id", "ops"}
-            or journal.get("version") != _JOURNAL_VERSION
+            or version not in (2, _JOURNAL_VERSION)
             or journal.get("batch_id") != batch_id
             or not isinstance(journal.get("ops"), list) or not journal["ops"]):
         _quarantine("authority journal schema or batch identity is invalid")
@@ -525,21 +526,34 @@ def _validate_journal(aios_dir, batch_dir, batch_id, journal_path):
     for op in journal["ops"]:
         if not isinstance(op, dict) or set(op) != {"tmp", "dest", "digest", "prior"}:
             _quarantine("authority journal operation schema is invalid")
-        tmp_name = os.path.basename(op["tmp"]) if isinstance(op["tmp"], str) else ""
+        raw_tmp = op["tmp"]
+        if version == 2:
+            tmp_name = os.path.basename(raw_tmp) if isinstance(raw_tmp, str) else ""
+        else:
+            tmp_name = raw_tmp if isinstance(raw_tmp, str) else ""
         if not _TEMP_RE.fullmatch(tmp_name):
             _quarantine("authority journal temporary name is invalid")
         tmp = os.path.join(batch_dir, tmp_name)
-        if os.path.abspath(op["tmp"]) != os.path.abspath(tmp):
+        if version == 2 and os.path.abspath(raw_tmp) != os.path.abspath(tmp):
             _quarantine("authority journal temporary path escapes its batch")
         if tmp in seen_tmps:
             _quarantine("authority journal contains duplicate temporary files")
         seen_tmps.add(tmp)
-        dest = op["dest"]
-        if not isinstance(dest, str) or not os.path.isabs(dest):
-            _quarantine("authority journal destination is not absolute")
-        dest = os.path.abspath(dest)
-        if os.path.commonpath((root, dest)) != root or dest == root:
-            _quarantine("authority journal destination escapes the store")
+        raw_dest = op["dest"]
+        if version == 2:
+            if not isinstance(raw_dest, str) or not os.path.isabs(raw_dest):
+                _quarantine("authority journal destination is not absolute")
+            dest = os.path.abspath(raw_dest)
+            if os.path.commonpath((root, dest)) != root or dest == root:
+                _quarantine("authority journal destination escapes the store")
+        else:
+            if (not isinstance(raw_dest, str) or os.path.isabs(raw_dest)
+                    or os.path.normpath(raw_dest) != raw_dest):
+                _quarantine("authority journal destination is not a canonical relative path")
+            try:
+                dest = _safe_destination(aios_dir, raw_dest)
+            except StateConflictError as exc:
+                _quarantine(f"authority journal destination escapes the store: {exc}")
         rel = os.path.relpath(dest, root)
         if rel.split(os.sep)[0] == ".staging":
             _quarantine("authority journal destination targets the staging directory")
@@ -769,22 +783,27 @@ def commit_batch(aios_dir, payloads, precondition=None):
         _assert_safe_directory(batch_dir, "new authority journal batch")
 
         ops = []
+        runtime_ops = []
+        root = os.path.realpath(aios_dir)
         for dest, payload in prepared:
             prior = None
             if os.path.lexists(dest):
                 prior_bytes, _ = _read_bound_file(dest, "existing mutation destination")
                 prior = _digest_bytes(prior_bytes)
-            tmp = os.path.join(batch_dir, f"{uuid.uuid4().hex}.tmp")
+            tmp_name = f"{uuid.uuid4().hex}.tmp"
+            tmp = os.path.join(batch_dir, tmp_name)
             _write_staged(tmp, payload)
             ops.append({
-                "tmp": tmp,
-                "dest": dest,
+                "tmp": tmp_name,
+                "dest": os.path.relpath(dest, root),
                 "digest": _digest_bytes(payload),
                 "prior": prior,
             })
+            runtime_ops.append((tmp, dest))
 
-        # The journal becomes visible only by an atomic rename after its bytes
-        # are durable, so a partially written journal is never interpreted.
+        # Version 3 journals store only batch-relative temp names and
+        # store-relative destinations, so a store can be relocated safely.
+        # Version 2 absolute-path journals remain readable for backward compatibility.
         journal_path = os.path.join(batch_dir, _JOURNAL_NAME)
         journal_tmp = os.path.join(batch_dir, _JOURNAL_TMP_NAME)
         _write_staged(
@@ -796,16 +815,16 @@ def commit_batch(aios_dir, payloads, precondition=None):
         _fsync_dir(batch_dir)
         # ---- commit point: journal durable; recovery must roll forward ----
 
-        for op in ops:
-            parent = os.path.dirname(op["dest"])
+        for tmp, dest in runtime_ops:
+            parent = os.path.dirname(dest)
             _ensure_safe_parent(aios_dir, parent, create=False)
-            if os.path.lexists(op["dest"]):
-                _assert_regular_file(op["dest"], "existing mutation destination")
-            _replace(op["tmp"], op["dest"])
+            if os.path.lexists(dest):
+                _assert_regular_file(dest, "existing mutation destination")
+            _replace(tmp, dest)
             _fsync_dir(parent)
         _fsync_dir(batch_dir)
         _finalize_batch(staging_root, batch_dir)
-        return [op["dest"] for op in ops]
+        return [dest for _tmp, dest in runtime_ops]
 
 
 def apply_mutations(aios_dir, entities, actor, notice_factory=None):
