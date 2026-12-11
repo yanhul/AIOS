@@ -160,4 +160,4 @@ def test_wal_append_repairs_complete_record_missing_final_newline(tmp_path):
     assert replay.records[0]["payload"]["state"] == first
     assert replay.records[1]["payload"]["state"] == second
     assert store.load() == second
-\n
+
