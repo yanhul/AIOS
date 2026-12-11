@@ -118,6 +118,20 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install --upgrade pytest PyYAML cryptography
 
+      - name: Prove a full, non-sparse checkout with NTFS protection on
+        shell: pwsh
+        run: |
+          $protect = git config --get core.protectNTFS
+          if ($protect -eq "false") { Write-Error "core.protectNTFS is disabled"; exit 1 }
+          $sparse = git config --get core.sparseCheckout
+          if ($sparse -eq "true") { Write-Error "checkout is sparse"; exit 1 }
+          $tracked = @(git ls-files)
+          $missing = @($tracked | Where-Object { -not (Test-Path -LiteralPath $_) })
+          Write-Output "tracked=$($tracked.Count) missing_on_disk=$($missing.Count)"
+          if ($tracked.Count -lt 100 -or $missing.Count -ne 0) { $missing | Select-Object -First 20; exit 1 }
+          python -m pytest -q tests/test_repo_windows_portable_paths.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run P1 authority path boundary tests on Windows
         shell: pwsh
         run: |
