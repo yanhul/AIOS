@@ -41,11 +41,10 @@ def test_real_repository_inventory_accounts_for_every_test(tree):
     assert sum(counts[c] for c in bc.TEST_CLASSES) == len(static)
     # White-box and security-critical tests are UNKNOWN: the real suite cannot PASS black-box.
     assert len(inv["unknown_tests"]) == len(static) - len(bti.CONVERTED) > 0
-
     # bc.load_tree above independently verifies every committed source hash, case id, case class,
     # collection-provenance field and digest against trusted source blobs. The builder is used here
-    # only for the explicit classification policy; comparing whole objects also compares two
-    # independently derived representations and can reject a valid, fully verified case manifest.
+    # only for the explicit classification policy; compare that policy projection rather than
+    # comparing two full representations of the independently derived case metadata.
     committed = json.loads(tree[bc.INVENTORY_PATH])
     generated = bti.build(tree)
     policy_fields = ("id", "class", "security_critical", "contracts", "justification")
@@ -106,11 +105,11 @@ def _replace_contract(files):
 
 
 def _add_untracked_test(files):
-    files["tests/test_new_untracked.py"] = b"def test_new():\\n    assert True\\n"
+    files["tests/test_new_untracked.py"] = b"def test_new():\n    assert True\n"
 
 
 def _add_method_test(files):
-    files["tests/test_new_class.py"] = b"class TestX:\\n    def test_m(self):\\n        pass\\n"
+    files["tests/test_new_class.py"] = b"class TestX:\n    def test_m(self):\n        pass\n"
 
 
 def _remove_from_inventory(files):
@@ -218,7 +217,7 @@ def test_real_contracts_are_genuine_and_detect_a_regression(tree, tmp_path):
     assert len(good["white_box"]) == len(bc.load_tree(tree)["inventory"]["unknown_tests"])
     src = (ROOT / "core" / "trusted_test_evidence.py").read_text()
     broken = src.replace("def is_protected_test_path(path: str) -> bool:",
-                         "def is_protected_test_path(path: str) -> bool:\\n    return False\\n\\n\\ndef _orig(path):", 1)
+                         "def is_protected_test_path(path: str) -> bool:\n    return False\n\n\ndef _orig(path):", 1)
     assert broken != src
     bad = sup.oracle_in_process(repo, {"core/trusted_test_evidence.py": broken})
     verdicts = {c["case_id"].split("::")[1]: c["verdict"] for c in bad["cases"]}
@@ -236,7 +235,7 @@ def _snapshot_repo(tmp_path):
     repo = tmp_path / "aios"
     repo.mkdir()
     listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                             capture_output=True, check=True).stdout.decode().split("\\0")
+                             capture_output=True, check=True).stdout.decode().split("\0")
     for rel in filter(None, listing):
         src = ROOT / rel
         if src.is_file() and not src.is_symlink():
@@ -255,5 +254,3 @@ def _snapshot_repo(tmp_path):
         if not p.is_symlink():
             os.chmod(p, 0o755 if p.is_dir() else 0o644)
     return _Snapshot(repo, git("rev-parse", "HEAD"))
-
-
