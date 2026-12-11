@@ -1,5 +1,5 @@
 {
- "case_inventory_digest": "7768db4a738f2833f764c5e327475cd8f3d78ba220f5da9c295ee8a6b62e7740",
+ "case_inventory_digest": "e2cedb8ba01dbffb13bc05506a658aa17fb41ca84801e9c8eba0a86dd11741fa",
  "collection": {
   "algorithm": "aios.static-pytest-case-ids/v1",
   "collection_config_digest": "872afdcdc9770d4f4846f88fb3ba62b99dd34fa00c893fb02746b6e4fdad147a",
@@ -7,7 +7,7 @@
   "method": "STATIC_AST_FROM_TRUSTED_BASE_GIT_BLOBS"
  },
  "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
- "inventory_digest": "35b9575c9e8e79f0425dca7e53784b964237fdf9c3dd893a4686e69aa7e134b1",
+ "inventory_digest": "78619cd12a37b2337edcdbab5c315945fa39aa2b5c5fa5c5235de304a6f745b8",
  "schema": "aios.test-inventory/v2",
  "standalone_contracts": [],
  "tests": [
@@ -12848,7 +12848,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_a_sandboxed_worker_cannot_reach_the_privileged_launcher",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -12865,7 +12865,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_caller_cannot_build_a_generic_host_config",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -12892,7 +12892,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_a_foreign_host_command_and_it_never_runs",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -12934,6 +12934,11 @@
      "node_id": "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy[other-interpreter]"
     },
     {
+     "case_id": "other-site-packages",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy[other-site-packages]"
+    },
+    {
      "case_id": "uid-65534",
      "class": "SECURITY_CRITICAL",
      "node_id": "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy[uid-65534]"
@@ -12954,7 +12959,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_direct_supervisor_refuses_any_deviation_from_the_signer_policy",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -12971,7 +12976,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_direct_supervisor_without_a_policy_runs_nothing",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -12988,7 +12993,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_host_mode_with_binds_is_refused_before_supervision",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13005,7 +13010,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_legitimate_signer_path_runs_as_the_policy_identity",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13095,6 +13100,31 @@
      "case_id": "oversized",
      "class": "SECURITY_CRITICAL",
      "node_id": "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode[oversized]"
+    },
+    {
+     "case_id": "python-not-venv",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode[python-not-venv]"
+    },
+    {
+     "case_id": "site-writable",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode[site-writable]"
+    },
+    {
+     "case_id": "site-symlink",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode[site-symlink]"
+    },
+    {
+     "case_id": "site-not-root",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode[site-not-root]"
+    },
+    {
+     "case_id": "venv-cfg-writable",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode[venv-cfg-writable]"
     }
    ],
    "class": "SECURITY_CRITICAL",
@@ -13102,7 +13132,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_malformed_or_untrusted_policy_disables_host_mode",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13119,7 +13149,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_sandbox_mode_is_not_subject_to_the_signer_policy",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13136,7 +13166,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_sandbox_mode_without_a_valid_lease_never_runs",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13153,7 +13183,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_sandbox_run_refuses_host_mode",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13170,7 +13200,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_spawn_signer_refuses_an_identity_other_than_the_policy_signer",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13187,7 +13217,7 @@
    "id": "tests/test_f7_host_mode_policy.py::test_valid_policy_loads_and_defines_the_only_host_command",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "5a046850f1adb33bed4e06e0cc9111919142536f177aaf7902f5d5f1ef34accf",
+   "source_sha256": "e64e36e9d4000f232e26eacc379e58a7bd45e0744a9395d5f6ed02ce6a600e04",
    "unknown_reason": null
   },
   {
@@ -13289,7 +13319,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_absent_or_inconsistent_evidence_is_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13306,7 +13336,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_assessor_exceptions_are_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13323,7 +13353,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_command_kind_labelled_mutation_is_rejected",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13340,7 +13370,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_control_failure_fails",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13367,7 +13397,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_evidence_never_reports_pass_for_bad_mutation_records",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13384,24 +13414,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_evidence_records_the_structured_aggregate_not_the_last_summary",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
-   "unknown_reason": null
-  },
-  {
-   "case_status": "STATIC_VERIFIED",
-   "cases": [
-    {
-     "case_id": "",
-     "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_f7_mutation_aggregation.py::test_forged_mutation_command_is_never_pass"
-    }
-   ],
-   "class": "SECURITY_CRITICAL",
-   "contracts": [],
-   "id": "tests/test_f7_mutation_aggregation.py::test_forged_mutation_command_is_never_pass",
-   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
-   "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13418,7 +13431,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_inner_pytest_failures_with_valid_records_pass",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13435,7 +13448,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_last_pytest_summary_of_a_mutation_log_is_not_the_aggregate",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13467,7 +13480,24 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_missing_or_malformed_result_block_is_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_mutation_command_must_be_interpreter_and_runner_only"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_mutation_aggregation.py::test_mutation_command_must_be_interpreter_and_runner_only",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13484,7 +13514,7 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_one_survivor_fails",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13511,7 +13541,54 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_records_whose_tests_differ_from_the_plan_are_unknown",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "forged-dash-c",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it[forged-dash-c]"
+    },
+    {
+     "case_id": "bare-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it[bare-python]"
+    },
+    {
+     "case_id": "dot-slash-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it[dot-slash-python]"
+    },
+    {
+     "case_id": "repo-absolute-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it[repo-absolute-python]"
+    },
+    {
+     "case_id": "tmp-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it[tmp-python]"
+    },
+    {
+     "case_id": "symlink-to-real-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it[symlink-to-real-python]"
+    },
+    {
+     "case_id": "non-canonical-real-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it[non-canonical-real-python]"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_mutation_aggregation.py::test_run_refuses_a_forged_mutation_interpreter_before_executing_it",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -13528,7 +13605,66 @@
    "id": "tests/test_f7_mutation_aggregation.py::test_tampered_mutation_status_in_the_manifest_is_rejected",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "a3b20347538917873763e8e65a3f63e4567aafb2a1c3897f594762ba7c232c49",
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_verify_accepts_only_interpreters_the_runner_trusts"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_mutation_aggregation.py::test_verify_accepts_only_interpreters_the_runner_trusts",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "bare-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_verify_rejects_a_manifest_naming_a_forged_interpreter[bare-python]"
+    },
+    {
+     "case_id": "dot-slash-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_verify_rejects_a_manifest_naming_a_forged_interpreter[dot-slash-python]"
+    },
+    {
+     "case_id": "repo-absolute-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_verify_rejects_a_manifest_naming_a_forged_interpreter[repo-absolute-python]"
+    },
+    {
+     "case_id": "tmp-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_verify_rejects_a_manifest_naming_a_forged_interpreter[tmp-python]"
+    },
+    {
+     "case_id": "symlink-to-real-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_verify_rejects_a_manifest_naming_a_forged_interpreter[symlink-to-real-python]"
+    },
+    {
+     "case_id": "non-canonical-real-python",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_f7_mutation_aggregation.py::test_verify_rejects_a_manifest_naming_a_forged_interpreter[non-canonical-real-python]"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_f7_mutation_aggregation.py::test_verify_rejects_a_manifest_naming_a_forged_interpreter",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "24d22702d139ac9bedc63e597fec90bbd3f6f5dcfa0571728e8e2b59d2c58407",
    "unknown_reason": null
   },
   {
@@ -20770,15 +20906,15 @@
     {
      "case_id": "",
      "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_signer_entry_shadow.py::test_shadow_core_already_imported_is_refused"
+     "node_id": "tests/test_signer_entry_shadow.py::test_core_imported_before_the_bootstrap_is_refused"
     }
    ],
    "class": "SECURITY_CRITICAL",
    "contracts": [],
-   "id": "tests/test_signer_entry_shadow.py::test_shadow_core_already_imported_is_refused",
+   "id": "tests/test_signer_entry_shadow.py::test_core_imported_before_the_bootstrap_is_refused",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "7a0cabf873460839389f7b1808df27b4793982cc09f1c4675973b635dba0004c",
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
    "unknown_reason": null
   },
   {
@@ -20787,15 +20923,151 @@
     {
      "case_id": "",
      "class": "SECURITY_CRITICAL",
-     "node_id": "tests/test_signer_entry_shadow.py::test_shadow_core_earlier_on_path_is_refused"
+     "node_id": "tests/test_signer_entry_shadow.py::test_dependencies_come_only_from_the_given_site_packages"
     }
    ],
    "class": "SECURITY_CRITICAL",
    "contracts": [],
-   "id": "tests/test_signer_entry_shadow.py::test_shadow_core_earlier_on_path_is_refused",
+   "id": "tests/test_signer_entry_shadow.py::test_dependencies_come_only_from_the_given_site_packages",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "7a0cabf873460839389f7b1808df27b4793982cc09f1c4675973b635dba0004c",
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_namespace_core_without_init_is_refused"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_namespace_core_without_init_is_refused",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_old_bootstrap_executed_a_shadow_before_refusing_it"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_old_bootstrap_executed_a_shadow_before_refusing_it",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_production_signer_runs_under_the_entry_with_real_cryptography"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_production_signer_runs_under_the_entry_with_real_cryptography",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_shadow_core_first_on_sys_path_is_never_executed"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_shadow_core_first_on_sys_path_is_never_executed",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_shadow_core_in_site_packages_is_never_executed"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_shadow_core_in_site_packages_is_never_executed",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_signer_does_not_execute_site_pth_files"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_signer_does_not_execute_site_pth_files",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_symlinked_core_package_is_refused_before_it_runs"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_symlinked_core_package_is_refused_before_it_runs",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
+   "unknown_reason": null
+  },
+  {
+   "case_status": "STATIC_VERIFIED",
+   "cases": [
+    {
+     "case_id": "",
+     "class": "SECURITY_CRITICAL",
+     "node_id": "tests/test_signer_entry_shadow.py::test_symlinked_module_inside_code_root_is_refused_before_it_runs"
+    }
+   ],
+   "class": "SECURITY_CRITICAL",
+   "contracts": [],
+   "id": "tests/test_signer_entry_shadow.py::test_symlinked_module_inside_code_root_is_refused_before_it_runs",
+   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "security_critical": true,
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
    "unknown_reason": null
   },
   {
@@ -20812,7 +21084,7 @@
    "id": "tests/test_signer_entry_shadow.py::test_verified_tree_signer_runs",
    "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
    "security_critical": true,
-   "source_sha256": "7a0cabf873460839389f7b1808df27b4793982cc09f1c4675973b635dba0004c",
+   "source_sha256": "e7579e832acc0cc02d3d8ffd727670ea3a1939f12b0f2b646afc548f08dc0bc8",
    "unknown_reason": null
   },
   {

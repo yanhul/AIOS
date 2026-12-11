@@ -149,32 +149,43 @@ def _validate_worker_runtime(cfg):
     if not _has_ro_bind(cfg, exe):
         raise SandboxError("worker interpreter is not mounted read-only at its canonical path")
 
-    prefix = os.path.dirname(os.path.dirname(exe))
-    cfg_path = os.path.join(prefix, "pyvenv.cfg")
-    if os.path.lexists(cfg_path):
-        _trusted_path(cfg_path, "file")
+    venv = _venv_site_packages(exe)
+    if venv is not None:
+        cfg_path, site = venv
         if not _has_ro_bind(cfg, cfg_path):
             raise SandboxError("Python venv configuration is not mounted read-only")
-        try:
-            fd = os.open(cfg_path, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                raw = os.read(fd, 4097)
-                if len(raw) > 4096:
-                    raise SandboxError("Python venv configuration is oversized")
-            finally:
-                os.close(fd)
-            values = {}
-            for line in raw.decode("utf-8").splitlines():
-                key, sep, value = line.partition("=")
-                if sep:
-                    values[key.strip()] = value.strip()
-            major, minor = _venv_version(values)
-        except (OSError, UnicodeDecodeError) as exc:
-            raise SandboxError(f"Python venv configuration cannot be read: {exc}") from exc
-        site = os.path.join(prefix, "lib", f"python{major}.{minor}", "site-packages")
-        _trusted_tree(site)
         if not _has_ro_bind(cfg, site):
             raise SandboxError("Python venv site-packages is not mounted read-only")
+
+
+def _venv_site_packages(exe):
+    """(pyvenv.cfg, site-packages) of the venv that ``exe`` belongs to, both root-trusted, or None if ``exe`` is
+    not a venv interpreter. The site-packages path comes from the trusted pyvenv.cfg 'version', never from
+    running the interpreter or importing ``site``."""
+    prefix = os.path.dirname(os.path.dirname(exe))
+    cfg_path = os.path.join(prefix, "pyvenv.cfg")
+    if not os.path.lexists(cfg_path):
+        return None
+    _trusted_path(cfg_path, "file")
+    try:
+        fd = os.open(cfg_path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            raw = os.read(fd, 4097)
+            if len(raw) > 4096:
+                raise SandboxError("Python venv configuration is oversized")
+        finally:
+            os.close(fd)
+        values = {}
+        for line in raw.decode("utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                values[key.strip()] = value.strip()
+        major, minor = _venv_version(values)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SandboxError(f"Python venv configuration cannot be read: {exc}") from exc
+    site = os.path.join(prefix, "lib", f"python{major}.{minor}", "site-packages")
+    _trusted_tree(site)
+    return cfg_path, site
 
 
 def validate_config(cfg):
@@ -227,15 +238,34 @@ def validate_config(cfg):
 SIGNER_POLICY_PATH = "/etc/aios/signer-host-policy.json"
 SIGNER_POLICY_SCHEMA = "aios.signer-host-policy/v1"
 SIGNER_POLICY_KEYS = {"schema", "signer_uid", "signer_gid", "python", "code_root"}
-# code_root stays AFTER stdlib (no stdlib shadowing). R4-H3: a ``core`` package earlier on sys.path (site-packages)
-# would otherwise be imported in place of the policy-verified tree, so every loaded ``core`` module must come
-# from <code_root>/core or the signer refuses. -S disables site initialization, including executable .pth files.
-SIGNER_ENTRY = ("import os, sys; sys.path.append({root!r}); from core.attestation_signer import signer_main; "
-                "_r = os.path.join(os.path.realpath({root!r}), 'core') + os.sep; "
-                "_bad = sorted(n for n, m in list(sys.modules.items()) if (n == 'core' or n.startswith('core.')) "
-                "and not os.path.realpath(getattr(m, '__file__', None) or '/').startswith(_r)); "
-                "_bad and sys.exit('signer refused: core imported from outside code_root: ' + ','.join(_bad)); "
-                "raise SystemExit(signer_main())")
+# The signer runs with -I -S: no site initialization, so no .pth file and no user/system site directory can run
+# code before it. Its only third-party dependencies (cryptography) come from ``site``: the site-packages of the
+# policy interpreter's venv, verified root-owned/non-writable/no-symlink by load_signer_policy and appended
+# after the stdlib, then code_root. R4-H3: ``core`` and every ``core.*`` module are resolved by a finder placed
+# first on sys.meta_path that searches only <realpath(code_root)>/core and checks each spec's origin (canonical,
+# no symlink component, inside that tree) BEFORE the module is loaded; anything else raises ImportError, so a
+# shadow ``core`` (e.g. in site-packages) is never executed. The sys.modules check afterwards is defence in depth.
+SIGNER_ENTRY = (
+    "import os, sys\n"
+    "_R = os.path.realpath({root!r}); _C = os.path.join(_R, 'core')\n"
+    "if 'core' in sys.modules: sys.exit('signer refused: core was imported before the signer bootstrap')\n"
+    "sys.path.extend([{site!r}, _R])\n"
+    "from importlib.machinery import PathFinder as _PF\n"
+    "def _inside(p): return isinstance(p, str) and os.path.realpath(p) == p and (p == _C or p.startswith(_C + os.sep))\n"
+    "class _CoreOnlyFromCodeRoot:\n"
+    "    @staticmethod\n"
+    "    def find_spec(name, path=None, target=None):\n"
+    "        if name != 'core' and not name.startswith('core.'): return None\n"
+    "        spec = _PF.find_spec(name, [_R] if name == 'core' else path)\n"
+    "        if spec is None or not _inside(spec.origin) or not all(_inside(p) for p in (spec.submodule_search_locations or [])):\n"
+    "            raise ImportError('signer refused: ' + name + ' does not resolve inside code_root: ' + repr(spec and spec.origin))\n"
+    "        return spec\n"
+    "sys.meta_path.insert(0, _CoreOnlyFromCodeRoot)\n"
+    "from core.attestation_signer import signer_main\n"
+    "_bad = sorted(n for n, m in list(sys.modules.items()) if (n == 'core' or n.startswith('core.')) "
+    "and not _inside(getattr(m, '__file__', None)))\n"
+    "_bad and sys.exit('signer refused: core imported from outside code_root: ' + ','.join(_bad))\n"
+    "raise SystemExit(signer_main())")
 SIGNER_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
               "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
 SIGNER_CWD = "/"
@@ -322,13 +352,18 @@ def load_signer_policy(path=SIGNER_POLICY_PATH):
         raise SandboxError("signer policy code root is not a canonical path")
     _trusted_path(pol["code_root"], "dir")
     _trusted_tree(os.path.join(pol["code_root"], "core"))
-    return pol
+    venv = _venv_site_packages(pol["python"])
+    if venv is None:
+        raise SandboxError("signer policy interpreter is not a venv; its dependency path cannot be established "
+                           "without running site (-S is required)")
+    return {**pol, "site_packages": venv[1]}
 
 
 def expected_signer_config(pol):
     """The exact host-mode fields the policy allows (everything else about a host run is a refusal)."""
     return {"worker_uid": pol["signer_uid"], "worker_gid": pol["signer_gid"],
-            "argv": [pol["python"], "-I", "-S", "-B", "-c", SIGNER_ENTRY.format(root=pol["code_root"])],
+            "argv": [pol["python"], "-I", "-S", "-B", "-c",
+                     SIGNER_ENTRY.format(root=pol["code_root"], site=pol["site_packages"])],
             "env": dict(SIGNER_ENV), "cwd": SIGNER_CWD, "ro_binds": [], "lease_token": None}
 
 

@@ -23,6 +23,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import f7_mutation_result as MR  # noqa: E402
+import f7_evidence as EV  # noqa: E402
 
 PLAN = ["m-alpha", "m-beta", "m-gamma"]
 PC = lambda p, f, e=0: {"passed": p, "failed": f, "skipped": 0, "errors": e}  # noqa: E731
@@ -193,7 +194,7 @@ def mrepo(tmp_path):
 def _ev(repo, doc, rc, label="mutation", command=None, kind="mutation"):
     tool = ROOT / "scripts" / "f7_evidence.py"
     (repo / "inputs" / "doc.json").write_text(json.dumps({"doc": doc, "rc": rc}))
-    command = command or [sys.executable, "scripts/f7_runtime_mutation.py"]
+    command = command or [os.path.realpath(sys.executable), "scripts/f7_runtime_mutation.py"]
     p = subprocess.run([sys.executable, str(tool), "run", "--repo", str(repo), "--out", str(repo / "evidence"),
                         "--label", label, "--kind", kind, "--", *command], capture_output=True, text=True,
                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
@@ -247,13 +248,111 @@ def test_tampered_mutation_status_in_the_manifest_is_rejected(mrepo):
 
 # ------------------------------------------------------------- R4-M1: a run must be the real runner
 
-def test_forged_mutation_command_is_never_pass(mrepo):
-    doc = json.dumps(good_doc())
-    forged = [sys.executable, "-c", f"import sys; print({MR.BEGIN!r}); print({doc!r}); print({MR.END!r})"]
-    entry, out = _ev(mrepo, good_doc(), 0, command=forged)
-    assert out["verdict"] == "REJECTED" and out["runs"][0]["result"] is None, out
-    assert any("exactly [python" in e for e in out["runs"][0]["errors"]), out
-    assert out["runs"][0]["command"] == forged, out
+TOOL = ROOT / "scripts" / "f7_evidence.py"
+RUNNER = "scripts/f7_runtime_mutation.py"
+
+
+def _fake_python(path, marker, doc):
+    """An executable named like an interpreter, controlled by the candidate: prints a consistent PASS document."""
+    path.write_text("#!/bin/sh\n"
+                    f"touch {str(marker)!r}\n"
+                    f"echo {MR.BEGIN!r}; echo {json.dumps(doc)!r}; echo {MR.END!r}\n")
+    path.chmod(0o755)
+    return path
+
+
+def _forged_commands(mrepo, tmp, marker):
+    doc = good_doc()
+    in_repo = _fake_python(mrepo / "python", marker, doc)
+    tmp_py = _fake_python(tmp / "python", marker, doc)
+    link = tmp / "linked" / "python3"
+    link.parent.mkdir()
+    link.symlink_to(os.path.realpath(sys.executable))
+    real = os.path.realpath(sys.executable)
+    return {
+        "forged-dash-c": [real, "-c", f"print({MR.BEGIN!r}); print({json.dumps(doc)!r}); print({MR.END!r})"],
+        "bare-python": ["python", RUNNER],
+        "dot-slash-python": ["./python", RUNNER],
+        "repo-absolute-python": [str(in_repo), RUNNER],
+        "tmp-python": [str(tmp_py), RUNNER],
+        "symlink-to-real-python": [str(link), RUNNER],
+        "non-canonical-real-python": [os.path.join(os.path.dirname(real), ".", os.path.basename(real)), RUNNER],
+    }
+
+
+@pytest.mark.parametrize("case", ["forged-dash-c", "bare-python", "dot-slash-python", "repo-absolute-python",
+                                  "tmp-python", "symlink-to-real-python", "non-canonical-real-python"])
+def test_run_refuses_a_forged_mutation_interpreter_before_executing_it(mrepo, tmp_path, case):
+    """B2: the evidence runner executes only [its own canonical interpreter, runner]. A candidate-controlled
+    executable named python (./python, /tmp/python, a symlink) is refused before it can run."""
+    marker = tmp_path / "forged-ran"
+    command = _forged_commands(mrepo, tmp_path, marker)[case]
+    (mrepo / "inputs" / "doc.json").write_text(json.dumps({"doc": good_doc(), "rc": 0}))
+    p = subprocess.run([sys.executable, str(TOOL), "run", "--repo", str(mrepo), "--out", str(mrepo / "evidence"),
+                        "--label", "mutation", "--kind", "mutation", "--", *command],
+                       capture_output=True, text=True, cwd=str(mrepo))
+    assert p.returncode != 0 and "refusing mutation run" in p.stderr, (p.returncode, p.stderr)
+    assert not marker.exists(), "the forged interpreter was executed"
+    assert not (mrepo / "evidence" / "manifest.json").exists()
+
+
+def _swap_command(mrepo, label, command):
+    """A manifest edited after the fact: command in the manifest and the log header swapped consistently and
+    the log re-hashed, so only the interpreter check can tell."""
+    mpath = mrepo / "evidence" / "manifest.json"
+    m = json.loads(mpath.read_text())
+    entry = [r for r in m["runs"] if r["label"] == label][0]
+    log = mrepo / "evidence" / entry["log"]
+    lines = log.read_text().splitlines()
+    head = json.loads(lines[0][len(EV.HEADER):])
+    head["command"] = command
+    lines[0] = EV.HEADER + json.dumps(head, sort_keys=True)
+    log.write_text("\n".join(lines) + "\n")
+    entry["command"] = command
+    entry["log_sha256"] = EV.sha256_file(log)
+    mpath.write_text(json.dumps(m))
+    return mpath
+
+
+@pytest.mark.parametrize("case", ["bare-python", "dot-slash-python", "repo-absolute-python", "tmp-python",
+                                  "symlink-to-real-python", "non-canonical-real-python"])
+def test_verify_rejects_a_manifest_naming_a_forged_interpreter(mrepo, tmp_path, case):
+    """B2: verification does not accept an executable by its basename. The old check accepted all of these
+    because their basename matches python[X[.Y]][.exe]."""
+    command = _forged_commands(mrepo, tmp_path, tmp_path / "unused")[case]
+    assert EV.re.fullmatch(r"python(\d+(\.\d+)?)?(\.exe)?", os.path.basename(command[0]))  # old check: accepted
+    _ev(mrepo, good_doc(), 0)
+    mpath = _swap_command(mrepo, "mutation", command)
+    v = subprocess.run([sys.executable, str(TOOL), "verify", str(mpath), "--repo", str(mrepo)],
+                       capture_output=True, text=True)
+    out = json.loads(v.stdout)
+    assert v.returncode == 1 and out["verdict"] == "REJECTED" and out["runs"][0]["result"] is None, out
+    assert any("interpreter" in e for e in out["runs"][0]["errors"]), out
+
+
+def test_verify_accepts_only_interpreters_the_runner_trusts(mrepo, tmp_path):
+    """An interpreter recorded by another runner is accepted only if this verifier is told to trust that exact
+    canonical path; the default trusted set is the verifier's own interpreter."""
+    _ev(mrepo, good_doc(), 0)
+    other = tmp_path / "opt" / "py" / "bin" / "python3.99"
+    other.parent.mkdir(parents=True)
+    other.write_text("")
+    mpath = _swap_command(mrepo, "mutation", [str(other), RUNNER])
+    base = [sys.executable, str(TOOL), "verify", str(mpath), "--repo", str(mrepo)]
+    out = json.loads(subprocess.run(base, capture_output=True, text=True).stdout)
+    assert out["verdict"] == "REJECTED" and "not one this runner trusts" in " ".join(out["runs"][0]["errors"])
+    ok = subprocess.run(base + ["--trusted-python", str(other)], capture_output=True, text=True)
+    assert json.loads(ok.stdout)["verdict"] == "BOUND", ok.stdout
+    bad = subprocess.run(base + ["--trusted-python", "python3"], capture_output=True, text=True)
+    assert bad.returncode != 0 and "canonical absolute path" in bad.stderr
+
+
+def test_mutation_command_must_be_interpreter_and_runner_only():
+    real = os.path.realpath(sys.executable)
+    trusted = frozenset({real})
+    assert EV.mutation_command_errors([real, RUNNER], RUNNER, repo="/nonexistent-repo", trusted=trusted) == []
+    for cmd in ([real, "-c", "x"], [real, RUNNER, "--extra"], [real, "scripts/other.py"], [real]):
+        assert EV.mutation_command_errors(cmd, RUNNER, repo="/nonexistent-repo", trusted=trusted), cmd
 
 
 def test_command_kind_labelled_mutation_is_rejected(mrepo):
