@@ -31,7 +31,12 @@ def atomic_write(target: Path, content: str) -> None:
             os.unlink(tmp_name)
 
 
+PUBLISH_AUTHORITY_ENABLED = False  # Re-enable only after F3/F4/F6/F7 independent verification.
+
+
 def main() -> int:
+    if not PUBLISH_AUTHORITY_ENABLED:
+        raise SystemExit("BLOCKED: autonomous repair publish authority is disabled pending F3/F4/F6/F7 closure")
     base = os.environ["AIOS_REPAIR_SHA"]
     run_id = int(os.environ["AIOS_REPAIR_RUN_ID"])
     repository = os.environ["GITHUB_REPOSITORY"]
@@ -71,7 +76,7 @@ def main() -> int:
         authority_dir, contract_id=result["contract_id"], permit_id=result["permit_id"],
         actor="ci-repair-worker", repository=repository, run_id=run_id, base_sha=base,
         effects=result["effects"], proposals=proposals, test=result["test"],
-        provider_keyring=provider_keyring,
+        provider_keyring=provider_keyring, attestation_mode="verify_consumed",
     )
     if reconciliation != result.get("reconciliation"):
         raise SystemExit("persisted authority/effect state no longer matches the repair result reconciliation")

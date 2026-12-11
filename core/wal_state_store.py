@@ -12,7 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping
 
-from .durable_wal import DurableTransitionLog
+from .durable_wal import DurableTransitionLog, DurableWalIntegrityError
 
 
 def _fsync_parent_dir(path: Path) -> None:
@@ -197,8 +197,12 @@ class WalStateStore:
             return self._validate_state(latest)
         if not self.snapshot_path.exists():
             return None
-        with self.snapshot_path.open("r", encoding="utf-8") as fh:
-            return self._validate_state(json.load(fh))
+        # Every snapshot is written only after its WAL record is fsynced, so a
+        # snapshot without any WAL record was not produced by this store (or
+        # the WAL was lost).  It is unauthenticated: fail closed (F-15).
+        raise DurableWalIntegrityError(
+            "snapshot exists but the WAL has no state record; refusing unauthenticated snapshot"
+        )
 
     def load_namespace(self, namespace: str, default: Any = None) -> Any:
         namespace = self._validate_namespace(namespace)
@@ -207,8 +211,10 @@ class WalStateStore:
             return deepcopy(latest)
         snapshot = self._memory_snapshot_path if namespace == "memory" else self.snapshot_path
         if snapshot.exists():
-            with snapshot.open("r", encoding="utf-8") as fh:
-                return deepcopy(json.load(fh))
+            raise DurableWalIntegrityError(
+                f"{namespace} snapshot exists but the WAL has no {namespace} record; "
+                "refusing unauthenticated snapshot"
+            )
         return deepcopy(default)
 
 
