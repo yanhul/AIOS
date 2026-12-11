@@ -215,12 +215,12 @@ class DurableTransitionLog:
                 if size == 0:
                     return
                 fh.seek(-1, os.SEEK_END)
-                terminated = fh.read(1) == b"\\n"
+                terminated = fh.read(1) == b"\n"
         except FileNotFoundError:
             return
         if not terminated:
             with open(self.path, "ab") as fh:
-                fh.write(b"\\n")
+                fh.write(b"\n")
                 fh.flush()
                 os.fsync(fh.fileno())
 
