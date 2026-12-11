@@ -174,6 +174,11 @@ def test_sigkill_before_commit_point_is_quarantined(tmp_path):
         commit_batch(root, [("effects/other.json", {"v": 1})])
 
 
+def _journal_tmp_path(batch_dir, op):
+    raw = op["tmp"]
+    return raw if os.path.isabs(raw) else os.path.join(batch_dir, raw)
+
+
 def _crash_after_commit_point(root, monkeypatch):
     """Leave a durable journal with no destination renamed."""
     _seed(root)
@@ -191,10 +196,27 @@ def _crash_after_commit_point(root, monkeypatch):
 
 
 @posix_only
+def test_relative_v3_journal_survives_store_relocation(tmp_path, monkeypatch):
+    old_root = str(tmp_path / "before" / ".aios")
+    batch_dir, journal = _crash_after_commit_point(old_root, monkeypatch)
+    assert journal["version"] == 3
+    assert all(not os.path.isabs(op["tmp"]) for op in journal["ops"])
+    assert all(not os.path.isabs(op["dest"]) for op in journal["ops"])
+
+    new_root = str(tmp_path / "after" / ".aios")
+    os.makedirs(os.path.dirname(new_root), exist_ok=True)
+    os.rename(old_root, new_root)
+
+    recover_pending(new_root)
+    assert _state(new_root) == NEW_STATE
+    assert _batches(new_root) == []
+
+
+@posix_only
 def test_staged_payload_tampering_is_quarantined(tmp_path, monkeypatch):
     root = str(tmp_path / ".aios")
     batch_dir, journal = _crash_after_commit_point(root, monkeypatch)
-    tmp = journal["ops"][0]["tmp"]
+    tmp = _journal_tmp_path(batch_dir, journal["ops"][0])
     with open(tmp, "wb") as fh:
         fh.write(_payload({"v": "forged"}))
     with pytest.raises(RecoveryQuarantineError, match="staged payload digest mismatch"):
@@ -206,7 +228,7 @@ def test_staged_payload_tampering_is_quarantined(tmp_path, monkeypatch):
 def test_second_op_tamper_prevents_any_partial_roll_forward(tmp_path, monkeypatch):
     root = str(tmp_path / ".aios")
     batch_dir, journal = _crash_after_commit_point(root, monkeypatch)
-    with open(journal["ops"][1]["tmp"], "wb") as fh:
+    with open(_journal_tmp_path(batch_dir, journal["ops"][1]), "wb") as fh:
         fh.write(b"tampered")
     with pytest.raises(RecoveryQuarantineError):
         recover_pending(root)
