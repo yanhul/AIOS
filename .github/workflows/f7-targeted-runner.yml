@@ -47,7 +47,7 @@ jobs:
         run: |
           tests=(
             tests/test_ci_repair_run_trusted_tests.py
-            tests/test_attestation.py
+            tests/test_authority_ed25519.py
             tests/test_authority_attestation_persistence.py
             tests/test_durable_wal.py
           )
