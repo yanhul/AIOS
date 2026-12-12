@@ -34,6 +34,7 @@ status never replaces it. A normal exit whose cleanup is not confirmed raises
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -372,6 +373,48 @@ def kill_process_tree(proc: subprocess.Popen, grace_seconds: float = DEFAULT_GRA
         record["status"] = CLEANUP_UNKNOWN
         record["error"] = f"{type(exc).__name__}: {exc}"
         return record
+
+
+_ENV_ALLOW_EXACT = frozenset({
+    "PATH", "HOME", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TEMP", "TMP", "TERM",
+    "PYTHONPATH", "PYTHONIOENCODING", "VIRTUAL_ENV",
+    # Windows process creation needs these to locate the system and temp dirs.
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+})
+_ENV_ALLOW_PREFIX = ("LC_", "KICAD", "XDG_")
+_ENV_SENSITIVE = re.compile(r"SECRET|TOKEN|PASSW|CREDENTIAL|KEYRING|SIGNING|PRIVATE|_KEY(S)?$|^AIOS_|^GITHUB_|^ACTIONS_|^AWS_|^GOOGLE_|^AZURE_", re.I)
+
+
+def provider_env(source: Mapping[str, str] | None = None,
+                 *, provider: str | None = None) -> dict[str, str]:
+    """Allowlisted environment for provider/tool subprocesses (audit M1).
+
+    Never inherit deployment authority material (attestation secrets, signing
+    keys, keyrings, cloud/SCM tokens) into an L1 provider process. A provider
+    may receive only its own receipt-signing entry via the named provider
+    selector; callers cannot inject arbitrary extra environment variables.
+    """
+    src = os.environ if source is None else source
+    env = {k: v for k, v in src.items()
+           if (k.upper() in _ENV_ALLOW_EXACT or k.upper().startswith(_ENV_ALLOW_PREFIX))
+           and not _ENV_SENSITIVE.search(k)}
+    if provider is not None:
+        env.update(scoped_provider_signing_env(provider, source=src))
+    return env
+
+
+def scoped_provider_signing_env(provider: str, source: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Only ``provider``'s own receipt-signing entry, never the whole keyring."""
+    import json
+    raw = (os.environ if source is None else source).get("AIOS_PROVIDER_SIGNING_KEYS")
+    if not raw:
+        return {}
+    keys = json.loads(raw)
+    if not isinstance(keys, dict) or provider not in keys:
+        return {}
+    return {"AIOS_PROVIDER_SIGNING_KEYS": json.dumps({provider: keys[provider]}, sort_keys=True)}
 
 
 def run_bounded(

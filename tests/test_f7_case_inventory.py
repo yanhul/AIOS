@@ -156,6 +156,10 @@ UNKNOWN_SOURCES = {
                      "not bound exactly once"),
     "global-rebind": ('CASES = [1]\ndef f():\n    global CASES\n    CASES = [2]\n'
                       '@pytest.mark.parametrize("x", CASES)\ndef test_a(x): pass\n', "not bound exactly once"),
+    # pytest >= 9.2 replaces a str value over 100 chars by argname+index (or a digest, per ini); older pytest
+    # keeps the full value. Version-dependent ids are UNKNOWN, never guessed.
+    "long-string-value": ('@pytest.mark.parametrize("x", ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "short"])\ndef test_a(x): pass\n',
+                          "depends on the pytest version"),
     "duplicate-ids": ('@pytest.mark.parametrize("x", [1, 1])\ndef test_a(x): pass\n', "duplicate parameter ids"),
     "callable-ids": ('def idf(v): return str(v)\n@pytest.mark.parametrize("x", [1, 2], ids=idf)\n'
                      'def test_a(x): pass\n', "ids is not a literal list"),

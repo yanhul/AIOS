@@ -43,7 +43,20 @@ CONVERTED = {
     "tests/test_audit_pr184_independent.py::test_pytest_config_and_interpreter_startup_paths_are_protected": (
         True, [f"tests/contracts/protected_test_paths.json::pr184-startup-{i:02d}" for i in range(13)]),
     "tests/test_audit_pr184_independent.py::test_dot_pytest_ini_plugin_injection_is_protected": (
-        True, ["tests/contracts/protected_test_paths.json::pr184-dot-pytest-ini"]),
+        True, ["tests/contracts/protected_test_paths.json::pr184-dot-pytest-ini"]),    # B13: permit/contract binding and permit attestation, reproduced 1:1 as black-box cases.
+    "tests/test_m6_contract.py::TestM6Contract::test_contract_identity_is_deterministic": (
+        True, ["tests/contracts/permit_binding.json::m6-identity-deterministic", "tests/contracts/permit_binding.json::m6-identity-deterministic-copy"]),
+    "tests/test_m6_contract.py::TestM6Contract::test_permit_binds_to_contract": (
+        True, ["tests/contracts/permit_binding.json::m6-permit-issued", "tests/contracts/permit_binding.json::m6-permit-binds"]),
+    "tests/test_m6_contract.py::TestM6Contract::test_capability_escalation_fails": (
+        True, ["tests/contracts/permit_binding.json::m6-permit-issued", "tests/contracts/permit_binding.json::m6-capability-escalation"]),
+    "tests/test_m6_contract.py::TestM6Contract::test_policy_change_invalidates_permit": (
+        True, ["tests/contracts/permit_binding.json::m6-permit-issued", "tests/contracts/permit_binding.json::m6-policy-change"]),
+    "tests/test_m6_contract.py::TestM6Contract::test_terminal_conditions_are_contract_data": (
+        True, ["tests/contracts/permit_binding.json::m6-identity-deterministic", "tests/contracts/permit_binding.json::m6-terminal-states-in-identity"]),
+    "tests/test_attestation.py::test_attestation_binds_external_permit": (
+        True, ["tests/contracts/permit_binding.json::att-permit-issued", "tests/contracts/permit_binding.json::att-issued", "tests/contracts/permit_binding.json::att-verifies", "tests/contracts/permit_binding.json::att-forged-permit-id",
+               "tests/contracts/permit_binding.json::att-wrong-secret"]),
 }
 SECURITY_PATTERNS = ("audit", "authority", "attestation", "receipt", "test_f3_", "test_f6_", "test_f7_", "test_l5_",
                      "key_isolation", "effect", "gateway", "reconcile", "trusted_tests", "permit", "durab", "wal",
@@ -84,6 +97,11 @@ def classify(tid: str) -> dict:
 
 
 def build(files: dict[str, bytes]) -> dict:
+    # The audit suite may have imported this script earlier from another checkout.
+    # Resolve the contract module at call time so the builder and verifier use the
+    # same already-loaded module (and therefore the same inventory schema).
+    from core import blackbox_contract as current_bc
+    bc = current_bc
     cases = []
     for path in sorted(p for p in files if bc.is_contract_path(p) and p != bc.INVENTORY_PATH):
         cases.extend(bc.validate_contract_document(path, bc.strict_loads(files[path], max_bytes=bc.MAX_CONTRACT_BYTES)))

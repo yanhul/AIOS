@@ -1,0 +1,8 @@
+{
+  "_doc": "Reviewed, accepted boundary findings. --strict fails on anything not listed here and on stale entries. Remove an entry when its finding is fixed.",
+  "accepted": {
+    "NO-AUTHORITY-MINT|adapters/kicad/adapter.py|L2 imports L6 core.provider_authority.ProviderReceiptSigner": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend.",
+    "NO-AUTHORITY-MINT|adapters/minimind/isolation.py|L2 imports L6 core.provider_ed25519.Ed25519ReceiptSigner": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend.",
+    "NO-AUTHORITY-MINT|core/repository_patch_adapter.py|L2 imports L6 core.provider_authority.ProviderReceiptSigner": "BLOCKED on trust-model decision (F-03/F-04, six-layer A3): signer must move out of the L2 process; Ed25519 provider-held keys / KMS-HSM issuer. Do not extend."
+  }
+}

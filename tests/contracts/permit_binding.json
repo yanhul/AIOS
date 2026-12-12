@@ -1,0 +1,749 @@
+{
+  "cases": [
+    {
+      "args": [
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "tests_pass"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "AIOS test project",
+          "task_id": "TASK-1",
+          "terminal_states": [
+            "DONE",
+            "HOLD",
+            "BLOCKED"
+          ]
+        }
+      ],
+      "callable": "contract_identity",
+      "expect": {
+        "returns": "CT-f687cfafba69b712b97b088be38e6b775a35e289520619b8eb61bfd68fa623bd"
+      },
+      "id": "m6-identity-deterministic",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "tests_pass"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "AIOS test project",
+          "task_id": "TASK-1",
+          "terminal_states": [
+            "DONE",
+            "HOLD",
+            "BLOCKED"
+          ]
+        }
+      ],
+      "callable": "contract_identity",
+      "expect": {
+        "returns": "CT-f687cfafba69b712b97b088be38e6b775a35e289520619b8eb61bfd68fa623bd"
+      },
+      "id": "m6-identity-deterministic-copy",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "tests_pass"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "AIOS test project",
+          "task_id": "TASK-1",
+          "terminal_states": [
+            "DONE",
+            "HOLD",
+            "BLOCKED"
+          ]
+        },
+        "authority:test"
+      ],
+      "callable": "issue_permit",
+      "expect": {
+        "returns": {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_id": "CT-f687cfafba69b712b97b088be38e6b775a35e289520619b8eb61bfd68fa623bd",
+          "issuer": "authority:test",
+          "max_attempts": 3,
+          "permit_id": "PT-184f91f8c231fa3b9281363faaba55bb8e92cbeb9ed31d6a825e41dc9b3ca073",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "TASK-1"
+        }
+      },
+      "id": "m6-permit-issued",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "tests_pass"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "AIOS test project",
+          "task_id": "TASK-1",
+          "terminal_states": [
+            "DONE",
+            "HOLD",
+            "BLOCKED"
+          ]
+        },
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_id": "CT-f687cfafba69b712b97b088be38e6b775a35e289520619b8eb61bfd68fa623bd",
+          "issuer": "authority:test",
+          "max_attempts": 3,
+          "permit_id": "PT-184f91f8c231fa3b9281363faaba55bb8e92cbeb9ed31d6a825e41dc9b3ca073",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "TASK-1"
+        }
+      ],
+      "callable": "verify_permit",
+      "expect": {
+        "returns": true
+      },
+      "id": "m6-permit-binds",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "tests_pass"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "AIOS test project",
+          "task_id": "TASK-1",
+          "terminal_states": [
+            "DONE",
+            "HOLD",
+            "BLOCKED"
+          ]
+        },
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch",
+            "shell_unrestricted"
+          ],
+          "contract_id": "CT-f687cfafba69b712b97b088be38e6b775a35e289520619b8eb61bfd68fa623bd",
+          "issuer": "authority:test",
+          "max_attempts": 3,
+          "permit_id": "PT-184f91f8c231fa3b9281363faaba55bb8e92cbeb9ed31d6a825e41dc9b3ca073",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "TASK-1"
+        }
+      ],
+      "callable": "verify_permit",
+      "expect": {
+        "raises": "ValueError"
+      },
+      "id": "m6-capability-escalation",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "tests_pass"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:different-policy",
+          "scope": "AIOS test project",
+          "task_id": "TASK-1",
+          "terminal_states": [
+            "DONE",
+            "HOLD",
+            "BLOCKED"
+          ]
+        },
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_id": "CT-f687cfafba69b712b97b088be38e6b775a35e289520619b8eb61bfd68fa623bd",
+          "issuer": "authority:test",
+          "max_attempts": 3,
+          "permit_id": "PT-184f91f8c231fa3b9281363faaba55bb8e92cbeb9ed31d6a825e41dc9b3ca073",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "TASK-1"
+        }
+      ],
+      "callable": "verify_permit",
+      "expect": {
+        "raises": "ValueError"
+      },
+      "id": "m6-policy-change",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "acceptance_predicates": [
+            {
+              "expected": "FIXED",
+              "operator": "eq",
+              "path": "verification.status",
+              "predicate_id": "status-pass"
+            }
+          ],
+          "actor": "agent:test",
+          "allowed_effects": [
+            "git_commit"
+          ],
+          "capabilities": [
+            "read_repo",
+            "write_patch"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "tests_pass"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "AIOS test project",
+          "task_id": "TASK-1",
+          "terminal_states": [
+            "DONE"
+          ]
+        }
+      ],
+      "callable": "contract_identity",
+      "expect": {
+        "returns": "CT-2a6fbe0f0fdc8acd12522b677bfa018428dbdcd760677140906ab41532733877"
+      },
+      "id": "m6-terminal-states-in-identity",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "is_validation_report"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "research",
+          "task_id": "RESEARCH_BC7",
+          "terminal_states": [
+            "PROMOTED",
+            "REJECTED",
+            "HOLD"
+          ]
+        },
+        "AIOS_AUTHORITY"
+      ],
+      "callable": "issue_permit",
+      "expect": {
+        "returns": {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "max_attempts": 3,
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "RESEARCH_BC7"
+        }
+      },
+      "id": "att-permit-issued",
+      "kwargs": {},
+      "module": "core.contract"
+    },
+    {
+      "args": [
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "is_validation_report"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "research",
+          "task_id": "RESEARCH_BC7",
+          "terminal_states": [
+            "PROMOTED",
+            "REJECTED",
+            "HOLD"
+          ]
+        },
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "max_attempts": 3,
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "RESEARCH_BC7"
+        },
+        "test-secret-for-permit-attestation"
+      ],
+      "callable": "issue_attestation",
+      "expect": {
+        "returns": {
+          "algorithm": "HMAC-SHA256",
+          "attestation_type": "EXECUTION_PERMIT_ATTESTATION",
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "signature": "b53e011db9c03633f0be18e7a19af70c6f3fe4b7fdaf631c7d00dc27724232ec"
+        }
+      },
+      "id": "att-issued",
+      "kwargs": {},
+      "module": "core.attestation"
+    },
+    {
+      "args": [
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "is_validation_report"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "research",
+          "task_id": "RESEARCH_BC7",
+          "terminal_states": [
+            "PROMOTED",
+            "REJECTED",
+            "HOLD"
+          ]
+        },
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "max_attempts": 3,
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "RESEARCH_BC7"
+        },
+        {
+          "algorithm": "HMAC-SHA256",
+          "attestation_type": "EXECUTION_PERMIT_ATTESTATION",
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "signature": "b53e011db9c03633f0be18e7a19af70c6f3fe4b7fdaf631c7d00dc27724232ec"
+        },
+        "test-secret-for-permit-attestation"
+      ],
+      "callable": "verify_attestation",
+      "expect": {
+        "returns": true
+      },
+      "id": "att-verifies",
+      "kwargs": {},
+      "module": "core.attestation"
+    },
+    {
+      "args": [
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "is_validation_report"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "research",
+          "task_id": "RESEARCH_BC7",
+          "terminal_states": [
+            "PROMOTED",
+            "REJECTED",
+            "HOLD"
+          ]
+        },
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "max_attempts": 3,
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "RESEARCH_BC7"
+        },
+        {
+          "algorithm": "HMAC-SHA256",
+          "attestation_type": "EXECUTION_PERMIT_ATTESTATION",
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "permit_id": "PT-forged",
+          "signature": "b53e011db9c03633f0be18e7a19af70c6f3fe4b7fdaf631c7d00dc27724232ec"
+        },
+        "test-secret-for-permit-attestation"
+      ],
+      "callable": "verify_attestation",
+      "expect": {
+        "raises": "ValueError"
+      },
+      "id": "att-forged-permit-id",
+      "kwargs": {},
+      "module": "core.attestation"
+    },
+    {
+      "args": [
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "is_validation_report"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "research",
+          "task_id": "RESEARCH_BC7",
+          "terminal_states": [
+            "PROMOTED",
+            "REJECTED",
+            "HOLD"
+          ]
+        },
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "max_attempts": 3,
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "RESEARCH_BC7"
+        },
+        {
+          "algorithm": "HMAC-SHA256",
+          "attestation_type": "EXECUTION_PERMIT_ATTESTATION",
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "signature": "b53e011db9c03633f0be18e7a19af70c6f3fe4b7fdaf631c7d00dc27724232ec"
+        },
+        "wrong-secret"
+      ],
+      "callable": "verify_attestation",
+      "expect": {
+        "raises": "ValueError"
+      },
+      "id": "att-wrong-secret",
+      "kwargs": {},
+      "module": "core.attestation"
+    },
+    {
+      "args": [
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_type": "EXECUTION_CONTRACT",
+          "evidence_required": [
+            "is_validation_report"
+          ],
+          "input_digest": "sha256:input",
+          "max_attempts": 3,
+          "policy_digest": "sha256:policy",
+          "scope": "research",
+          "task_id": "RESEARCH_BC7",
+          "terminal_states": [
+            "PROMOTED",
+            "REJECTED",
+            "HOLD"
+          ]
+        },
+        {
+          "actor": "bc-controller",
+          "allowed_effects": [
+            "persist_evidence"
+          ],
+          "capabilities": [
+            "research_is_validation"
+          ],
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "max_attempts": 3,
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "permit_type": "EXECUTION_PERMIT",
+          "policy_digest": "sha256:policy",
+          "task_id": "RESEARCH_BC7"
+        },
+        {
+          "algorithm": "HMAC-SHA256",
+          "attestation_type": "EXECUTION_PERMIT_ATTESTATION",
+          "contract_id": "CT-01ad3de0ba4ee8fc40180a6c116eb107765859a88fbb8f7c53a533a5637f9c94",
+          "issuer": "AIOS_AUTHORITY",
+          "permit_id": "PT-4943299f7db29548997d4ad41298624ddd05209f79b88bea3054b9e180c93f17",
+          "signature": "b53e011db9c03633f0be18e7a19af70c6f3fe4b7fdaf631c7d00dc27724232ec"
+        },
+        "another-secret-of-sufficient-length"
+      ],
+      "callable": "verify_attestation",
+      "expect": {
+        "raises": "ValueError"
+      },
+      "id": "att-wrong-long-secret",
+      "kwargs": {},
+      "module": "core.attestation"
+    }
+  ],
+  "schema": "aios.blackbox-contract/v1"
+}

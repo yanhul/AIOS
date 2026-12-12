@@ -36,6 +36,9 @@ _NON_PRINTABLE = {i: f"\\x{i:02x}" for i in range(128) if i not in range(32, 127
 _CONTAINER_BUILTINS = frozenset({"dict", "list", "tuple", "set", "frozenset"})
 
 
+LONG_STR_ID_LIMIT = 100  # pytest 9.2 parametrize_long_str_id_strategy threshold
+
+
 class CaseUnknown(Exception):
     """The pytest id of a case cannot be derived from source alone."""
 
@@ -403,6 +406,13 @@ def _value_id(value, argname, idx) -> str:
     if isinstance(value, _Param):
         raise CaseUnknown("nested pytest.param")
     if isinstance(value, (str, bytes)):
+        # pytest >= 9.2 gives str/bytes values over 100 chars an id chosen by the
+        # ``parametrize_long_str_id_strategy`` ini option (argname+index, sha256, the full value or an error);
+        # older pytest always uses the full value. Which one applies depends on the installed pytest, not on
+        # the tree, so such an id cannot be derived statically.
+        if len(value) > LONG_STR_ID_LIMIT:
+            raise CaseUnknown(f"value {argname}[{idx}] is a string over {LONG_STR_ID_LIMIT} chars; "
+                              "its pytest id depends on the pytest version and configuration")
         out = ascii_escaped(value)
         if out == "":
             raise CaseUnknown(f"empty string id for {argname}[{idx}]")

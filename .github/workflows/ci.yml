@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, fix/f7-worker-runtime-policy, fix/security-f01-f11-f06-one-turn, security/absorption-policy-ed25519-tests]
   push:
-    branches: [main, security/f3-f4-f6-f7-remediation-rebuild-20261128, fix/f7-worker-runtime-policy]
+    branches: [main, security/f3-f4-f6-f7-remediation-rebuild-20261128, fix/f7-worker-runtime-policy, fix/six-layer-boundary-hardening]
   workflow_dispatch:
     inputs:
       require_minimind_production:
@@ -95,8 +95,8 @@ jobs:
           sudo -n true
           sudo -n unshare -m true
           sudo /opt/aios-ci-root/.ci-venv/bin/python -c "import os; assert os.geteuid()==0"
-      - name: Six-layer L5 dependency boundary (report-only baseline)
-        run: sudo /opt/aios-ci-root/.ci-venv/bin/python /opt/aios-ci-root/scripts/architecture_boundary_check.py --root /opt/aios-ci-root
+      - name: Six-layer boundary gate (strict against reviewed baseline)
+        run: sudo /opt/aios-ci-root/.ci-venv/bin/python /opt/aios-ci-root/scripts/architecture_boundary_check.py --root /opt/aios-ci-root --strict
       - name: Run test suite
         env:
           HARNESS_GATEWAY_CLI: /opt/aios-ci-root/.ci-harness-gateway/gateway_cli.py
@@ -105,10 +105,20 @@ jobs:
           # created in the root-owned signer tree by test subprocesses.
           sudo find /opt/aios-ci-root/core -type d -name __pycache__ -prune -exec rm -rf {} +
           sudo find /opt/aios-ci-root/core -type f -name '*.pyc' -delete
+          # Keep the trusted signer source tree immutable while tests and their child processes run.
+          # -I child interpreters ignore PYTHON* environment variables, so env-based pycache redirection alone is insufficient.
+          sudo mount --bind /opt/aios-ci-root/core /opt/aios-ci-root/core
+          trap 'sudo umount /opt/aios-ci-root/core' EXIT
+          sudo mount -o remount,bind,ro /opt/aios-ci-root/core
+          # Redirect bytecode from every Python child process out of the
+          # root-owned signer tree. PYTHONDONTWRITEBYTECODE is also set below;
+          # the cache prefix protects against child processes that explicitly
+          # enable bytecode writes or inherit a different umask.
+          sudo install -d -o root -g root -m 0700 /tmp/aios-ci-pycache
           # Test the exact root-owned checkout that the signer trusts. Running
           # from GITHUB_WORKSPACE makes ROOT_REPO point at the untrusted checkout.
           cd /opt/aios-ci-root
-          sudo env PYTHONDONTWRITEBYTECODE=1 PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" sh -c 'umask 0022; exec /opt/aios-ci-root/.ci-venv/bin/python -B -m pytest -q'
+          sudo env PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/tmp/aios-ci-pycache PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" GRADLE_USER_HOME="$GRADLE_USER_HOME" HARNESS_GATEWAY_CLI="$HARNESS_GATEWAY_CLI" sh -c 'umask 0022; exec /opt/aios-ci-root/.ci-venv/bin/python -B -m pytest -q'
       - name: Upload statically generated inventory for review
         if: always()
         uses: actions/upload-artifact@v4
@@ -185,7 +195,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: fix/f7-worker-runtime-policy
+          ref: ${{ github.ref_name }}
           persist-credentials: true
       - name: Regenerate and verify static inventory
         run: |
@@ -203,4 +213,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add tests/contracts/INVENTORY.json
           git commit -m "test(f7): regenerate static test inventory"
-          git push origin HEAD:fix/f7-worker-runtime-policy
+          git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"

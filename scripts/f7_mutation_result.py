@@ -72,7 +72,7 @@ def extract(text: str):
     return doc, []
 
 
-def assess(doc, *, plan_ids, runner_exit_code) -> dict:
+def assess(doc, *, plan_ids, runner_exit_code, plan_tests=None, control_targets=None) -> dict:
     """Fail-closed assessment. ``plan_ids``: the mutant ids the runner's plan defines (not the document's
     own claim). Returns {"status": PASS|FAIL|UNKNOWN, "errors": [...], "counts": ..., "control": ...}."""
     errs = []
@@ -97,6 +97,8 @@ def assess(doc, *, plan_ids, runner_exit_code) -> dict:
             errs.append("control record malformed")
             return out
         out["control"] = {"status": c["status"], "exit_code": c["exit_code"], "pytest_counts": c["pytest_counts"]}
+        if control_targets is not None and c["tests"] != list(control_targets):
+            errs.append("control tests differ from the plan's targets")
         if c["status"] != control_status(c["exit_code"], c["pytest_counts"]):
             errs.append("control status disagrees with its raw result")
         ms = doc["mutants"]
@@ -109,6 +111,8 @@ def assess(doc, *, plan_ids, runner_exit_code) -> dict:
                 errs.append(f"mutant record {i} malformed")
                 continue
             ids.append(m["id"])
+            if plan_tests is not None and m["id"] in plan_tests and m["tests"] != list(plan_tests[m["id"]]):
+                errs.append(f"mutant {m['id']!r}: tests differ from the plan's")
             if m["status"] not in MUTANT_STATUSES:
                 errs.append(f"mutant {m['id']!r}: unknown status {m['status']!r}")
                 continue
@@ -150,9 +154,10 @@ def assess(doc, *, plan_ids, runner_exit_code) -> dict:
         return out
 
 
-def assess_log(text: str, *, plan_ids, runner_exit_code) -> dict:
+def assess_log(text: str, *, plan_ids, runner_exit_code, plan_tests=None, control_targets=None) -> dict:
     doc, errs = extract(text)
     if errs:
         return {"status": "UNKNOWN", "errors": errs, "counts": None, "control": None,
                 "runner_exit_code": runner_exit_code, "tools": None}
-    return assess(doc, plan_ids=plan_ids, runner_exit_code=runner_exit_code)
+    return assess(doc, plan_ids=plan_ids, runner_exit_code=runner_exit_code, plan_tests=plan_tests,
+                  control_targets=control_targets)

@@ -83,32 +83,86 @@ def tool_versions(repo: Path) -> dict:
             "git": g.stdout.strip() or "UNAVAILABLE"}
 
 
-def mutation_plan_ids(repo: Path, commit: str, runner: str) -> list:
-    """Mutant ids defined by the runner AS COMMITTED (not by the run's own output). Loaded in a separate
-    interpreter from ``git show`` of the runner and its result module at ``commit``."""
+def mutation_plan(repo: Path, commit: str, runner: str) -> list:
+    """[(mutant id, [tests])] defined by the runner AS COMMITTED (not by the run's own output). Loaded in a
+    separate interpreter from ``git show`` of the runner and its result module at ``commit``. A runner
+    without ``plans()`` (per-mutant tests) is refused: the records' tests could not be checked (R4-M1)."""
     import tempfile
     rel_mr = str(Path(runner).parent / "f7_mutation_result.py")
     with tempfile.TemporaryDirectory() as d:
         for rel in (runner, rel_mr):
             (Path(d) / Path(rel).name).write_text(_git(repo, "show", f"{commit}:{rel}"), encoding="utf-8")
         p = subprocess.run([sys.executable, "-I", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
-                            f"import {Path(runner).stem} as m; print(json.dumps(m.plan_ids()))", d],
+                            f"import {Path(runner).stem} as m; "
+                            "print(json.dumps([[n, list(t)] for n, _, t in m.plans()]))", d],
                            capture_output=True, text=True, cwd=d)
     if p.returncode != 0:
         raise ValueError(f"mutation plan cannot be loaded from {runner}@{commit[:12]}: {p.stderr.strip()[-200:]}")
-    ids = json.loads(p.stdout)
-    if not isinstance(ids, list):
-        raise ValueError("mutation plan is not a list")
-    return ids
+    plan = json.loads(p.stdout)
+    if not isinstance(plan, list) or not all(
+            isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], list)
+            and e[1] and all(isinstance(t, str) and t for t in e[1]) for e in plan):
+        raise ValueError("mutation plan is not a list of (id, non-empty tests)")
+    return [(n, t) for n, t in plan]
+
+
+def mutation_plan_ids(repo: Path, commit: str, runner: str) -> list:
+    return [n for n, _ in mutation_plan(repo, commit, runner)]
+
+
+def control_targets(repo: Path, commit: str, plan: list) -> list:
+    """The control run's tests the runner would choose at ``commit``: every plan test whose file exists there."""
+    files = set(_git(repo, "ls-tree", "-r", "--name-only", commit).splitlines())
+    return sorted({t for _, ts in plan for t in ts if t.split("::")[0] in files})
 
 
 def mutation_section(repo: Path, commit: str, runner: str, body: str, exit_code) -> dict:
     try:
-        plan = mutation_plan_ids(repo, commit, runner)
+        plan = mutation_plan(repo, commit, runner)
+        targets = control_targets(repo, commit, plan)
     except (ValueError, OSError) as exc:
         return {"runner": runner, "status": "UNKNOWN", "errors": [str(exc)], "counts": None, "control": None,
                 "runner_exit_code": exit_code, "tools": None}
-    return {"runner": runner, **MR.assess_log(body, plan_ids=plan, runner_exit_code=exit_code)}
+    return {"runner": runner, **MR.assess_log(body, plan_ids=[n for n, _ in plan], runner_exit_code=exit_code,
+                                              plan_tests=dict(plan), control_targets=targets)}
+
+
+def trusted_interpreters(extra=()) -> frozenset:
+    """B2: the interpreters this runner vouches for: its own (canonical) interpreter plus any canonical absolute
+    path the operator passes with --trusted-python. Never derived from the evidence being checked."""
+    out = {os.path.realpath(sys.executable)}
+    for p in extra or ():
+        if not isinstance(p, str) or not os.path.isabs(p) or os.path.realpath(p) != p:
+            raise SystemExit(f"--trusted-python {p!r} is not a canonical absolute path")
+        out.add(p)
+    return frozenset(out)
+
+
+def interpreter_errors(exe, repo, trusted) -> list:
+    """The executable must be exactly one of the trusted interpreters, by canonical absolute path (a relative
+    name, ``./python``, a symlink such as /tmp/python, or anything inside the candidate repository is refused:
+    a basename like ``python`` says nothing about what ran)."""
+    if not isinstance(exe, str) or not os.path.isabs(exe):
+        return ["mutation interpreter is not an absolute path"]
+    if os.path.realpath(exe) != exe:
+        return ["mutation interpreter path is not canonical (symlink or relative component)"]
+    root = os.path.realpath(str(repo))
+    if exe == root or exe.startswith(root + os.sep):
+        return ["mutation interpreter lies inside the candidate repository"]
+    if exe not in trusted:
+        return ["mutation interpreter is not one this runner trusts"]
+    return []
+
+
+def mutation_command_errors(command, runner, *, repo, trusted) -> list:
+    """R4-M1/B2: a mutation run must be exactly ``<trusted interpreter> <runner>``, with the runner the tool
+    assesses against. Otherwise any command could print a consistent result document."""
+    if not isinstance(runner, str) or runner != DEFAULT_MUTATION_RUNNER:
+        return [f"mutation runner must be {DEFAULT_MUTATION_RUNNER}"]
+    if not (isinstance(command, list) and len(command) == 2 and all(isinstance(c, str) for c in command)
+            and os.path.normpath(command[1]) == os.path.normpath(runner)):
+        return [f"mutation run command is not exactly [python, {runner}]"]
+    return interpreter_errors(command[0], repo, trusted)
 
 
 def os_identity() -> dict:
@@ -153,6 +207,11 @@ def run(args) -> int:
         command = command[1:]
     if not command:
         raise SystemExit("no command given")
+    if args.kind == "mutation":
+        errs = mutation_command_errors(command, args.mutation_runner, repo=repo,
+                                       trusted=trusted_interpreters(args.trusted_python))
+        if errs:
+            raise SystemExit("refusing mutation run: " + "; ".join(errs))
     header = {"label": args.label, "commit": commit, "tree": tree, "clean": not dirty, "command": command, "cwd": ".",
               "kind": args.kind, "tools": tool_versions(repo), **os_identity()}
     log = out / f"{args.label}.log"
@@ -180,7 +239,7 @@ def run(args) -> int:
     return 0
 
 
-def verify_run(repo: Path, base: Path, r: dict, head: str) -> list[str]:
+def verify_run(repo: Path, base: Path, r: dict, head: str, trusted=frozenset()) -> list[str]:
     errs = []
     if not isinstance(r, dict) or set(r) != RUN_KEYS:
         return ["run entry schema mismatch"]
@@ -234,10 +293,14 @@ def verify_run(repo: Path, base: Path, r: dict, head: str) -> list[str]:
             errs.append("counts re-parsed from the log differ from the manifest")
     elif r["counts"] is not None:
         errs.append("a non-pytest run carries pytest counts")
+    if r["kind"] != "mutation" and isinstance(r["label"], str) and "mutation" in r["label"].lower():
+        errs.append("a run labelled as mutation is not of kind mutation")
     if r["kind"] == "mutation":
         runner = (r["mutation"] or {}).get("runner") if isinstance(r["mutation"], dict) else None
         if not isinstance(runner, str):
             errs.append("mutation section has no runner")
+        elif mutation_command_errors(r["command"], runner, repo=repo, trusted=trusted):
+            errs.extend(mutation_command_errors(r["command"], runner, repo=repo, trusted=trusted))
         elif mutation_section(repo, r["commit"], runner, body, r["exit_code"]) != r["mutation"]:
             errs.append("mutation result re-assessed from the log differs from the manifest")
     elif r["kind"] in KINDS and r["mutation"] is not None:
@@ -250,6 +313,7 @@ def verify(args) -> int:
     mpath = Path(args.manifest).resolve()
     base = mpath.parent
     head = _git(repo, "rev-parse", args.head).strip()
+    trusted = trusted_interpreters(args.trusted_python)
     try:
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -269,7 +333,7 @@ def verify(args) -> int:
         ok = False
         results.append({"label": None, "verdict": "INVALID", "errors": ["two runs share a log file"]})
     for r in manifest["runs"]:
-        errs = verify_run(repo, base, r, head)
+        errs = verify_run(repo, base, r, head, trusted)
         result = None
         if not errs and r["kind"] == "mutation":
             result = r["mutation"]["status"]  # PASS only if the structured records fully agree
@@ -278,6 +342,7 @@ def verify(args) -> int:
         elif not errs:
             result = "PASS" if r["exit_code"] == 0 else "FAIL"
         results.append({"label": r.get("label") if isinstance(r, dict) else None,
+                        "command": r.get("command") if isinstance(r, dict) else None,
                         "verdict": "BOUND" if not errs else "REJECTED", "result": result, "errors": errs})
         ok = ok and not errs
     print(json.dumps({"manifest": str(mpath), "head": head, "verdict": "BOUND" if ok else "REJECTED",
@@ -295,11 +360,14 @@ def main(argv=None) -> int:
     r.add_argument("--artifact", action="append")
     r.add_argument("--kind", choices=KINDS, default="pytest")
     r.add_argument("--mutation-runner", default=DEFAULT_MUTATION_RUNNER)
+    r.add_argument("--trusted-python", action="append", default=[])
     r.add_argument("command", nargs=argparse.REMAINDER)
     v = sub.add_parser("verify")
     v.add_argument("manifest")
     v.add_argument("--repo", default=".")
     v.add_argument("--head", default="HEAD")
+    v.add_argument("--trusted-python", action="append", default=[],
+                   help="another canonical interpreter path this verifier trusts (its own is always trusted)")
     args = ap.parse_args(argv)
     return run(args) if args.cmd == "run" else verify(args)
 

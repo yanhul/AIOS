@@ -23,6 +23,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import f7_mutation_result as MR  # noqa: E402
+import f7_evidence as EV  # noqa: E402
 
 PLAN = ["m-alpha", "m-beta", "m-gamma"]
 PC = lambda p, f, e=0: {"passed": p, "failed": f, "skipped": 0, "errors": e}  # noqa: E731
@@ -154,14 +155,18 @@ FAKE_RUNNER = '''import json, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import f7_mutation_result as MR
 PLAN = ["m-alpha", "m-beta", "m-gamma"]
+def plans():
+    return [(n, [], ["t.py::x"]) for n in PLAN]
 def plan_ids():
     return list(PLAN)
 if __name__ == "__main__":
-    doc = json.loads(open(sys.argv[1]).read())
+    # The document under test comes from a fixed input file: a mutation run must be exactly
+    # [python, runner] (R4-M1), so nothing can be passed on the command line.
+    src = json.loads(open(os.path.join(os.getcwd(), "inputs", "doc.json")).read())
     print("==== 1 passed in 0.1s ====")
-    print(MR.BEGIN); print(json.dumps(doc)); print(MR.END)
+    print(MR.BEGIN); print(json.dumps(src["doc"])); print(MR.END)
     print("==== 1 failed in 0.15s ====")   # an inner pytest summary printed last
-    raise SystemExit(int(sys.argv[2]))
+    raise SystemExit(int(src["rc"]))
 '''
 
 
@@ -179,19 +184,19 @@ def mrepo(tmp_path):
     (repo / "scripts" / "f7_runtime_mutation.py").write_text(FAKE_RUNNER)
     shutil.copy(ROOT / "scripts" / "f7_mutation_result.py", repo / "scripts" / "f7_mutation_result.py")
     (repo / ".gitignore").write_text("evidence/\ninputs/\n")
+    (repo / "t.py").write_text("def test_x():\n    pass\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "c1")
     (repo / "inputs").mkdir()
     return repo
 
 
-def _ev(repo, doc, rc, label="mutation"):
+def _ev(repo, doc, rc, label="mutation", command=None, kind="mutation"):
     tool = ROOT / "scripts" / "f7_evidence.py"
-    src = repo / "inputs" / f"{label}.json"
-    src.write_text(json.dumps(doc))
+    (repo / "inputs" / "doc.json").write_text(json.dumps({"doc": doc, "rc": rc}))
+    command = command or [os.path.realpath(sys.executable), "scripts/f7_runtime_mutation.py"]
     p = subprocess.run([sys.executable, str(tool), "run", "--repo", str(repo), "--out", str(repo / "evidence"),
-                        "--label", label, "--kind", "mutation", "--", sys.executable,
-                        "scripts/f7_runtime_mutation.py", str(src), str(rc)], capture_output=True, text=True,
+                        "--label", label, "--kind", kind, "--", *command], capture_output=True, text=True,
                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert p.returncode == 0, p.stderr
     m = json.loads((repo / "evidence" / "manifest.json").read_text())
@@ -239,3 +244,131 @@ def test_tampered_mutation_status_in_the_manifest_is_rejected(mrepo):
     out = json.loads(v.stdout)
     assert v.returncode == 1 and out["verdict"] == "REJECTED", out
     assert "re-assessed" in " ".join(out["runs"][0]["errors"]), out
+
+
+# ------------------------------------------------------------- R4-M1: a run must be the real runner
+
+TOOL = ROOT / "scripts" / "f7_evidence.py"
+RUNNER = "scripts/f7_runtime_mutation.py"
+
+
+def _fake_python(path, marker, doc):
+    """An executable named like an interpreter, controlled by the candidate: prints a consistent PASS document."""
+    path.write_text("#!/bin/sh\n"
+                    f"touch {str(marker)!r}\n"
+                    f"echo {MR.BEGIN!r}; echo {json.dumps(doc)!r}; echo {MR.END!r}\n")
+    path.chmod(0o755)
+    return path
+
+
+def _forged_commands(mrepo, tmp, marker):
+    doc = good_doc()
+    in_repo = _fake_python(mrepo / "python", marker, doc)
+    tmp_py = _fake_python(tmp / "python", marker, doc)
+    link = tmp / "linked" / "python3"
+    link.parent.mkdir()
+    link.symlink_to(os.path.realpath(sys.executable))
+    real = os.path.realpath(sys.executable)
+    return {
+        "forged-dash-c": [real, "-c", f"print({MR.BEGIN!r}); print({json.dumps(doc)!r}); print({MR.END!r})"],
+        "bare-python": ["python", RUNNER],
+        "dot-slash-python": ["./python", RUNNER],
+        "repo-absolute-python": [str(in_repo), RUNNER],
+        "tmp-python": [str(tmp_py), RUNNER],
+        "symlink-to-real-python": [str(link), RUNNER],
+        "non-canonical-real-python": [os.path.join(os.path.dirname(real), ".", os.path.basename(real)), RUNNER],
+    }
+
+
+@pytest.mark.parametrize("case", ["forged-dash-c", "bare-python", "dot-slash-python", "repo-absolute-python",
+                                  "tmp-python", "symlink-to-real-python", "non-canonical-real-python"])
+def test_run_refuses_a_forged_mutation_interpreter_before_executing_it(mrepo, tmp_path, case):
+    """B2: the evidence runner executes only [its own canonical interpreter, runner]. A candidate-controlled
+    executable named python (./python, /tmp/python, a symlink) is refused before it can run."""
+    marker = tmp_path / "forged-ran"
+    command = _forged_commands(mrepo, tmp_path, marker)[case]
+    (mrepo / "inputs" / "doc.json").write_text(json.dumps({"doc": good_doc(), "rc": 0}))
+    p = subprocess.run([sys.executable, str(TOOL), "run", "--repo", str(mrepo), "--out", str(mrepo / "evidence"),
+                        "--label", "mutation", "--kind", "mutation", "--", *command],
+                       capture_output=True, text=True, cwd=str(mrepo))
+    assert p.returncode != 0 and "refusing mutation run" in p.stderr, (p.returncode, p.stderr)
+    assert not marker.exists(), "the forged interpreter was executed"
+    assert not (mrepo / "evidence" / "manifest.json").exists()
+
+
+def _swap_command(mrepo, label, command):
+    """A manifest edited after the fact: command in the manifest and the log header swapped consistently and
+    the log re-hashed, so only the interpreter check can tell."""
+    mpath = mrepo / "evidence" / "manifest.json"
+    m = json.loads(mpath.read_text())
+    entry = [r for r in m["runs"] if r["label"] == label][0]
+    log = mrepo / "evidence" / entry["log"]
+    lines = log.read_text().splitlines()
+    head = json.loads(lines[0][len(EV.HEADER):])
+    head["command"] = command
+    lines[0] = EV.HEADER + json.dumps(head, sort_keys=True)
+    log.write_text("\n".join(lines) + "\n")
+    entry["command"] = command
+    entry["log_sha256"] = EV.sha256_file(log)
+    mpath.write_text(json.dumps(m))
+    return mpath
+
+
+@pytest.mark.parametrize("case", ["bare-python", "dot-slash-python", "repo-absolute-python", "tmp-python",
+                                  "symlink-to-real-python", "non-canonical-real-python"])
+def test_verify_rejects_a_manifest_naming_a_forged_interpreter(mrepo, tmp_path, case):
+    """B2: verification does not accept an executable by its basename. The old check accepted all of these
+    because their basename matches python[X[.Y]][.exe]."""
+    command = _forged_commands(mrepo, tmp_path, tmp_path / "unused")[case]
+    assert EV.re.fullmatch(r"python(\d+(\.\d+)?)?(\.exe)?", os.path.basename(command[0]))  # old check: accepted
+    _ev(mrepo, good_doc(), 0)
+    mpath = _swap_command(mrepo, "mutation", command)
+    v = subprocess.run([sys.executable, str(TOOL), "verify", str(mpath), "--repo", str(mrepo)],
+                       capture_output=True, text=True)
+    out = json.loads(v.stdout)
+    assert v.returncode == 1 and out["verdict"] == "REJECTED" and out["runs"][0]["result"] is None, out
+    assert any("interpreter" in e for e in out["runs"][0]["errors"]), out
+
+
+def test_verify_accepts_only_interpreters_the_runner_trusts(mrepo, tmp_path):
+    """An interpreter recorded by another runner is accepted only if this verifier is told to trust that exact
+    canonical path; the default trusted set is the verifier's own interpreter."""
+    _ev(mrepo, good_doc(), 0)
+    other = tmp_path / "opt" / "py" / "bin" / "python3.99"
+    other.parent.mkdir(parents=True)
+    other.write_text("")
+    mpath = _swap_command(mrepo, "mutation", [str(other), RUNNER])
+    base = [sys.executable, str(TOOL), "verify", str(mpath), "--repo", str(mrepo)]
+    out = json.loads(subprocess.run(base, capture_output=True, text=True).stdout)
+    assert out["verdict"] == "REJECTED" and "not one this runner trusts" in " ".join(out["runs"][0]["errors"])
+    ok = subprocess.run(base + ["--trusted-python", str(other)], capture_output=True, text=True)
+    assert json.loads(ok.stdout)["verdict"] == "BOUND", ok.stdout
+    bad = subprocess.run(base + ["--trusted-python", "python3"], capture_output=True, text=True)
+    assert bad.returncode != 0 and "canonical absolute path" in bad.stderr
+
+
+def test_mutation_command_must_be_interpreter_and_runner_only():
+    real = os.path.realpath(sys.executable)
+    trusted = frozenset({real})
+    assert EV.mutation_command_errors([real, RUNNER], RUNNER, repo="/nonexistent-repo", trusted=trusted) == []
+    for cmd in ([real, "-c", "x"], [real, RUNNER, "--extra"], [real, "scripts/other.py"], [real]):
+        assert EV.mutation_command_errors(cmd, RUNNER, repo="/nonexistent-repo", trusted=trusted), cmd
+
+
+def test_command_kind_labelled_mutation_is_rejected(mrepo):
+    entry, out = _ev(mrepo, good_doc(), 0, kind="command", command=["true"])
+    assert out["verdict"] == "REJECTED" and out["runs"][0]["result"] is None, out
+
+
+@pytest.mark.parametrize("case", ["mutant-tests-empty", "mutant-tests-changed", "control-tests-changed"])
+def test_records_whose_tests_differ_from_the_plan_are_unknown(mrepo, case):
+    d = good_doc()
+    if case == "mutant-tests-empty":
+        d["mutants"][0]["tests"] = []
+    elif case == "mutant-tests-changed":
+        d["mutants"][2]["tests"] = ["t.py::other"]
+    else:
+        d["control"]["tests"] = ["t.py::x", "t.py::extra"]
+    entry, out = _ev(mrepo, d, 0)
+    assert entry["mutation"]["status"] == "UNKNOWN", entry
+    assert out["runs"][0]["result"] != "PASS", out
