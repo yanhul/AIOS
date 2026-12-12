@@ -33,6 +33,7 @@ import hashlib
 import json
 import math
 import os
+from .process_env import child_process_environment
 import re
 import secrets
 import time
@@ -282,7 +283,8 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
     env_args = [f"{k}={v}" for k, v in sorted(run_env.items())]
     command = list(launch_prefix) + ["env", "-i", *env_args, *args]
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True)
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            env=child_process_environment())
     timed_out = False
     try:
         out, err = proc.communicate(input=(nonce + "\n").encode("utf-8"), timeout=timeout)
