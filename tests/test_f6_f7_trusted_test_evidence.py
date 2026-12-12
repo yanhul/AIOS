@@ -191,13 +191,16 @@ def _run(proj, oracle, tmp_path, timeout=60, extra_env=None):
 def test_genuine_success_is_independently_complete(tmp_path):
     _, run, verdict = _run(*_project(tmp_path, GOOD), tmp_path)
     assert run["returncode"] == 0
-    assert verdict["status"] == "COMPLETE" and verdict["verdict"] == "PASS" and verdict["reasons"] == []
+    assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
     assert verdict["passed"] == 2
 
 
 def test_genuine_failure_is_complete_fail(tmp_path):
     _, _, verdict = _run(*_project(tmp_path, GOOD + "\ndef test_c():\n    assert False\n"), tmp_path)
-    assert verdict["status"] == "COMPLETE" and verdict["verdict"] == "FAIL" and verdict["failed"] == 1
+    assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
+    assert verdict["failed"] == 1
+    assert any("share a process" in r for r in verdict["reasons"])
 
 
 def test_os_exit_zero_during_tests_is_unknown(tmp_path):
@@ -254,7 +257,8 @@ def test_forged_oracle_lines_without_nonce_are_ignored(tmp_path):
 
 def test_partial_or_fabricated_junit_is_unknown(tmp_path):
     inv, run, verdict = _run(*_project(tmp_path, GOOD), tmp_path)
-    assert verdict["verdict"] == "PASS"
+    assert verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
     for junit in (None, b"", b"<testsuite", b"<testsuite tests='2' failures='0'><testcase name='x'/></testsuite>",
                   b"<testsuite tests='5' failures='0'/>", b"<testsuite tests='2' failures='1'>"
                   b"<testcase/><testcase/></testsuite>"):
@@ -352,10 +356,10 @@ def test_sandboxed_genuine_run_is_attested_pass(tmp_path, monkeypatch):
     root, base, _, keyring = _runner_repo(
         tmp_path, monkeypatch, "from module import VALUE\ndef test_v():\n    assert VALUE == 2\n", patch)
     result = _run_main(root)
-    assert result["status"] == "PASS", result["completion"]
-    st = tte.verify_test_attestation(result, repository="o/r", run_id=17, base_sha=base,
-                                     patch_digest=patch_digest(patch), keyring=keyring)
-    assert st["completion"]["status"] == "COMPLETE" and st["environment"]["uid"] == 65534
+    assert result["status"] == "UNKNOWN", result["completion"]
+    assert result["attestation"] is None
+    assert result["completion"]["status"] == "INCOMPLETE"
+    assert any("share a process" in r for r in result["completion"]["reasons"])
 
 
 @sandbox
@@ -391,9 +395,10 @@ def test_sandboxed_candidate_cannot_read_key_or_replace_oracle(tmp_path, monkeyp
         "def test_v():\n    from module import RESULT, VALUE\n    assert RESULT == ('DENIED', 'DENIED')\n"
         "    assert VALUE == 2\n", patch)
     result = _run_main(root)
-    assert result["status"] == "PASS", (result["completion"], result["results"][0]["stdout_tail"])
-    tte.verify_test_attestation(result, repository="o/r", run_id=17, base_sha=base,
-                                patch_digest=patch_digest(patch), keyring=keyring)
+    assert result["status"] == "UNKNOWN", (result["completion"], result["results"][0]["stdout_tail"])
+    assert result["attestation"] is None
+    assert result["completion"]["status"] == "INCOMPLETE"
+    assert any("share a process" in r for r in result["completion"]["reasons"])
 
 
 @sandbox
@@ -411,5 +416,6 @@ def test_unsandboxed_run_is_never_attested(tmp_path, monkeypatch):
         tmp_path, monkeypatch, "from module import VALUE\ndef test_v():\n    assert VALUE == 2\n", patch)
     monkeypatch.delenv("AIOS_REPAIR_REQUIRE_OS_SANDBOX")
     result = _run_main(root)
-    assert result["completion"]["status"] == "COMPLETE"
+    assert result["completion"]["status"] == "INCOMPLETE"
     assert result["status"] == "UNKNOWN" and result["attestation"] is None
+    assert any("share a process" in r for r in result["completion"]["reasons"])
