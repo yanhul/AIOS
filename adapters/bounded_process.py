@@ -42,6 +42,8 @@ from typing import Mapping, Sequence
 
 _CHUNK = 64 * 1024
 
+from core.process_env import child_process_environment
+
 CLEANUP_CONFIRMED = "CLEANUP_CONFIRMED"
 CLEANUP_UNKNOWN = "CLEANUP_UNKNOWN"
 CLEANUP_FAILED = "CLEANUP_FAILED"
@@ -97,7 +99,8 @@ def _ps_table() -> dict[int, tuple[str, int, int]] | None:
     """Portable fallback (macOS/BSD): ``ps`` with a bounded timeout."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat="], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=5, check=True).stdout
+                             stderr=subprocess.DEVNULL, timeout=5, check=True,
+                             env=child_process_environment()).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     table: dict[int, tuple[str, int, int]] = {}
@@ -402,7 +405,7 @@ def run_bounded(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
-            env=dict(env) if env is not None else None,
+            env=child_process_environment(env),
             shell=False,
             **_popen_kwargs(),
         )
