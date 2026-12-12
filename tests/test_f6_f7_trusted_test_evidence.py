@@ -188,7 +188,7 @@ def _run(proj, oracle, tmp_path, timeout=60, extra_env=None):
                                              junit_xml=run["junit_xml"])
 
 
-def test_genuine_success_is_independently_complete(tmp_path):
+def test_genuine_success_remains_unknown_without_process_isolated_oracle(tmp_path):
     _, run, verdict = _run(*_project(tmp_path, GOOD), tmp_path)
     assert run["returncode"] == 0
     assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
@@ -217,7 +217,7 @@ def test_candidate_can_forge_oracle_lifecycle_from_sys_modules(tmp_path):
     assert any("share a process" in r for r in verdict["reasons"])
 
 
-def test_genuine_failure_is_complete_fail(tmp_path):
+def test_genuine_failure_remains_unknown_without_process_isolated_oracle(tmp_path):
     _, _, verdict = _run(*_project(tmp_path, GOOD + "\ndef test_c():\n    assert False\n"), tmp_path)
     assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
     assert verdict["failed"] == 1
@@ -371,7 +371,7 @@ def _run_main(root):
 
 
 @sandbox
-def test_sandboxed_genuine_run_is_attested_pass(tmp_path, monkeypatch):
+def test_sandboxed_genuine_run_remains_unknown_without_process_isolated_oracle(tmp_path, monkeypatch):
     from core.repair_reconcile import patch_digest
     patch = [{"path": "module.py", "content": "VALUE = 2\n"}]
     root, base, _, keyring = _runner_repo(
