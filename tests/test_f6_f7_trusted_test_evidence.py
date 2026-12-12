@@ -183,9 +183,11 @@ def _run(proj, oracle, tmp_path, timeout=60, extra_env=None):
         junit.unlink()
     run = tte.run_pytest_with_oracle([], python=sys.executable, cwd=proj, env=env, oracle_dir=oracle,
                                      junit_path=junit, timeout=timeout)
+    # Explicit opt-in here exercises record parsing only. Production runner
+    # never sets oracle_is_external because its plugin shares candidate memory.
     return inv, run, tte.evaluate_completion(records=run["records"], base_inventory=inv,
                                              returncode=run["returncode"], timed_out=run["timed_out"],
-                                             junit_xml=run["junit_xml"])
+                                             junit_xml=run["junit_xml"], oracle_is_external=True)
 
 
 def test_genuine_success_is_independently_complete(tmp_path):
@@ -252,6 +254,38 @@ def test_forged_oracle_lines_without_nonce_are_ignored(tmp_path):
     assert verdict["verdict"] == "UNKNOWN"
 
 
+
+def test_candidate_can_forge_in_process_oracle_but_default_verdict_is_unknown(tmp_path):
+    # The candidate reads the plugin's module-global nonce, emits the missing
+    # report/finish records, writes matching JUnit, then exits before real finish.
+    body = (
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "def test_a():\n"
+        "    plugin = sys.modules['aios_trusted_completion_oracle']\n"
+        "    nonce = plugin._NONCE\n"
+        "    def emit(record):\n"
+        "        line = '\\x1eAIOS-ORACLE ' + nonce + ' ' + json.dumps(record, sort_keys=True) + '\\n'\n"
+        "        os.write(2, line.encode())\n"
+        "    nodeid = 'tests/test_suite.py::test_a'\n"
+        "    emit({'event': 'report', 'nodeid': nodeid, 'when': 'call', 'outcome': 'passed'})\n"
+        "    emit({'event': 'finish', 'exitstatus': 0, 'testsfailed': 0, 'testscollected': 1})\n"
+        "    args = sys.argv\n"
+        "    junit = Path(args[args.index('--junitxml') + 1])\n"
+        "    junit.write_text(\"<testsuite tests='1' failures='0' errors='0' skipped='0'><testcase classname='tests.test_suite' name='test_a'/></testsuite>\")\n"
+        "    os._exit(0)\n"
+    )
+    proj, oracle = _project(tmp_path, body)
+    inv, run, structural = _run(proj, oracle, tmp_path)
+    assert run["returncode"] == 0
+    assert structural["verdict"] == "PASS", "reproducer must demonstrate the forged PASS path"
+    guarded = tte.evaluate_completion(records=run["records"], base_inventory=inv,
+                                      returncode=run["returncode"], timed_out=run["timed_out"],
+                                      junit_xml=run["junit_xml"])
+    assert guarded["verdict"] == "UNKNOWN"
+    assert any("shares the oracle process" in reason for reason in guarded["reasons"])
+
+
 def test_partial_or_fabricated_junit_is_unknown(tmp_path):
     inv, run, verdict = _run(*_project(tmp_path, GOOD), tmp_path)
     assert verdict["verdict"] == "PASS"
@@ -259,7 +293,7 @@ def test_partial_or_fabricated_junit_is_unknown(tmp_path):
                   b"<testsuite tests='5' failures='0'/>", b"<testsuite tests='2' failures='1'>"
                   b"<testcase/><testcase/></testsuite>"):
         again = tte.evaluate_completion(records=run["records"], base_inventory=inv, returncode=0,
-                                        timed_out=False, junit_xml=junit)
+                                        timed_out=False, junit_xml=junit, oracle_is_external=True)
         assert again["verdict"] == "UNKNOWN", junit
 
 
@@ -269,7 +303,7 @@ def test_missing_finalization_or_truncated_records_are_unknown(tmp_path):
     for mutated in (records[:-1], records[1:], records[:2], [], records + [records[-1]],
                     [r for r in records if r.get("event") != "report"]):
         out = tte.evaluate_completion(records=mutated, base_inventory=inv, returncode=0,
-                                      timed_out=False, junit_xml=run["junit_xml"])
+                                      timed_out=False, junit_xml=run["junit_xml"], oracle_is_external=True)
         assert out["verdict"] == "UNKNOWN"
 
 
