@@ -13,6 +13,7 @@ import json
 import os
 import secrets
 import subprocess
+from .process_env import child_process_environment
 import sys
 import time
 from collections.abc import Mapping
@@ -205,6 +206,7 @@ class GatewayCLITransport:
                  "--governance", json.dumps(self.governance, sort_keys=True)],
                 input=json.dumps(payload, sort_keys=True) + "\n",
                 text=True, capture_output=True, check=False, timeout=30,
+                env=child_process_environment(),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GatewayTransportError(f"Gateway transport unavailable: {exc}") from exc
