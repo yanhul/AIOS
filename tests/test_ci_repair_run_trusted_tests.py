@@ -87,8 +87,9 @@ def test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata(tmp_p
     # independent attestation: status stays UNKNOWN (never PASS).
     assert result["status"] == "UNKNOWN"
     assert result["attestation"] is None
-    assert result["completion"]["status"] == "COMPLETE"
-    assert any("signing key" in r for r in result["completion"]["unknown_reasons"])
+    assert result["completion"]["status"] == "INCOMPLETE"
+    assert any("share a process" in r for r in result["completion"]["reasons"])
+    assert result["status"] == "UNKNOWN" and result["attestation"] is None
     assert result["results"][0]["returncode"] == 0
     assert result["isolation"]["source_checkout_git_metadata"] == "NOT_EXPOSED"
     assert result["isolation"]["environment"] == "ALLOWLIST_ONLY"
