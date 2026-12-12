@@ -24,7 +24,6 @@ def _git(root: Path, *args: str) -> str:
 
 
 def _hmac_case(tmp_path, monkeypatch):
-    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "test-authority-attestation-secret")
     monkeypatch.setenv("AIOS_PROVIDER_SIGNING_KEYS", SIGNING_KEYS_JSON)
     monkeypatch.setenv("AIOS_PROVIDER_KEYRING", KEYRING_JSON)
     repo = tmp_path / "repo"
@@ -251,7 +250,7 @@ def test_repair_reconcile_rejects_tampered_test_evidence(tmp_path, monkeypatch):
 
 
 def test_repair_reconcile_rejects_self_attested_hmac_receipt_and_unsigned_pass(tmp_path, monkeypatch):
-    """Previously accepted: in-process HMAC receipt + forged PASS JSON with recomputed SHA-256."""
+    """Legacy HMAC/unsigned PASS evidence is rejected after the Ed25519 cutover."""
     aios, kwargs, _ = _hmac_case(tmp_path, monkeypatch)
     assert kwargs["test"]["status"] == "PASS"
     assert kwargs["test"]["digest"] == compute_test_evidence_digest(kwargs["test"])
