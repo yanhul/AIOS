@@ -48,10 +48,11 @@ provider and a CI runner key/sandbox exist (see Residual risks). Code paths fail
   INCOMPLETE/UNKNOWN while candidate and oracle share a process. No runner attestation or PASS is
   issued until the oracle is moved behind a separate process boundary with authenticated IPC.
 * Candidate patches touching tests/config/CI (`is_protected_test_path`) → UNKNOWN / not promotable.
-* PASS requires an Ed25519 runner attestation (key file private to the runner UID, never in the
-  sandbox env) binding repository, run, base SHA/tree, cumulative patch digest, command, test-config
-  digest, inventory digest, oracle plugin digest, environment, output digests and validity window.
-  The verifier holds only `AIOS_TEST_RUNNER_ED25519_KEYRING`; attestation is consumed once in the store.
+* Future PASS (currently disabled) requires an Ed25519 runner attestation (key file private to the
+  runner UID, never in the sandbox env) binding repository, run, base SHA/tree, cumulative patch digest,
+  command, test-config digest, inventory digest, oracle plugin digest, environment, output digests and
+  validity window. The verifier holds only `AIOS_TEST_RUNNER_ED25519_KEYRING`; attestation is consumed
+  once in the store.
 * Without sandbox or key, the runner emits UNKNOWN; outer JSON `status`/`digest` are never trusted.
 
 ## Residual risks
