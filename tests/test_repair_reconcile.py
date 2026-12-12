@@ -24,7 +24,9 @@ def _git(root: Path, *args: str) -> str:
 
 
 def _case(tmp_path, monkeypatch):
-    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "test-authority-attestation-secret")
+    # F-08: the legacy shared secret is signing material, so the verifying
+    # process must not hold it at all; the child-env assertion below stays.
+    monkeypatch.delenv("AIOS_AUTHORITY_ATTESTATION_SECRET", raising=False)
     monkeypatch.setenv("AIOS_PROVIDER_SIGNING_KEYS", SIGNING_KEYS_JSON)
     monkeypatch.setenv("AIOS_PROVIDER_KEYRING", KEYRING_JSON)
     repo = tmp_path / "repo"
