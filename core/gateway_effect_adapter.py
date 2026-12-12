@@ -27,9 +27,14 @@ from .effect_authority import (
 )
 from .authority_store import recover_authority_store, commit_authority_batch
 from .mutation import canonical_json
+from .process_env import child_process_environment
+from .repo_paths import (
+    load_verified_json,
+    resolve_contained_path,
+    validate_single_component_id,
+)
 from .try_operation_receipt import verify_try_operation_receipt
 from .gateway_retry_permit import GatewayRetryPermitSigner
-from core.process_env import child_process_environment
 
 GATEWAY_PROTOCOL_VERSION = 5
 REQUIRED_WORKLOAD_FIELDS = (
@@ -64,13 +69,14 @@ def _validate_workload_contract(contract: Mapping[str, object]) -> None:
 
 
 def _load_persisted_effect(aios_dir: str, effect_id: str) -> dict[str, object]:
+    validate_single_component_id(effect_id, label="effect_id")
     # Resolve an interrupted authority-store batch before trusting the snapshot.
     recover_authority_store(aios_dir)
-    path = os.path.join(aios_dir, "effects", effect_id + ".json")
-    if not os.path.exists(path):
+    rel_path = os.path.join("effects", effect_id + ".json")
+    target = resolve_contained_path(aios_dir, rel_path, reject_protected=False)
+    if not os.path.lexists(target):
         raise KeyError(f"unknown effect: {effect_id}")
-    with open(path, "r", encoding="utf-8") as fh:
-        effect = json.load(fh)
+    effect = load_verified_json(aios_dir, rel_path)
     if not isinstance(effect, dict):
         raise ValueError("persisted effect record must be an object")
     if effect.get("effect_id") != effect_id:
@@ -377,6 +383,7 @@ def prepare_gateway_retry_permit(
     to the current AIOS attempt. UNKNOWN, COMPLETED and ambiguous failures cannot
     produce a permit, even when a human issuer asks for one.
     """
+    validate_single_component_id(effect_id, label="effect_id")
     current = _load_persisted_effect(aios_dir, effect_id)
     if current.get("actor") != actor or current.get("state") != "UNKNOWN":
         raise GatewayTransportError("Gateway retry permit requires the actor's UNKNOWN effect")
@@ -494,17 +501,21 @@ def prepare_gateway_retry_permit(
     }
     permit = signer.sign(fields)
     permit_id = permit["permit_id"]
+    validate_single_component_id(permit_id, label="permit_id")
     permit_rel = os.path.join("gateway_retry_permits", permit_id + ".json")
     evidence_rel = os.path.join("gateway_retry_permits", permit_id + ".evidence.json")
     event_rel = os.path.join("events", "gateway-retry-permit-" + permit_id + ".json")
     expected_effect = canonical_json(current)
+
     def precondition(root):
-        with open(os.path.join(root, "effects", effect_id + ".json"), "r", encoding="utf-8") as fh:
-            actual = canonical_json(json.load(fh))
+        actual_obj = load_verified_json(root, os.path.join("effects", effect_id + ".json"))
+        actual = canonical_json(actual_obj)
         if actual != expected_effect:
             raise GatewayTransportError("AIOS effect changed while retry permit was being issued")
-        if os.path.lexists(os.path.join(root, permit_rel)):
+        permit_target = resolve_contained_path(root, permit_rel, reject_protected=False)
+        if os.path.lexists(permit_target):
             raise GatewayTransportError("Gateway retry permit ID collision")
+
     event = {"kind": "external_effect", "action": "gateway_retry_permit_issued",
              "effect_id": effect_id, "permit_id": permit_id,
              "operation_receipt_digest": verified["receipt_digest"],
@@ -521,16 +532,17 @@ def retry_gateway_effect(
     retry_keyring=None, now: float | None = None,
 ) -> dict[str, object]:
     """Consume the AIOS permit at Gateway, then persist the same new attempt in AIOS."""
+    validate_single_component_id(effect_id, label="effect_id")
     current = _load_persisted_effect(aios_dir, effect_id)
     if current.get("state") != "UNKNOWN" or current.get("actor") != actor:
         raise GatewayTransportError("Gateway retry requires the actor's current UNKNOWN effect")
     permit_id = retry_permit.get("permit_id") if isinstance(retry_permit, Mapping) else None
     if not isinstance(permit_id, str):
         raise GatewayTransportError("Gateway retry permit ID is missing")
-    permit_path = os.path.join(aios_dir, "gateway_retry_permits", permit_id + ".json")
     try:
-        with open(permit_path, "r", encoding="utf-8") as fh:
-            persisted = json.load(fh)
+        validate_single_component_id(permit_id, label="permit_id")
+        permit_rel = os.path.join("gateway_retry_permits", permit_id + ".json")
+        persisted = load_verified_json(aios_dir, permit_rel)
     except (OSError, ValueError) as exc:
         raise GatewayTransportError("Gateway retry permit is not persisted in AIOS") from exc
     if canonical_json(persisted) != canonical_json(dict(retry_permit)) or not signer.verify(persisted):

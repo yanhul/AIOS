@@ -8,6 +8,7 @@ import hashlib
 import os
 
 from .mutation import canonical_json, commit_batch, recover_pending
+from .repo_paths import load_verified_json, resolve_contained_path
 
 POLICIES_DIR = "policies"
 POLICY_TYPE = "GOVERNING_POLICY"
@@ -38,12 +39,11 @@ def persist_policy(aios_dir, policy):
     digest = policy_digest(policy)
     relative_path = _policy_relpath(digest)
     recover_pending(aios_dir)
-    path = os.path.join(aios_dir, relative_path)
+    path = resolve_contained_path(aios_dir, relative_path, reject_protected=False)
     record = dict(policy)
     record["policy_digest"] = digest
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as fh:
-            existing = __import__("json").load(fh)
+    if os.path.lexists(path):
+        existing = load_verified_json(aios_dir, relative_path)
         if canonical_json(existing) != canonical_json(record):
             raise ValueError("existing policy identity has different content")
         return digest
@@ -54,13 +54,11 @@ def persist_policy(aios_dir, policy):
 def resolve_policy(aios_dir, digest):
     """Resolve and re-hash an immutable policy artifact; fail closed."""
     relative_path = _policy_relpath(digest)
-    path = os.path.join(aios_dir, relative_path)
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            policy = __import__("json").load(fh)
+        policy = load_verified_json(aios_dir, relative_path)
     except (FileNotFoundError, OSError, ValueError) as exc:
-        raise ValueError("governing policy artifact not found") from exc
-    if policy.get("policy_digest") != digest:
+        raise ValueError(f"governing policy artifact not found: {exc}") from exc
+    if not isinstance(policy, dict) or policy.get("policy_digest") != digest:
         raise ValueError("stored governing policy digest mismatch")
     content = dict(policy)
     content.pop("policy_digest", None)

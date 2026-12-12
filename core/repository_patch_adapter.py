@@ -15,6 +15,7 @@ from .effect_authority import create_effect
 from .evidence import EvidenceRecord
 from .process_env import child_process_environment
 from .provider_authority import ProviderReceiptSigner, authenticate_receipt
+from .repo_paths import PROTECTED_FILES, resolve_contained_path
 from .runtime import ProviderReceipt, execute
 
 
@@ -32,11 +33,7 @@ class RepositoryPatchAdapter:
 
     name = "repo_patch"
     _DENIED_PREFIXES = (".git/", ".github/workflows/", ".aios/", "secrets/", "tests/", "test/")
-    _DENIED_FILES = frozenset({
-        ".env", ".env.local", ".env.production", "credentials.json",
-        "conftest.py", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg",
-        "noxfile.py", "sitecustomize.py", "usercustomize.py", "pytest_plugins.py", ".coveragerc",
-    })
+    _DENIED_FILES = PROTECTED_FILES
 
     def __init__(self, repository_root: str | Path, *, signer: ProviderReceiptSigner | None = None):
         # Deployment-issued receipt signer; None -> receipts are non-authoritative (UNKNOWN).
@@ -124,28 +121,7 @@ def _sha256_patch(files: Sequence[ProposedFile]) -> str:
 
 
 def _safe_repo_path(root: Path, raw: str) -> Path:
-    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
-        raise ValueError("invalid repository patch path")
-    path = raw.replace("\\", "/")
-    p = Path(path)
-    if p.is_absolute() or path.startswith("/") or ".." in p.parts:
-        raise ValueError("repository patch path escapes root")
-    parts = tuple(part.lower() for part in p.parts)
-    name = p.name.lower()
-    test_code = ("tests" in parts or "test" in parts or name.startswith("test_")
-                 or name.endswith("_test.py"))
-    if test_code or name in RepositoryPatchAdapter._DENIED_FILES or any(
-        path == prefix[:-1] or path.startswith(prefix) for prefix in RepositoryPatchAdapter._DENIED_PREFIXES
-    ):
-        raise ValueError("repository patch path is protected")
-    target = (root / p).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("repository patch path escapes root") from exc
-    if target.exists() and target.is_symlink():
-        raise ValueError("refusing to overwrite symlink")
-    return target
+    return resolve_contained_path(root, raw, reject_protected=True)
 
 
 def _require_clean_base(root: Path, base_sha: str, *, allowed_dirty_paths: frozenset[str] = frozenset()) -> None:

@@ -13,6 +13,7 @@ import tempfile
 
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
 from core.process_env import child_process_environment
+from core.repo_paths import resolve_contained_path
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
@@ -122,20 +123,10 @@ def main() -> int:
             archive.extractall(test_root, filter="data")
 
         for path, content in files.items():
-            relative = Path(path)
-            if relative.is_absolute() or ".." in relative.parts:
-                raise SystemExit(f"unsafe trusted-test patch path: {path}")
-            target = test_root / relative
-            cursor = test_root
-            for part in relative.parts:
-                cursor = cursor / part
-                if cursor.is_symlink():
-                    raise SystemExit(f"trusted-test patch path traverses symlink: {path}")
-            resolved = target.resolve()
             try:
-                resolved.relative_to(test_root.resolve())
+                target = resolve_contained_path(test_root, path, reject_protected=True)
             except ValueError as exc:
-                raise SystemExit(f"trusted-test patch path escapes source tree: {path}") from exc
+                raise SystemExit(f"unsafe trusted-test patch path: {exc}") from exc
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
 
@@ -159,7 +150,7 @@ def main() -> int:
             returncode = 124
             stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            stderr += "\\ntrusted test command timed out after 900 seconds"
+            stderr += "\ntrusted test command timed out after 900 seconds"
         finally:
             if require_sandbox:
                 # Restore ownership so TemporaryDirectory can securely remove the tree.

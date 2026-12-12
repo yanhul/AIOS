@@ -6,7 +6,6 @@ Persistence shares the AIOS durable WAL boundary with control-plane state.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -15,6 +14,7 @@ from .mutation import canonical_json, validate_entity, _entity_relpath, _require
 from .authority import authorize, load_contract
 from .capabilities import CapabilityRegistry
 from .policy_registry import resolve_policy
+from .repo_paths import load_verified_json, resolve_contained_path, validate_single_component_id
 
 MEMORY_TYPES = frozenset({"SEMANTIC", "EPISODIC", "PROCEDURAL"})
 MEMORY_STATUSES = frozenset({"ACTIVE", "SUPERSEDED", "REVOKED"})
@@ -187,22 +187,21 @@ def persist_memory(store, record: Mapping[str, Any], *, decision_id: str,
     if not any(cap.status == "ACTIVE" and "MEMORY_WRITE" in cap.permissions for cap in capabilities):
         raise ValueError("contract has no ACTIVE MEMORY_WRITE capability")
     _text(decision_id, "decision_id")
+    validate_single_component_id(decision_id, label="decision_id")
     _text(mutation_id, "mutation_id")
     if record["predecessor"] != decision_id:
         raise ValueError("memory predecessor must match the governed decision_id")
     # A caller-supplied ID is not a decision receipt: resolve the canonical
     # persisted DECISION and require its integrity-bound mutation event.
-    decision_path = os.path.join(aios_dir, "decisions", decision_id + ".json")
-    if not os.path.isfile(decision_path):
-        raise ValueError("decision_id does not resolve to persisted DECISION")
+    decision_rel = os.path.join("decisions", decision_id + ".json")
     try:
-        with open(decision_path, "r", encoding="utf-8") as fh:
-            decision = json.load(fh)
+        decision_path = resolve_contained_path(aios_dir, decision_rel, reject_protected=False)
+        decision = load_verified_json(aios_dir, decision_rel)
         validate_entity(decision)
         if decision.get("entity_type") != "DECISION" or decision.get("entity_id") != decision_id:
             raise ValueError("decision identity mismatch")
-        expected = os.path.abspath(os.path.join(aios_dir, _entity_relpath(decision)))
-        if os.path.normcase(os.path.abspath(decision_path)) != os.path.normcase(expected):
+        expected = resolve_contained_path(aios_dir, _entity_relpath(decision), reject_protected=False)
+        if os.path.normcase(os.fspath(decision_path)) != os.path.normcase(os.fspath(expected)):
             raise ValueError("DECISION is not stored at its canonical path")
         _require_committed_event(aios_dir, decision)
     except (OSError, ValueError, TypeError) as exc:
