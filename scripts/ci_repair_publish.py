@@ -14,7 +14,8 @@ from core.process_env import child_process_environment
 
 
 def git(*args: str) -> str:
-    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,\n                        env=child_process_environment())
+    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,
+                        env=child_process_environment())
     return p.stdout.strip()
 
 
