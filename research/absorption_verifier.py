@@ -5,6 +5,7 @@ source, collected-evidence, and independent-test digests into one record.
 """
 from __future__ import annotations
 import hashlib, json, os, re, subprocess, sys
+from core.process_env import child_process_environment
 from pathlib import Path
 from core.evidence import EvidenceRecord, attest_evidence
 
@@ -32,7 +33,7 @@ def run_independent_tests() -> tuple[bool, str]:
         [sys.executable, "-m", "pytest", "tests/test_absorption_executor.py",
          "tests/test_absorption_pipeline.py", "tests/test_absorption_verifier.py",
          "tests/test_absorption_repair.py", "-v"],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, timeout=120, env=child_process_environment(),
     )
     output = (proc.stdout or "") + (proc.stderr or "")
     return proc.returncode == 0, hashlib.sha256(output.encode("utf-8")).hexdigest()
