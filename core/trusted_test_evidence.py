@@ -10,22 +10,14 @@ Trust model
 * Verifier (reconciliation / promotion): holds only the runner PUBLIC key
   (``AIOS_TEST_RUNNER_ED25519_KEYRING``) and never trusts unsigned fields.
 
-Completion oracle (F7): a trusted pytest plugin, loaded from a runner-owned
-directory ahead of the candidate tree, streams nonce-tagged lifecycle records
-(start, collected inventory, per-test reports, session finish) to a dup of the
-original stderr. The nonce reaches the plugin over stdin and is consumed before
-candidate code is imported, so neither the environment nor /proc exposes it.
-The runner, outside the test process, requires: exactly one start/collected/
-finish record in order; a collected inventory that contains the trusted base
-inventory; a terminal outcome for every collected test; finish counts that
-match the reports; a process exit status equal to the reported session status;
-JUnit totals that agree; no timeout and no signal. Anything else is UNKNOWN.
-PASS is never inferred from exit code zero.
-
-Residual (documented, not claimed): candidate code runs in the SAME process as
-the plugin and can, with targeted effort, introspect interpreter memory and
-forge lifecycle records. The oracle detects premature termination, crashes,
-truncation and wrapper exits; it does not defeat a deliberate in-process forger.
+Completion oracle (F7): the current pytest plugin runs in the SAME
+Python process as candidate code. Its lifecycle records are therefore
+candidate-controlled: candidate code can inspect sys.modules, read plugin
+state, forge records and write JUnit output. A nonce in plugin memory is not
+a trust boundary. This implementation deliberately does NOT treat those
+records as independent evidence. Production completion evaluation defaults
+to UNKNOWN unless a future external oracle supplies authenticated evidence
+from outside the candidate process.
 """
 from __future__ import annotations
 
@@ -158,13 +150,21 @@ def _junit_totals(junit_xml: bytes | None):
 
 def evaluate_completion(*, records: Sequence[Mapping], base_inventory: Iterable[str],
                         returncode: int | None, timed_out: bool,
-                        junit_xml: bytes | None) -> dict:
-    """Decide COMPLETE/INCOMPLETE and PASS/FAIL/UNKNOWN from out-of-process evidence."""
+                        junit_xml: bytes | None, oracle_is_external: bool = False) -> dict:
+    """Evaluate lifecycle evidence; in-process candidate records are never trusted.
+
+    oracle_is_external is reserved for a future independently authenticated
+    supervisor. The current pytest plugin MUST NOT set it: it shares the
+    interpreter with candidate code and its records are forgeable.
+    """
     reasons: list[str] = []
     base = sorted(set(base_inventory))
     result = {"status": "INCOMPLETE", "verdict": "UNKNOWN", "reasons": reasons,
               "base_inventory_count": len(base), "base_inventory_digest": inventory_digest(base),
               "collected": 0, "passed": 0, "failed": 0, "skipped": 0}
+    if not oracle_is_external:
+        reasons.append("candidate shares the oracle process; lifecycle records are not independent evidence")
+        return result
     if timed_out:
         reasons.append("test process timed out")
     if returncode is None:
@@ -262,7 +262,9 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
     import sys as _sys
     if _sys.version_info < (3, 11):
         raise TestEvidenceUnknown("completion oracle requires Python >= 3.11 (-P safe path)")
-    nonce = secrets.token_hex(32)
+    # No secret is delivered to candidate code: the plugin is in-process and
+    # anything it reads can be introspected by the candidate. Empty marker only.
+    nonce = ""
     run_env = dict(env)
     run_env["PYTHONPATH"] = os.pathsep.join([str(oracle_dir)] + [x for x in [env.get("PYTHONPATH")] if x])
     run_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
@@ -279,7 +281,7 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
                             stderr=subprocess.PIPE, start_new_session=True)
     timed_out = False
     try:
-        out, err = proc.communicate(input=(nonce + "\n").encode("utf-8"), timeout=timeout)
+        out, err = proc.communicate(input=b"", timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
