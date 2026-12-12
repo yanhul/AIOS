@@ -6,10 +6,12 @@
   "executes_code": false,
   "method": "STATIC_AST_FROM_TRUSTED_BASE_GIT_BLOBS"
  },
- "contract_digest": "62929cdf119b82652a97ef5822ba1f687ad3ab9212adc58d11c1a8c6eb562b11",
+ "contract_digest": "4374ffe5e35d00361a596cb6b2c042d1a09ab47547b1b725bac52cba014e53c9",
  "inventory_digest": "c772cda36531f5862a2e96b3f5a56faf062c355931d0799d613a6b1711a91bd2",
  "schema": "aios.test-inventory/v2",
- "standalone_contracts": [],
+ "standalone_contracts": [
+  "tests/contracts/permit_binding.json::att-wrong-long-secret"
+ ],
  "tests": [
   {
    "case_status": "STATIC_VERIFIED",
@@ -1426,14 +1428,20 @@
    "cases": [
     {
      "case_id": "",
-     "class": "SECURITY_CRITICAL",
+     "class": "BLACK_BOX_CONVERTIBLE",
      "node_id": "tests/test_attestation.py::test_attestation_binds_external_permit"
     }
    ],
-   "class": "SECURITY_CRITICAL",
-   "contracts": [],
+   "class": "BLACK_BOX_CONVERTIBLE",
+   "contracts": [
+    "tests/contracts/permit_binding.json::att-permit-issued",
+    "tests/contracts/permit_binding.json::att-issued",
+    "tests/contracts/permit_binding.json::att-verifies",
+    "tests/contracts/permit_binding.json::att-forged-permit-id",
+    "tests/contracts/permit_binding.json::att-wrong-secret"
+   ],
    "id": "tests/test_attestation.py::test_attestation_binds_external_permit",
-   "justification": "white-box security regression (imports and drives the implementation in-process); not representable as a black-box contract: UNKNOWN",
+   "justification": "pure JSON-in/JSON-out assertions with literal expected values; reproduced 1:1 as black-box contract cases",
    "security_critical": true,
    "source_sha256": "39d6396d2dbefe574a17723d6ef46a055432cc393ca1889e5a264ead84aa7b98",
    "unknown_reason": null
@@ -18649,15 +18657,18 @@
    "cases": [
     {
      "case_id": "",
-     "class": "WHITE_BOX_NOT_CONVERTIBLE",
+     "class": "BLACK_BOX_CONVERTIBLE",
      "node_id": "tests/test_m6_contract.py::TestM6Contract::test_capability_escalation_fails"
     }
    ],
-   "class": "WHITE_BOX_NOT_CONVERTIBLE",
-   "contracts": [],
+   "class": "BLACK_BOX_CONVERTIBLE",
+   "contracts": [
+    "tests/contracts/permit_binding.json::m6-permit-issued",
+    "tests/contracts/permit_binding.json::m6-capability-escalation"
+   ],
    "id": "tests/test_m6_contract.py::TestM6Contract::test_capability_escalation_fails",
-   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
-   "security_critical": false,
+   "justification": "pure JSON-in/JSON-out assertions with literal expected values; reproduced 1:1 as black-box contract cases",
+   "security_critical": true,
    "source_sha256": "9ff5dc9c8c17817bdc86aa1f72573df1d67c00db998fc34218b535116bda5e7b",
    "unknown_reason": null
   },
@@ -18666,15 +18677,18 @@
    "cases": [
     {
      "case_id": "",
-     "class": "WHITE_BOX_NOT_CONVERTIBLE",
+     "class": "BLACK_BOX_CONVERTIBLE",
      "node_id": "tests/test_m6_contract.py::TestM6Contract::test_contract_identity_is_deterministic"
     }
    ],
-   "class": "WHITE_BOX_NOT_CONVERTIBLE",
-   "contracts": [],
+   "class": "BLACK_BOX_CONVERTIBLE",
+   "contracts": [
+    "tests/contracts/permit_binding.json::m6-identity-deterministic",
+    "tests/contracts/permit_binding.json::m6-identity-deterministic-copy"
+   ],
    "id": "tests/test_m6_contract.py::TestM6Contract::test_contract_identity_is_deterministic",
-   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
-   "security_critical": false,
+   "justification": "pure JSON-in/JSON-out assertions with literal expected values; reproduced 1:1 as black-box contract cases",
+   "security_critical": true,
    "source_sha256": "9ff5dc9c8c17817bdc86aa1f72573df1d67c00db998fc34218b535116bda5e7b",
    "unknown_reason": null
   },
@@ -18683,15 +18697,18 @@
    "cases": [
     {
      "case_id": "",
-     "class": "WHITE_BOX_NOT_CONVERTIBLE",
+     "class": "BLACK_BOX_CONVERTIBLE",
      "node_id": "tests/test_m6_contract.py::TestM6Contract::test_permit_binds_to_contract"
     }
    ],
-   "class": "WHITE_BOX_NOT_CONVERTIBLE",
-   "contracts": [],
+   "class": "BLACK_BOX_CONVERTIBLE",
+   "contracts": [
+    "tests/contracts/permit_binding.json::m6-permit-issued",
+    "tests/contracts/permit_binding.json::m6-permit-binds"
+   ],
    "id": "tests/test_m6_contract.py::TestM6Contract::test_permit_binds_to_contract",
-   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
-   "security_critical": false,
+   "justification": "pure JSON-in/JSON-out assertions with literal expected values; reproduced 1:1 as black-box contract cases",
+   "security_critical": true,
    "source_sha256": "9ff5dc9c8c17817bdc86aa1f72573df1d67c00db998fc34218b535116bda5e7b",
    "unknown_reason": null
   },
@@ -18700,15 +18717,18 @@
    "cases": [
     {
      "case_id": "",
-     "class": "WHITE_BOX_NOT_CONVERTIBLE",
+     "class": "BLACK_BOX_CONVERTIBLE",
      "node_id": "tests/test_m6_contract.py::TestM6Contract::test_policy_change_invalidates_permit"
     }
    ],
-   "class": "WHITE_BOX_NOT_CONVERTIBLE",
-   "contracts": [],
+   "class": "BLACK_BOX_CONVERTIBLE",
+   "contracts": [
+    "tests/contracts/permit_binding.json::m6-permit-issued",
+    "tests/contracts/permit_binding.json::m6-policy-change"
+   ],
    "id": "tests/test_m6_contract.py::TestM6Contract::test_policy_change_invalidates_permit",
-   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
-   "security_critical": false,
+   "justification": "pure JSON-in/JSON-out assertions with literal expected values; reproduced 1:1 as black-box contract cases",
+   "security_critical": true,
    "source_sha256": "9ff5dc9c8c17817bdc86aa1f72573df1d67c00db998fc34218b535116bda5e7b",
    "unknown_reason": null
   },
@@ -18717,15 +18737,18 @@
    "cases": [
     {
      "case_id": "",
-     "class": "WHITE_BOX_NOT_CONVERTIBLE",
+     "class": "BLACK_BOX_CONVERTIBLE",
      "node_id": "tests/test_m6_contract.py::TestM6Contract::test_terminal_conditions_are_contract_data"
     }
    ],
-   "class": "WHITE_BOX_NOT_CONVERTIBLE",
-   "contracts": [],
+   "class": "BLACK_BOX_CONVERTIBLE",
+   "contracts": [
+    "tests/contracts/permit_binding.json::m6-identity-deterministic",
+    "tests/contracts/permit_binding.json::m6-terminal-states-in-identity"
+   ],
    "id": "tests/test_m6_contract.py::TestM6Contract::test_terminal_conditions_are_contract_data",
-   "justification": "white-box test (in-process imports, fixtures, filesystem, monkeypatching or non-JSON values); not representable as a black-box contract: UNKNOWN",
-   "security_critical": false,
+   "justification": "pure JSON-in/JSON-out assertions with literal expected values; reproduced 1:1 as black-box contract cases",
+   "security_critical": true,
    "source_sha256": "9ff5dc9c8c17817bdc86aa1f72573df1d67c00db998fc34218b535116bda5e7b",
    "unknown_reason": null
   },
