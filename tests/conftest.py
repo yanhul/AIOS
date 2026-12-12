@@ -21,6 +21,8 @@ def _deployment_trust_anchors(monkeypatch):
     # Ed25519 authority: verifier gets public keys via env; the test harness
     # plays the separate authority-signer process by registering a signer.
     monkeypatch.delenv("AIOS_AUTHORITY_SIGNING_KEY_FILE", raising=False)
+    monkeypatch.delenv("AIOS_AUTHORITY_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("AIOS_AUTHORITY_ATTESTATION_SECRET", raising=False)
     if TRUSTED_KEYS_JSON is not None:
         monkeypatch.setenv("AIOS_AUTHORITY_TRUSTED_KEYS", TRUSTED_KEYS_JSON)
         monkeypatch.setattr(_authority, "_process_signer", _authority_test_signer())
