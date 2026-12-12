@@ -27,3 +27,5 @@ Permit issuance stores the permit and initial `ACTIVE` lifecycle record in one L
 
 ## Operational limitations
 The repository contains the signer CLI and tests, not evidence that a production signer service account, external key custody, protected keyring administration or HSM/KMS has been provisioned. Code tests do not close production key custody.
+
+CI acceptance is evaluated on the exact PR head; a green result on the earlier stacked branch is not reused as evidence for this mainline-based commit.
