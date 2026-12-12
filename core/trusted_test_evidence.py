@@ -159,7 +159,7 @@ def _junit_totals(junit_xml: bytes | None):
 def evaluate_completion(*, records: Sequence[Mapping], base_inventory: Iterable[str],
                         returncode: int | None, timed_out: bool,
                         junit_xml: bytes | None) -> dict:
-    """Decide COMPLETE/INCOMPLETE and PASS/FAIL/UNKNOWN from out-of-process evidence."""
+    """Diagnose completion; never issue PASS while candidate and oracle share a process."""
     reasons: list[str] = []
     base = sorted(set(base_inventory))
     result = {"status": "INCOMPLETE", "verdict": "UNKNOWN", "reasons": reasons,
@@ -235,6 +235,12 @@ def evaluate_completion(*, records: Sequence[Mapping], base_inventory: Iterable[
           or junit["failures"] + junit["errors"] < failed
           or (failed == 0 and junit["failures"] + junit["errors"] != 0)):
         reasons.append("JUnit report disagrees with oracle inventory")
+    # The plugin currently executes inside the candidate-controlled pytest
+    # interpreter. Candidate code can inspect its module globals and forge
+    # lifecycle records, so these records are not an independent trust source.
+    # Keep the diagnostic counts above, but fail closed until the oracle is moved
+    # behind a genuinely separate process boundary with authenticated IPC.
+    reasons.append("candidate and completion oracle share a process; lifecycle records are forgeable")
     if reasons:
         return result
     result["status"] = "COMPLETE"
