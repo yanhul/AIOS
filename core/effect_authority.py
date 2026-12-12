@@ -150,6 +150,15 @@ def _validate_persisted_effect(aios_dir, effect):
     return contract, permit
 
 
+
+def validate_persisted_effect(aios_dir, effect):
+    """Public L6 validation boundary for persisted external-effect records.
+
+    Callers receive the same fail-closed contract/permit/evidence validation
+    without importing a private authority implementation detail.
+    """
+    return _validate_persisted_effect(aios_dir, effect)
+
 def _require_store_binding(aios_dir, effect):
     """The effect must belong to THIS store (cross-store replay defence)."""
     store_id = effect.get("store_id")
@@ -1137,4 +1146,4 @@ __all__ = ["STATES", "create_effect", "transition", "dispatch", "retry_dispatch"
            "issue_retry_authorization", "observation_digest", "mint_observation_evidence",
            "RetryIssuerKeyring", "ProviderKeyring", "ProviderAuthenticationError", "provider_receipt_body",
            "provider_receipt_signature", "PROVIDER_RECEIPT_SCOPE", "RETRY_AUTH_DIR", "RETRY_APPROVE_SCOPE", "RETRY_KEYRING_ENV",
-           "bind_try_operation_request", "gateway_retry_dispatch"]
+           "bind_try_operation_request", "gateway_retry_dispatch", "validate_persisted_effect"]
