@@ -133,7 +133,6 @@ def _case(tmp_path, monkeypatch):
     from core.provider_ed25519 import ED25519_KEYRING_ENV
     from core.trusted_test_evidence import TEST_RUNNER_KEYRING_ENV
     provider, runner = _ed_keys()
-    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "test-authority-attestation-secret")
     monkeypatch.setenv("AIOS_PROVIDER_KEYRING", KEYRING_JSON)
     monkeypatch.setenv(ED25519_KEYRING_ENV, json.dumps({"repo_patch": {
         "key_id": provider.key_id, "public_key": provider.public_key_hex, "revoked": False}}))
