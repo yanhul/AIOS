@@ -83,13 +83,12 @@ def test_trusted_tests_run_in_network_and_pid_sandbox_without_git_metadata(tmp_p
 
     assert trusted_tests.main() == 0
     result = json.loads((tmp_path / "repair-test-result.json").read_text(encoding="utf-8"))
-    # Oracle verified completion, but without a runner signing key there is no
-    # independent attestation: status stays UNKNOWN (never PASS).
+    # The in-process oracle is not an independent trust source; completion and
+    # attestation stay UNKNOWN even when the OS sandbox is present.
     assert result["status"] == "UNKNOWN"
     assert result["attestation"] is None
     assert result["completion"]["status"] == "INCOMPLETE"
     assert any("share a process" in r for r in result["completion"]["reasons"])
-    assert result["status"] == "UNKNOWN" and result["attestation"] is None
     assert result["results"][0]["returncode"] == 0
     assert result["isolation"]["source_checkout_git_metadata"] == "NOT_EXPOSED"
     assert result["isolation"]["environment"] == "ALLOWLIST_ONLY"
