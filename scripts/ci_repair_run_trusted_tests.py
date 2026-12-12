@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+from core.process_env import child_process_environment
 import sys
 import tarfile
 import tempfile
@@ -149,7 +150,8 @@ def main() -> int:
             # directory after ownership has been transferred to the sandbox UID.
             os.chmod(tmp, 0o711)
             subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(base_root), str(test_root),
-                            str(home), str(tmp)], check=True, capture_output=True, text=True)
+                            str(home), str(tmp)], check=True, capture_output=True, text=True,
+                            env=child_process_environment())
         try:
             base_env = _trusted_test_env(test_root=base_root, home=home, tmp=tmp,
                                          run_id=run_id, repository=repository)
@@ -174,7 +176,8 @@ def main() -> int:
                 owner = f"{os.getuid()}:{os.getgid()}"
                 subprocess.run(["sudo", "-n", "chown", "-R", owner, str(base_root),
                                 str(test_root), str(home), str(tmp)],
-                               check=True, capture_output=True, text=True)
+                               check=True, capture_output=True, text=True,
+                               env=child_process_environment())
 
     isolation = {
         "environment": "ALLOWLIST_ONLY",
