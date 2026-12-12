@@ -1,0 +1,1 @@
+Gemini GitHub MCP write capability probe. Repository: yanhul/AIOS. Branch: mcp-probe/gemini-write-test-20261212. Purpose: verify file creation and commit through Gemini Chat. No production code or secrets.
