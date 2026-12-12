@@ -256,7 +256,7 @@ def test_forged_oracle_lines_without_nonce_are_ignored(tmp_path):
 
 
 def test_candidate_can_forge_in_process_oracle_but_default_verdict_is_unknown(tmp_path):
-    # The candidate reads the plugin's module-global nonce, emits the missing
+    # The candidate reads plugin state, emits the missing
     # report/finish records, writes matching JUnit, then exits before real finish.
     body = (
         "import json, os, sys\n"
@@ -265,7 +265,7 @@ def test_candidate_can_forge_in_process_oracle_but_default_verdict_is_unknown(tm
         "    plugin = sys.modules['aios_trusted_completion_oracle']\n"
         "    nonce = plugin._NONCE\n"
         "    def emit(record):\n"
-        "        line = '\\x1eAIOS-ORACLE ' + nonce + ' ' + json.dumps(record, sort_keys=True) + '\\n'\n"
+        "        line = chr(30) + 'AIOS-ORACLE ' + nonce + ' ' + json.dumps(record, sort_keys=True) + chr(10)\n"
         "        os.write(2, line.encode())\n"
         "    nodeid = 'tests/test_suite.py::test_a'\n"
         "    emit({'event': 'report', 'nodeid': nodeid, 'when': 'call', 'outcome': 'passed'})\n"
