@@ -196,6 +196,27 @@ def test_genuine_success_is_independently_complete(tmp_path):
     assert verdict["passed"] == 2
 
 
+def test_candidate_can_forge_oracle_lifecycle_from_sys_modules(tmp_path):
+    """Regression reproducer: candidate reads the nonce and forges a complete PASS transcript."""
+    junit = tmp_path / "junit.xml"
+    body = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "def test_a():\n"
+        "    plugin = sys.modules['aios_trusted_completion_oracle']\n"
+        "    plugin._emit({'event': 'report', 'nodeid': 'tests/test_suite.py::test_a', "
+        "'when': 'call', 'outcome': 'passed'})\n"
+        "    plugin._emit({'event': 'finish', 'exitstatus': 0, 'testsfailed': 0, 'testscollected': 1})\n"
+        f"    Path({str(junit)!r}).write_text(\"<testsuite tests='1' failures='0' errors='0' skipped='0'><testcase name='test_a'/></testsuite>\")\n"
+        "    os._exit(0)\n"
+    )
+    _, run, verdict = _run(*_project(tmp_path, body), tmp_path)
+    assert run["returncode"] == 0
+    assert [r.get("event") for r in run["records"]] == ["start", "collected", "report", "finish"]
+    assert verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
+
+
 def test_genuine_failure_is_complete_fail(tmp_path):
     _, _, verdict = _run(*_project(tmp_path, GOOD + "\ndef test_c():\n    assert False\n"), tmp_path)
     assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
