@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import secrets
 import stat
 from collections.abc import Mapping
 
@@ -23,6 +25,7 @@ PERMIT_FIELDS = (
     "decision_id", "next_attempt_number", "next_attempt_id", "next_fence", "nonce",
     "issued_at", "expires_at",
 )
+_HEX128 = re.compile(r"^[0-9a-f]{128}$")
 
 
 class GatewayRetryPermitSigner:
@@ -47,11 +50,35 @@ class GatewayRetryPermitSigner:
             raise ValueError("AIOS_GATEWAY_RETRY_PRIVATE_KEY_FILE is not configured")
         if serialization is None:
             raise ValueError("cryptography Ed25519 support unavailable")
-        mode = stat.S_IMODE(os.stat(path).st_mode)
-        if mode & 0o077:
-            raise ValueError("AIOS Gateway retry private-key file must not be group/world accessible")
-        with open(path, "rb") as fh:
-            key = serialization.load_pem_private_key(fh.read(), password=None)
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        if os.name == "posix":
+            if not hasattr(os, "O_NOFOLLOW"):
+                raise ValueError("platform cannot safely open the Gateway retry private key without following symlinks")
+            flags |= os.O_NOFOLLOW
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            raise ValueError("AIOS Gateway retry private-key file is unreadable or is a symlink") from exc
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("AIOS Gateway retry private-key must be a regular file")
+            if os.name == "posix":
+                if st.st_uid != os.geteuid():
+                    raise ValueError("AIOS Gateway retry private-key must be owned by the service account")
+                if st.st_nlink != 1:
+                    raise ValueError("AIOS Gateway retry private-key must not have additional hard links")
+                if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                    raise ValueError("AIOS Gateway retry private-key file must not be group/world accessible")
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                try:
+                    key = serialization.load_pem_private_key(fh.read(), password=None)
+                except Exception as exc:
+                    raise ValueError("AIOS Gateway retry private-key file is not a valid PEM private key") from exc
+        finally:
+            if fd >= 0:
+                os.close(fd)
         return cls(key)
 
     def verify(self, permit: Mapping[str, object]) -> bool:
@@ -60,8 +87,11 @@ class GatewayRetryPermitSigner:
         body = {key: permit[key] for key in PERMIT_FIELDS}
         if body.get("key_id") != self.key_id or body.get("algorithm") != "Ed25519" or body.get("type") != PERMIT_TYPE:
             return False
+        sig = permit.get("signature")
+        if not isinstance(sig, str) or not _HEX128.fullmatch(sig):
+            return False
         try:
-            self._private_key.public_key().verify(bytes.fromhex(permit["signature"]), canonical_json(body).encode("utf-8"))
+            self._private_key.public_key().verify(bytes.fromhex(sig), canonical_json(body).encode("utf-8"))
         except Exception:
             return False
         return True
@@ -69,8 +99,13 @@ class GatewayRetryPermitSigner:
     def sign(self, fields: Mapping[str, object]) -> dict:
         if not isinstance(fields, Mapping) or set(fields) != set(PERMIT_FIELDS) - {"key_id", "type", "algorithm", "permit_id"}:
             raise ValueError("Gateway retry permit fields mismatch")
-        body = {"type": PERMIT_TYPE, "permit_id": "GRP-" + __import__("secrets").token_hex(16),
-                "key_id": self.key_id, "algorithm": "Ed25519", **dict(fields)}
+        body = {
+            "type": PERMIT_TYPE,
+            "permit_id": "GRP-" + secrets.token_hex(16),
+            "key_id": self.key_id,
+            "algorithm": "Ed25519",
+            **dict(fields),
+        }
         signature = self._private_key.sign(canonical_json(body).encode("utf-8")).hex()
         return {**body, "signature": signature}
 
