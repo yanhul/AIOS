@@ -15,7 +15,7 @@ from .effect_authority import create_effect
 from .evidence import EvidenceRecord
 from .process_env import child_process_environment
 from .provider_authority import ProviderReceiptSigner, authenticate_receipt
-from .repo_paths import PROTECTED_FILES, resolve_contained_path
+from .repo_paths import PROTECTED_FILES, resolve_contained_path, write_verified_text
 from .runtime import ProviderReceipt, execute
 
 
@@ -74,8 +74,7 @@ class RepositoryPatchAdapter:
 
         changed = []
         for item in files:
-            target = _safe_repo_path(self.root, item.path)
-            _atomic_write(target, item.content)
+            write_verified_text(self.root, item.path, item.content, reject_protected=True)
             changed.append({
                 "path": item.path,
                 "content_sha256": _sha256_text(item.content),

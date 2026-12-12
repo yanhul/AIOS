@@ -1,17 +1,19 @@
-"""Canonical path containment, symlink-escape prevention, and descriptor-verified loading.
+"""Canonical path containment, symlink-escape prevention, and descriptor-verified I/O.
 
 Shared P1 security helper for AIOS loaders, repository patch adapters, repair
 workers, and trusted CI scripts. Fails closed on malformed inputs, symlinks,
-path traversal, protected destinations, and filesystem errors.
+path traversal, protected destinations, missing descriptor verification, and
+filesystem errors.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import stat
-import sys
 from typing import Any
 
 _SINGLE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -35,28 +37,64 @@ PROTECTED_FILES = frozenset({
 })
 
 
-def _opened_file_path(fd: int) -> str | None:
-    """Resolve the real path of an open file descriptor when supported by the OS."""
+def _require_posix_dirfd_primitives() -> None:
+    """Fail closed if descriptor-relative POSIX containment primitives are unavailable."""
+    if os.name == "nt":
+        return
+    if not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
+        raise ValueError("O_DIRECTORY and O_NOFOLLOW are required for safe descriptor containment")
+    for fn in (os.open, os.mkdir, os.rename, os.unlink, os.stat):
+        if fn not in os.supports_dir_fd:
+            raise ValueError(f"dir_fd is required on {fn.__name__} for safe descriptor containment")
+
+
+def _opened_file_path(fd: int) -> str:
+    """Resolve the real path of an open file descriptor; fail closed if unavailable."""
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
         import msvcrt
 
-        handle = msvcrt.get_osfhandle(fd)
-        buf = ctypes.create_unicode_buffer(32768)
-        n = ctypes.windll.kernel32.GetFinalPathNameByHandleW(wintypes.HANDLE(handle), buf, len(buf), 0)
+        try:
+            handle = msvcrt.get_osfhandle(fd)
+            buf = ctypes.create_unicode_buffer(32768)
+            n = ctypes.windll.kernel32.GetFinalPathNameByHandleW(wintypes.HANDLE(handle), buf, len(buf), 0)
+        except OSError as exc:
+            raise ValueError("cannot verify opened descriptor path; refusing access") from exc
         if n <= 0 or n >= len(buf):
-            return None
+            raise ValueError("cannot verify opened descriptor path; refusing access")
         path = buf.value
         if path.startswith("\\\\?\\UNC\\"):
             path = "\\\\" + path[8:]
         elif path.startswith("\\\\?\\"):
             path = path[4:]
+        if not path:
+            raise ValueError("cannot verify opened descriptor path; refusing access")
         return path
+
     proc_fd = f"/proc/self/fd/{fd}"
-    if os.path.exists(proc_fd):
-        return os.readlink(proc_fd)
-    return None
+    try:
+        resolved = os.readlink(proc_fd)
+    except OSError as exc:
+        raise ValueError("cannot verify opened descriptor path; refusing access") from exc
+    if not resolved:
+        raise ValueError("cannot verify opened descriptor path; refusing access")
+    return resolved
+
+
+def _verify_fd_contained(fd: int, root_real: str, *, allow_root: bool = False) -> str:
+    """Verify an already-open descriptor resolves inside root_real; fail closed."""
+    opened = _opened_file_path(fd)
+    try:
+        opened_real = os.path.realpath(opened)
+        common = os.path.commonpath([root_real, opened_real])
+    except (OSError, ValueError) as exc:
+        raise ValueError("cannot verify opened descriptor containment") from exc
+    if os.path.normcase(common) != os.path.normcase(root_real):
+        raise ValueError("opened descriptor escapes trusted root")
+    if not allow_root and os.path.normcase(opened_real) == os.path.normcase(root_real):
+        raise ValueError("opened descriptor escapes trusted root")
+    return opened_real
 
 
 def validate_single_component_id(value: Any, *, label: str = "identifier") -> str:
@@ -95,6 +133,33 @@ def _normalize_relative_parts(raw: Any) -> tuple[str, ...]:
     return tuple(parts)
 
 
+def _relative_parts_for_target(
+    trusted_root: str | os.PathLike[str],
+    target_path: str | os.PathLike[str],
+) -> tuple[str, ...]:
+    """Convert a relative or in-root target_path to normalized relative parts lexically."""
+    raw = os.fspath(target_path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid path: {raw!r}")
+    if not os.path.isabs(raw) and not (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()):
+        return _normalize_relative_parts(raw)
+
+    root_abs = os.path.abspath(os.fspath(trusted_root))
+    root_real = os.path.realpath(root_abs)
+    target_abs = os.path.abspath(raw)
+    for base in (root_real, root_abs):
+        try:
+            common = os.path.commonpath([base, target_abs])
+        except ValueError:
+            continue
+        if os.path.normcase(common) == os.path.normcase(base):
+            rel = os.path.relpath(target_abs, base)
+            if rel in {".", ""}:
+                raise ValueError(f"path escapes root: {raw!r}")
+            return _normalize_relative_parts(rel)
+    raise ValueError(f"path escapes root: {raw!r}")
+
+
 def is_protected_relative_path(parts: tuple[str, ...]) -> bool:
     """Return True if normalized relative path components target a protected destination."""
     lowered = tuple(p.lower() for p in parts)
@@ -105,12 +170,92 @@ def is_protected_relative_path(parts: tuple[str, ...]) -> bool:
         return True
     if name.startswith("test_") or name.endswith("_test.py"):
         return True
-    # Reject hidden dotfiles/dotdirs at any level unless explicitly safe?
-    # Note: .git, .github, .aios, .env, .coveragerc are already covered;
-    # reject other sensitive dotfiles/dotdirs (e.g., .ssh, .aws, .bashrc, .gitignore).
     if any(p.startswith(".") for p in lowered):
         return True
     return False
+
+
+def _open_root_fd(trusted_root: str | os.PathLike[str]) -> tuple[int, str]:
+    """Open and verify the trusted root directory descriptor once."""
+    _require_posix_dirfd_primitives()
+    try:
+        root_real = os.path.realpath(trusted_root)
+    except OSError as exc:
+        raise ValueError("invalid trusted root") from exc
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    if os.name != "nt":
+        flags |= os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_fd = os.open(root_real, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"symlink component rejected: {root_real}") from exc
+        raise ValueError("invalid trusted root") from exc
+
+    try:
+        st = os.fstat(root_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError("trusted root is not a directory")
+        opened_real = _verify_fd_contained(root_fd, root_real, allow_root=True)
+        if os.path.normcase(opened_real) != os.path.normcase(root_real):
+            raise ValueError("trusted root verification mismatch")
+        return root_fd, root_real
+    except Exception:
+        os.close(root_fd)
+        raise
+
+
+def _traverse_dir_fds(
+    root_fd: int,
+    root_real: str,
+    dir_parts: tuple[str, ...],
+    *,
+    create: bool = False,
+) -> int:
+    """Traverse intermediate directories using dir_fd, O_DIRECTORY, O_NOFOLLOW, and fstat."""
+    cur_fd = os.dup(root_fd)
+    try:
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        for part in dir_parts:
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, 0o777, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise ValueError(f"symlink component rejected: {part!r}") from exc
+                    raise
+                try:
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise ValueError(f"symlink component rejected: {part!r}") from exc
+                    if exc.errno == errno.ENOTDIR:
+                        raise ValueError(f"symlink or non-directory intermediate component rejected: {part!r}") from exc
+                    raise
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"symlink component rejected: {part!r}") from exc
+                if exc.errno == errno.ENOTDIR:
+                    raise ValueError(f"symlink or non-directory intermediate component rejected: {part!r}") from exc
+                raise
+
+            os.close(cur_fd)
+            cur_fd = next_fd
+            st = os.fstat(cur_fd)
+            if not stat.S_ISDIR(st.st_mode):
+                raise ValueError(f"intermediate path is not a directory: {part!r}")
+            _verify_fd_contained(cur_fd, root_real, allow_root=False)
+        return cur_fd
+    except Exception:
+        os.close(cur_fd)
+        raise
 
 
 def _assert_no_symlinks(root_real: Path, parts: tuple[str, ...]) -> None:
@@ -159,43 +304,177 @@ def open_verified_readonly(
     trusted_root: str | os.PathLike[str],
     target_path: str | os.PathLike[str],
 ) -> int:
-    """Open target_path read-only with O_NOFOLLOW, fstat, and realpath/commonpath checks."""
-    try:
-        root_real = os.path.realpath(trusted_root)
-    except OSError as exc:
-        raise ValueError("invalid trusted root") from exc
+    """Open target_path read-only via descriptor-relative traversal and fstat verification."""
+    _require_posix_dirfd_primitives()
+    parts = _relative_parts_for_target(trusted_root, target_path)
 
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    elif os.name != "nt":
-        raise ValueError("O_NOFOLLOW is required for safe descriptor loading on POSIX")
+    if os.name == "nt":
+        try:
+            root_real = os.path.realpath(trusted_root)
+        except OSError as exc:
+            raise ValueError("invalid trusted root") from exc
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(os.path.join(root_real, *parts), flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("target is not a regular file")
+            _verify_fd_contained(fd, root_real, allow_root=False)
+            return fd
+        except Exception:
+            os.close(fd)
+            raise
 
-    fd = os.open(os.fspath(target_path), flags)
+    root_fd, root_real = _open_root_fd(trusted_root)
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError("target is not a regular file")
-        opened = _opened_file_path(fd)
-        if opened is not None:
-            opened_real = os.path.realpath(opened)
-            if os.path.commonpath([root_real, opened_real]) != root_real or opened_real == root_real:
-                raise ValueError("opened descriptor escapes trusted root")
-        return fd
-    except Exception:
-        os.close(fd)
-        raise
+        parent_fd = _traverse_dir_fds(root_fd, root_real, parts[:-1], create=False)
+        try:
+            final_name = parts[-1]
+            flags = (
+                os.O_RDONLY
+                | os.O_NOFOLLOW
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_NOCTTY", 0)
+                | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            try:
+                fd = os.open(final_name, flags, dir_fd=parent_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"symlink component rejected: {final_name!r}") from exc
+                raise
+
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise ValueError("target is not a regular file")
+                _verify_fd_contained(fd, root_real, allow_root=False)
+                return fd
+            except Exception:
+                os.close(fd)
+                raise
+        finally:
+            os.close(parent_fd)
+    finally:
+        os.close(root_fd)
 
 
 def load_verified_json(
     trusted_root: str | os.PathLike[str],
     rel_path: str,
 ) -> Any:
-    """Resolve rel_path within trusted_root (allowing internal .aios paths) and load JSON."""
-    target = resolve_contained_path(trusted_root, rel_path, reject_protected=False)
-    fd = open_verified_readonly(trusted_root, target)
+    """Open rel_path within trusted_root via descriptor-relative traversal and load JSON."""
+    _normalize_relative_parts(rel_path)
+    fd = open_verified_readonly(trusted_root, rel_path)
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def path_exists_contained(
+    trusted_root: str | os.PathLike[str],
+    rel_path: str,
+    *,
+    reject_protected: bool = False,
+) -> bool:
+    """Check whether rel_path exists within trusted_root using descriptor-relative traversal."""
+    _require_posix_dirfd_primitives()
+    parts = _normalize_relative_parts(rel_path)
+    if reject_protected and is_protected_relative_path(parts):
+        raise ValueError(f"path is protected: {rel_path!r}")
+
+    if os.name == "nt":
+        target = resolve_contained_path(trusted_root, rel_path, reject_protected=reject_protected)
+        return os.path.lexists(target)
+
+    root_fd, root_real = _open_root_fd(trusted_root)
+    try:
+        try:
+            parent_fd = _traverse_dir_fds(root_fd, root_real, parts[:-1], create=False)
+        except FileNotFoundError:
+            return False
+        try:
+            try:
+                st = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError(f"symlink component rejected: {parts[-1]!r}")
+            return True
+        finally:
+            os.close(parent_fd)
+    finally:
+        os.close(root_fd)
+
+
+def write_verified_text(
+    trusted_root: str | os.PathLike[str],
+    rel_path: str,
+    content: str,
+    *,
+    reject_protected: bool = True,
+) -> Path:
+    """Write UTF-8 text atomically within trusted_root using verified parent descriptors."""
+    _require_posix_dirfd_primitives()
+    if not isinstance(content, str):
+        raise ValueError("content must be text")
+    parts = _normalize_relative_parts(rel_path)
+    if reject_protected and is_protected_relative_path(parts):
+        raise ValueError(f"path is protected: {rel_path!r}")
+
+    if os.name == "nt":
+        raise ValueError("descriptor-relative atomic write is not supported on Windows")
+
+    root_fd, root_real = _open_root_fd(trusted_root)
+    try:
+        parent_fd = _traverse_dir_fds(root_fd, root_real, parts[:-1], create=True)
+        try:
+            final_name = parts[-1]
+            try:
+                existing_st = os.stat(final_name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                existing_st = None
+            if existing_st is not None:
+                if stat.S_ISLNK(existing_st.st_mode):
+                    raise ValueError(f"symlink component rejected: {final_name!r}")
+                if not stat.S_ISREG(existing_st.st_mode):
+                    raise ValueError(f"target is not a regular file: {final_name!r}")
+
+            tmp_name = f".{final_name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
+            tmp_flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | os.O_NOFOLLOW
+                | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            fd = os.open(tmp_name, tmp_flags, 0o600, dir_fd=parent_fd)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise ValueError("temporary file is not a regular file")
+                _verify_fd_contained(fd, root_real, allow_root=False)
+                with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+                    fd = -1
+                    fh.write(content)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, final_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                os.fsync(parent_fd)
+            except Exception:
+                if fd >= 0:
+                    os.close(fd)
+                try:
+                    os.unlink(tmp_name, dir_fd=parent_fd)
+                except FileNotFoundError:
+                    pass
+                raise
+            return Path(root_real).joinpath(*parts)
+        finally:
+            os.close(parent_fd)
+    finally:
+        os.close(root_fd)
 
 
 __all__ = [
@@ -204,6 +483,8 @@ __all__ = [
     "is_protected_relative_path",
     "load_verified_json",
     "open_verified_readonly",
+    "path_exists_contained",
     "resolve_contained_path",
     "validate_single_component_id",
+    "write_verified_text",
 ]

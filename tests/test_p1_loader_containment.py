@@ -154,3 +154,186 @@ def test_gateway_effect_adapter_rejects_traversal_and_symlink(tmp_path: Path):
             pytest.skip("symlink creation not permitted")
         with pytest.raises(ValueError, match="symlink"):
             gea._load_persisted_effect(str(tmp_path), "EF-1")
+
+def test_repo_paths_rejects_intermediate_directory_static_symlink_escape(tmp_path: Path):
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlinks unavailable")
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "secret.json").write_text('{"secret": true}', encoding="utf-8")
+    try:
+        os.symlink(outside_dir, root / "sub")
+    except OSError:
+        pytest.skip("symlink creation not permitted")
+
+    with pytest.raises(ValueError, match="symlink"):
+        repo_paths.load_verified_json(root, "sub/secret.json")
+    with pytest.raises(ValueError, match="symlink"):
+        repo_paths.write_verified_text(root, "sub/pwn.txt", "nope", reject_protected=False)
+    assert not (outside_dir / "pwn.txt").exists()
+
+
+def test_repo_paths_rejects_intermediate_directory_symlink_swap_race(tmp_path: Path, monkeypatch):
+    if os.name == "nt" or not hasattr(os, "symlink"):
+        pytest.skip("POSIX dir_fd + symlink race test requires POSIX")
+    import shutil
+    import threading
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    sub = root / "sub"
+    sub.mkdir()
+    (sub / "data.json").write_text('{"inside": true}', encoding="utf-8")
+
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "data.json").write_text('{"outside": true}', encoding="utf-8")
+
+    root_opened = threading.Event()
+    swap_done = threading.Event()
+    real_traverse = repo_paths._traverse_dir_fds
+
+    def sync_traverse(root_fd: int, root_real: str, dir_parts: tuple[str, ...], *, create: bool = False) -> int:
+        root_opened.set()
+        assert swap_done.wait(timeout=5.0), "race test attacker thread timed out"
+        return real_traverse(root_fd, root_real, dir_parts, create=create)
+
+    def attacker() -> None:
+        assert root_opened.wait(timeout=5.0), "loader did not reach traversal sync point"
+        shutil.rmtree(sub)
+        os.symlink(outside_dir, sub)
+        swap_done.set()
+
+    monkeypatch.setattr(repo_paths, "_traverse_dir_fds", sync_traverse)
+    t = threading.Thread(target=attacker, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(ValueError, match="symlink"):
+            repo_paths.load_verified_json(root, "sub/data.json")
+    finally:
+        t.join(timeout=5.0)
+
+    # Also verify write_verified_text fails closed under the same deterministic race
+    shutil.rmtree(sub) if not sub.is_symlink() else sub.unlink()
+    sub.mkdir()
+    root_opened.clear()
+    swap_done.clear()
+
+    t2 = threading.Thread(target=attacker, daemon=True)
+    t2.start()
+    try:
+        with pytest.raises(ValueError, match="symlink"):
+            repo_paths.write_verified_text(root, "sub/out.txt", "attack", reject_protected=False)
+    finally:
+        t2.join(timeout=5.0)
+    assert not (outside_dir / "out.txt").exists()
+
+
+def test_repo_paths_rejects_fifo_and_directory_as_final_file(tmp_path: Path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subdir = root / "adir.json"
+    subdir.mkdir()
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        fd = repo_paths.open_verified_readonly(root, "adir.json")
+        os.close(fd)
+    with pytest.raises(ValueError, match="not a regular file"):
+        repo_paths.load_verified_json(root, "adir.json")
+    with pytest.raises(ValueError, match="not a regular file"):
+        repo_paths.write_verified_text(root, "adir.json", "text", reject_protected=False)
+
+    if hasattr(os, "mkfifo"):
+        fifo_path = root / "pipe.json"
+        try:
+            os.mkfifo(fifo_path)
+        except OSError:
+            pytest.skip("mkfifo not permitted")
+        with pytest.raises(ValueError, match="not a regular file"):
+            fd = repo_paths.open_verified_readonly(root, "pipe.json")
+            os.close(fd)
+        with pytest.raises(ValueError, match="not a regular file"):
+            repo_paths.load_verified_json(root, "pipe.json")
+
+
+def test_repo_paths_fails_closed_when_descriptor_verification_unavailable_or_failed(tmp_path: Path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "ok.json").write_text('{"ok": true}', encoding="utf-8")
+
+    # Case 1: /proc/self/fd unavailable -> os.readlink fails
+    if os.name != "nt":
+        monkeypatch.setattr(repo_paths.os, "readlink", lambda _p: (_ for _ in ()).throw(FileNotFoundError(_p)))
+        with pytest.raises(ValueError, match="cannot verify opened descriptor path"):
+            repo_paths.load_verified_json(root, "ok.json")
+        with pytest.raises(ValueError, match="cannot verify opened descriptor path"):
+            repo_paths.write_verified_text(root, "new.txt", "x", reject_protected=False)
+
+    # Case 2: descriptor resolves outside trusted root
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"outside": true}', encoding="utf-8")
+    monkeypatch.setattr(repo_paths, "_opened_file_path", lambda _fd: str(outside))
+    with pytest.raises(ValueError, match="escapes trusted root"):
+        fd = repo_paths.open_verified_readonly(root, "ok.json")
+        os.close(fd)
+
+
+def test_repo_paths_valid_in_boundary_read_and_write(tmp_path: Path):
+    if os.name == "nt":
+        pytest.skip("POSIX write_verified_text test")
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    written = repo_paths.write_verified_text(root, "core/sub/mod.json", '{"v": 1}\n', reject_protected=True)
+    assert written == (root / "core" / "sub" / "mod.json").resolve()
+    assert repo_paths.path_exists_contained(root, "core/sub/mod.json", reject_protected=True) is True
+    assert repo_paths.path_exists_contained(root, "core/sub/missing.json", reject_protected=True) is False
+    assert repo_paths.load_verified_json(root, "core/sub/mod.json") == {"v": 1}
+
+    # Atomic overwrite
+    repo_paths.write_verified_text(root, "core/sub/mod.json", '{"v": 2}\n', reject_protected=True)
+    assert repo_paths.load_verified_json(root, "core/sub/mod.json") == {"v": 2}
+
+
+def test_policy_registry_missing_policy_exact_exception_and_cause(tmp_path: Path):
+    missing_digest = "sha256:" + ("0" * 64)
+    with pytest.raises(ValueError) as exc_info:
+        resolve_policy(str(tmp_path), missing_digest)
+    assert exc_info.value.args == ("governing policy artifact not found",)
+    assert str(exc_info.value) == "governing policy artifact not found"
+    assert isinstance(exc_info.value.__cause__, FileNotFoundError)
+
+
+def test_repo_paths_no_pathname_fallback_after_secure_open_failure(tmp_path: Path, monkeypatch):
+    import builtins
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "ok.json").write_text('{"ok": true}', encoding="utf-8")
+
+    fallback_calls: list[tuple[str, tuple]] = []
+    real_builtin_open = builtins.open
+
+    def spy_builtin_open(file, *args, **kwargs):
+        if "ok.json" in str(file) or "new.txt" in str(file):
+            fallback_calls.append(("builtins.open", (str(file),)))
+        return real_builtin_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", spy_builtin_open)
+    monkeypatch.setattr(
+        repo_paths,
+        "_require_posix_dirfd_primitives",
+        lambda: (_ for _ in ()).throw(ValueError("O_NOFOLLOW unavailable")),
+    )
+
+    with pytest.raises(ValueError, match="O_NOFOLLOW unavailable"):
+        repo_paths.load_verified_json(root, "ok.json")
+    with pytest.raises(ValueError, match="O_NOFOLLOW unavailable"):
+        fd = repo_paths.open_verified_readonly(root, "ok.json")
+        os.close(fd)
+    with pytest.raises(ValueError, match="O_NOFOLLOW unavailable"):
+        repo_paths.write_verified_text(root, "new.txt", "hello", reject_protected=False)
+
+    assert fallback_calls == []

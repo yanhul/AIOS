@@ -13,7 +13,7 @@ import tempfile
 
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
 from core.process_env import child_process_environment
-from core.repo_paths import resolve_contained_path
+from core.repo_paths import resolve_contained_path, write_verified_text
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
@@ -124,11 +124,9 @@ def main() -> int:
 
         for path, content in files.items():
             try:
-                target = resolve_contained_path(test_root, path, reject_protected=True)
+                write_verified_text(test_root, path, content, reject_protected=True)
             except ValueError as exc:
                 raise SystemExit(f"unsafe trusted-test patch path: {exc}") from exc
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
 
         test_env = _trusted_test_env(
             test_root=test_root, home=home, tmp=tmp,

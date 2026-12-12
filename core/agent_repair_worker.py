@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from core.process_env import child_process_environment
-from core.repo_paths import PROTECTED_FILES, resolve_contained_path
+from core.repo_paths import PROTECTED_FILES, resolve_contained_path, write_verified_text
 from typing import Mapping, Protocol, Sequence
 
 
@@ -154,10 +154,13 @@ class AgentRepairWorker:
         if not isinstance(permit_id, str) or not permit_id.strip():
             raise RepairWorkerError("authority returned no permit")
         changed = []
-        for item, target in zip(proposed, targets):
+        for item, _target in zip(proposed, targets):
             if not isinstance(item.content, str):
                 raise RepairWorkerError(f"patch content must be text: {item.path!r}")
-            self._atomic_write(target, item.content)
+            try:
+                write_verified_text(self.root, item.path, item.content, reject_protected=True)
+            except ValueError as exc:
+                raise RepairWorkerError(str(exc)) from exc
             changed.append({"path": item.path, "content_sha256": self._sha256_text(item.content)})
         return WorkerEvidence("APPLY_PATCH", "APPLIED",
                               (f"repair:base:{base_sha}", f"repair:permit:{permit_id}"),

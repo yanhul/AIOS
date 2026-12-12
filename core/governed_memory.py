@@ -14,7 +14,7 @@ from .mutation import canonical_json, validate_entity, _entity_relpath, _require
 from .authority import authorize, load_contract
 from .capabilities import CapabilityRegistry
 from .policy_registry import resolve_policy
-from .repo_paths import load_verified_json, resolve_contained_path, validate_single_component_id
+from .repo_paths import _normalize_relative_parts, load_verified_json, validate_single_component_id
 
 MEMORY_TYPES = frozenset({"SEMANTIC", "EPISODIC", "PROCEDURAL"})
 MEMORY_STATUSES = frozenset({"ACTIVE", "SUPERSEDED", "REVOKED"})
@@ -195,13 +195,11 @@ def persist_memory(store, record: Mapping[str, Any], *, decision_id: str,
     # persisted DECISION and require its integrity-bound mutation event.
     decision_rel = os.path.join("decisions", decision_id + ".json")
     try:
-        decision_path = resolve_contained_path(aios_dir, decision_rel, reject_protected=False)
         decision = load_verified_json(aios_dir, decision_rel)
         validate_entity(decision)
         if decision.get("entity_type") != "DECISION" or decision.get("entity_id") != decision_id:
             raise ValueError("decision identity mismatch")
-        expected = resolve_contained_path(aios_dir, _entity_relpath(decision), reject_protected=False)
-        if os.path.normcase(os.fspath(decision_path)) != os.path.normcase(os.fspath(expected)):
+        if _normalize_relative_parts(_entity_relpath(decision)) != _normalize_relative_parts(decision_rel):
             raise ValueError("DECISION is not stored at its canonical path")
         _require_committed_event(aios_dir, decision)
     except (OSError, ValueError, TypeError) as exc:

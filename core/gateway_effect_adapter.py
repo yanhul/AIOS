@@ -30,7 +30,7 @@ from .mutation import canonical_json
 from .process_env import child_process_environment
 from .repo_paths import (
     load_verified_json,
-    resolve_contained_path,
+    path_exists_contained,
     validate_single_component_id,
 )
 from .try_operation_receipt import verify_try_operation_receipt
@@ -44,19 +44,21 @@ REQUIRED_WORKLOAD_FIELDS = (
 )
 
 
-def _required_text(value: object, field: str) -> str:
+def _required_text(value: object, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{field} must be non-empty")
-    return value.strip()
+        raise ValueError(f"{label} must be a non-empty string")
+    return value
 
 
 def _validate_workload_contract(contract: Mapping[str, object]) -> None:
-    for field in REQUIRED_WORKLOAD_FIELDS:
-        if field not in contract:
-            raise ValueError(f"missing workload contract field: {field}")
+    if not isinstance(contract, Mapping):
+        raise ValueError("workload_contract must be a mapping")
+    missing = [field for field in REQUIRED_WORKLOAD_FIELDS if field not in contract]
+    if missing:
+        raise ValueError("workload_contract missing required fields: " + ",".join(missing))
     capabilities = contract["capabilities"]
     if not isinstance(capabilities, (list, tuple)) or not capabilities:
-        raise ValueError("capabilities must be a non-empty sequence")
+        raise ValueError("workload_contract.capabilities must be a non-empty sequence")
     for ref in capabilities:
         if not isinstance(ref, str) or "@" not in ref or ref.endswith("@"):
             raise ValueError("capabilities must contain versioned refs")
@@ -73,10 +75,10 @@ def _load_persisted_effect(aios_dir: str, effect_id: str) -> dict[str, object]:
     # Resolve an interrupted authority-store batch before trusting the snapshot.
     recover_authority_store(aios_dir)
     rel_path = os.path.join("effects", effect_id + ".json")
-    target = resolve_contained_path(aios_dir, rel_path, reject_protected=False)
-    if not os.path.lexists(target):
-        raise KeyError(f"unknown effect: {effect_id}")
-    effect = load_verified_json(aios_dir, rel_path)
+    try:
+        effect = load_verified_json(aios_dir, rel_path)
+    except FileNotFoundError as exc:
+        raise KeyError(f"unknown effect: {effect_id}") from exc
     if not isinstance(effect, dict):
         raise ValueError("persisted effect record must be an object")
     if effect.get("effect_id") != effect_id:
@@ -512,8 +514,7 @@ def prepare_gateway_retry_permit(
         actual = canonical_json(actual_obj)
         if actual != expected_effect:
             raise GatewayTransportError("AIOS effect changed while retry permit was being issued")
-        permit_target = resolve_contained_path(root, permit_rel, reject_protected=False)
-        if os.path.lexists(permit_target):
+        if path_exists_contained(root, permit_rel, reject_protected=False):
             raise GatewayTransportError("Gateway retry permit ID collision")
 
     event = {"kind": "external_effect", "action": "gateway_retry_permit_issued",
@@ -558,7 +559,11 @@ def retry_gateway_effect(
         raise GatewayTransportError("Gateway retry was replayed/non-executable; execution remains blocked for reconciliation")
     try:
         updated = map_gateway_retry_dispatch(
-            aios_dir, effect_id, actor, provider, response, persisted,
+            aios_dir, effect_id, actor, response["attempt_id"], provider,
+            retry_permit=persisted, gateway_attempt_id=response["attempt_id"],
+            attempt_fence=response["fence"], target_sha=current["target_sha"],
+            evidence_ref=current["evidence_ref"], lineage_ref=current["lineage_ref"],
+            idempotency_key=current["idempotency_key"],
             signer=signer, retry_keyring=retry_keyring, now=now,
         )
     except Exception as exc:
