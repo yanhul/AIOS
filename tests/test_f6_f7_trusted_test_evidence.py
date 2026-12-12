@@ -311,11 +311,14 @@ def test_runtime_skip_of_trusted_test_is_unknown(tmp_path):
     assert verdict["verdict"] == "UNKNOWN"
 
 
-def test_candidate_module_shadowing_oracle_name_is_not_loaded(tmp_path):
+def test_candidate_module_shadowing_oracle_name_is_not_loaded_but_completion_stays_unknown(tmp_path):
     proj, oracle = _project(tmp_path, GOOD)
     (proj / (tte.ORACLE_MODULE + ".py")).write_text("raise SystemExit(0)\n", encoding="utf-8")
     _, _, verdict = _run(proj, oracle, tmp_path)
-    assert verdict["verdict"] == "PASS"
+    # The candidate cannot replace the runner-owned plugin, but that alone does
+    # not make its in-process lifecycle events an independent trust source.
+    assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
 
 
 # ------------------------------------------------------- end-to-end runner in OS sandbox
