@@ -10,10 +10,11 @@ from pathlib import Path
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
 from core.effect_authority import ProviderKeyring
 from core.repair_reconcile import reconcile_repair
+from core.process_env import child_process_environment
 
 
 def git(*args: str) -> str:
-    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True)
+    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,\n                        env=child_process_environment())
     return p.stdout.strip()
 
 
