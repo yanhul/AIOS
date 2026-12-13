@@ -29,6 +29,32 @@ PROVIDER_SIGNING_KEYS_ENV = "AIOS_PROVIDER_SIGNING_KEYS"
 DEFAULT_RECEIPT_TTL_SECONDS = 300
 
 
+def provider_signing_environment(provider: str, environ=None) -> dict[str, str]:
+    """Return only this provider's signing key for its supervised child process.
+
+    The parent may hold a multi-provider key map, but no child receives that
+    complete map. A missing provider key yields an empty mapping (the receipt
+    remains unauthenticated/UNKNOWN); malformed key material fails closed.
+    """
+    source = os.environ if environ is None else environ
+    raw = source.get(PROVIDER_SIGNING_KEYS_ENV)
+    if not raw:
+        return {}
+    try:
+        keys = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{PROVIDER_SIGNING_KEYS_ENV} is not valid JSON") from exc
+    if not isinstance(keys, dict):
+        raise ValueError(f"{PROVIDER_SIGNING_KEYS_ENV} must contain a JSON object")
+    secret = keys.get(provider)
+    if secret is None:
+        return {}
+    if not isinstance(secret, str) or len(secret) < 16:
+        raise ValueError("provider signing key is invalid")
+    # Re-serialize a single-entry map: never pass sibling providers' keys.
+    return {PROVIDER_SIGNING_KEYS_ENV: json.dumps({provider: secret}, separators=(",", ":"))}
+
+
 class ProviderReceiptSigner:
     def __init__(self, provider: str, secret: str, ttl_seconds: float = DEFAULT_RECEIPT_TTL_SECONDS):
         if not isinstance(provider, str) or not provider.strip():
@@ -88,4 +114,4 @@ def authenticate_receipt(receipt, effect: dict, signer: ProviderReceiptSigner | 
     return dataclasses.replace(receipt, authentication=auth)
 
 
-__all__ = ["ProviderReceiptSigner", "authenticate_receipt", "PROVIDER_SIGNING_KEYS_ENV"]
+__all__ = ["ProviderReceiptSigner", "authenticate_receipt", "provider_signing_environment", "PROVIDER_SIGNING_KEYS_ENV"]
