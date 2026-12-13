@@ -427,9 +427,26 @@ class _MutationLock:
         finally:
             os.close(parent_fd)
 
-        self.fh.seek(0)
-        import fcntl
-        fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+        try:
+            self.fh.seek(0)
+            import fcntl
+            fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+        except BaseException:
+            # __enter__ failures do not trigger __exit__; release every resource
+            # acquired above before propagating the original lock error.
+            fh, self.fh = self.fh, None
+            root_fd, self.root_fd = self.root_fd, None
+            if fh is not None:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+            if root_fd is not None:
+                try:
+                    os.close(root_fd)
+                except OSError:
+                    pass
+            raise
         return self
 
     def __exit__(self, exc_type, exc, tb):
