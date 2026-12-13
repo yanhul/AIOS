@@ -386,6 +386,7 @@ def run_bounded(
     max_stderr_bytes: int,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
+    scoped_sensitive_env_keys: Sequence[str] = (),
     cleanup_grace_seconds: float = DEFAULT_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess:
     if not command or any(not isinstance(part, str) or not part for part in command):
@@ -397,6 +398,18 @@ def run_bounded(
     if not cleanup_grace_seconds or cleanup_grace_seconds <= 0:
         raise ValueError("cleanup_grace_seconds must be positive")
 
+    child_env = child_process_environment(env)
+    # Only explicitly named, caller-scoped credentials may cross this boundary.
+    # This is intentionally not a general "pass secrets" switch.
+    allowed_scoped = {"AIOS_PROVIDER_SIGNING_KEYS"}
+    if any(key not in allowed_scoped for key in scoped_sensitive_env_keys):
+        raise ValueError("unsupported scoped sensitive environment key")
+    source_env = os.environ if env is None else env
+    for key in scoped_sensitive_env_keys:
+        value = source_env.get(key)
+        if isinstance(value, str):
+            child_env[key] = value
+
     job = _WindowsJob() if os.name == "nt" else None
     try:
         proc = subprocess.Popen(
@@ -405,7 +418,7 @@ def run_bounded(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
-            env=child_process_environment(env),
+            env=child_env,
             shell=False,
             **_popen_kwargs(),
         )
