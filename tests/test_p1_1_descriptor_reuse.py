@@ -58,3 +58,29 @@ def test_verification_replay_uses_one_root_descriptor_for_exists_record_and_even
     # resolve_evidence opens once, then replay checks existence, record, and
     # event against its own single descriptor (without further pathname opens).
     assert calls == [str(root), str(root)]
+
+
+def test_apply_verification_revalidates_evidence_on_commit_root_descriptor(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(root))
+    real_resolve = verification.resolve_evidence
+    descriptor_args = []
+
+    def tracked_resolve(aios_dir, refs, *, root_fd=None, root_real=None):
+        descriptor_args.append(root_fd)
+        return real_resolve(
+            aios_dir, refs, root_fd=root_fd, root_real=root_real
+        )
+
+    monkeypatch.setattr(verification, "resolve_evidence", tracked_resolve)
+    result = verification.apply_verification(
+        str(root), "DECISION", "D-commit-root", [], "tester"
+    )
+
+    assert result["outcome"] == verification.OUTCOME_UNSUPPORTED
+    assert len(descriptor_args) == 2
+    assert descriptor_args[0] is None
+    assert isinstance(descriptor_args[1], int)
+    assert descriptor_args[1] >= 0
