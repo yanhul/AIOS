@@ -387,25 +387,56 @@ def apply_verification(aios_dir, subject_type, subject_id, evidence_refs,
 
     rel_dest = _verification_relpath(record["verification_id"])
     try:
-        parent_fd, _parent_real, root_fd, _root_real = _open_parent_and_root_fds(
+        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
             aios_dir, create=False
         )
     except FileNotFoundError:
         root_fd = -1
+        parent_fd = None
     if root_fd >= 0:
-        os.close(root_fd)
-        os.close(parent_fd)
-        if path_exists_contained(aios_dir, rel_dest, reject_protected=False):
-            existing = _load_existing(aios_dir, rel_dest)
-            if canonical_json(existing) == canonical_json(record):
-                _require_committed_event(aios_dir, record)
-                return {"outcome": outcome, "verification_id": record["verification_id"],
-                        "replayed": True, "event_file": None}
-            raise TransitionError(
-                f"undefined transition for verification {record['verification_id']}: "
-                f"an attempt record with this identity already exists with "
-                f"different content. Verification records are append-only; "
-                f"issue a new attempt instead.")
+        try:
+            try:
+                vdir_fd = _traverse_dir_fds(
+                    root_fd, root_real, (_VERIFICATION_DIR,), create=False
+                )
+            except FileNotFoundError:
+                vdir_fd = -1
+            exists = False
+            if vdir_fd >= 0:
+                try:
+                    try:
+                        st = os.stat(
+                            record["verification_id"] + ".json",
+                            dir_fd=vdir_fd,
+                            follow_symlinks=False,
+                        )
+                    except FileNotFoundError:
+                        st = None
+                    if st is not None:
+                        import stat
+                        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                            raise TransitionError("verification record path is not a regular file")
+                        exists = True
+                finally:
+                    os.close(vdir_fd)
+            if exists:
+                existing = _load_existing(
+                    aios_dir, rel_dest, root_fd=root_fd, root_real=root_real
+                )
+                if canonical_json(existing) == canonical_json(record):
+                    _require_committed_event(
+                        aios_dir, record, root_fd=root_fd, root_real=root_real
+                    )
+                    return {"outcome": outcome, "verification_id": record["verification_id"],
+                            "replayed": True, "event_file": None}
+                raise TransitionError(
+                    f"undefined transition for verification {record['verification_id']}: "
+                    "an attempt record with this identity already exists with "
+                    "different content. Verification records are append-only; "
+                    "issue a new attempt instead.")
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
 
     event = {
         "kind": "mutation",
