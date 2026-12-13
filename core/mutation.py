@@ -262,8 +262,13 @@ def _open_parent_and_root_fds(aios_dir, *, create=False):
     abs_aios = os.path.abspath(raw)
     if abs_aios == os.sep:
         raise ValueError("aios_dir cannot be filesystem root")
-    parent_abs = os.path.dirname(abs_aios)
+    # Ancestors supplied by the host/container may legitimately contain
+    # symlinks (for example /tmp -> /private/tmp on macOS). Resolve the
+    # trusted parent once, then retain no-follow checks for aios_dir itself
+    # and every component beneath it.
     root_name = os.path.basename(abs_aios)
+    parent_abs = os.path.realpath(os.path.dirname(abs_aios))
+    abs_aios = os.path.join(parent_abs, root_name)
     if not root_name or root_name in {".", ".."}:
         raise ValueError(f"invalid aios_dir: {aios_dir!r}")
 
