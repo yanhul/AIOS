@@ -8,6 +8,7 @@ import hashlib, json, os, re, subprocess, sys
 from core.process_env import child_process_environment
 from pathlib import Path
 from core.evidence import EvidenceRecord, attest_evidence
+from core.process_env import child_process_environment
 
 DEFAULT_INPUT = Path("research/artifacts/absorption-executor.json")
 DEFAULT_OUT = Path("research/artifacts/absorption-verification.json")

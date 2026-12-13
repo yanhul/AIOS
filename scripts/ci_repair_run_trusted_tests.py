@@ -21,6 +21,7 @@ import tempfile
 
 from core import trusted_test_evidence as tte
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
+from core.process_env import child_process_environment
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,

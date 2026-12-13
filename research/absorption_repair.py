@@ -4,6 +4,10 @@ import hashlib, json, os, subprocess, sys
 from core.process_env import child_process_environment
 from pathlib import Path
 
+if not __package__:  # run as a script: make the repository's core importable
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.process_env import child_process_environment  # noqa: E402
+
 OUT = Path("research/artifacts/absorption-repair.json")
 MAX_ATTEMPTS = int(os.environ.get("AIOS_ABSORPTION_REPAIR_MAX_ATTEMPTS", "2"))
 if MAX_ATTEMPTS < 1:
