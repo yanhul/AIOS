@@ -249,7 +249,14 @@ def _require_committed_event(aios_dir, record):
                         continue
                     if ev.get("event_id") != expected_event_id:
                         continue
-                    if os.path.basename(fn) != f"EVT-{fn.split('-', 2)[1]}-{expected_event_id}.json":
+                    # Ignore unrelated or malformed event filenames; directory
+                    # contents are not trusted input and must never crash replay.
+                    name_parts = os.path.basename(fn).split("-", 2)
+                    if (
+                        len(name_parts) != 3
+                        or name_parts[0] != "EVT"
+                        or name_parts[2] != f"{expected_event_id}.json"
+                    ):
                         continue
                     return
             finally:
