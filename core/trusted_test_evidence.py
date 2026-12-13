@@ -151,12 +151,11 @@ def _junit_totals(junit_xml: bytes | None):
 
 def evaluate_completion(*, records: Sequence[Mapping], base_inventory: Iterable[str],
                         returncode: int | None, timed_out: bool,
-                        junit_xml: bytes | None, oracle_is_external: bool = False) -> dict:
+                        junit_xml: bytes | None) -> dict:
     """Evaluate lifecycle evidence; in-process candidate records are never trusted.
 
-    oracle_is_external is reserved for a future independently authenticated
-    supervisor. The current pytest plugin MUST NOT set it: it shares the
-    interpreter with candidate code and its records are forgeable.
+    No caller-controlled flag can promote in-process records to trusted evidence.
+    A future external oracle must use a separately authenticated evidence API.
     """
     reasons: list[str] = []
     base = sorted(set(base_inventory))
@@ -238,8 +237,7 @@ def evaluate_completion(*, records: Sequence[Mapping], base_inventory: Iterable[
     # lifecycle records, so these records are not an independent trust source.
     # Keep the diagnostic counts above, but fail closed until the oracle is moved
     # behind a genuinely separate process boundary with authenticated IPC.
-    if not oracle_is_external:
-        reasons.append("candidate and completion oracle share a process; lifecycle records are forgeable")
+    reasons.append("candidate and completion oracle share a process; lifecycle records are forgeable")
     if reasons:
         return result
     result["status"] = "COMPLETE"
