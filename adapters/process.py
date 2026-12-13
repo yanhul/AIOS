@@ -14,6 +14,7 @@ from typing import Sequence
 
 from core.runtime import ProviderReceipt
 from core.provider_authority import provider_signing_environment
+from core.process_env import child_process_environment
 
 from adapters.bounded_process import OutputLimitExceeded, output_limit_error, run_bounded, timeout_error
 
