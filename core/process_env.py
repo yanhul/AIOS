@@ -61,6 +61,7 @@ _ENV_ALLOW_EXACT = frozenset({
     # AIOS / CI / workload non-secret operational variables
     "MINIMIND_ROOT",
     "AIOS_TEST_ENV_DUMP",
+    # Public verification material is safe to distribute to a verifier child.
     "AIOS_POLICY_DIGEST",
     "AIOS_CONTRACT_ID",
     "AIOS_EXECUTION_ID",
@@ -112,7 +113,6 @@ _SENSITIVE_SUBSTRINGS = (
     "SIGNING",
     "PRIVATE_KEY",
     "API_KEY",
-    "AUTHORITY",
     "TRY_PROVIDER",
     "AUTH_KEY",
 )
