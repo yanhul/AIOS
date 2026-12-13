@@ -101,12 +101,8 @@ def _validate_refs(evidence_refs):
     return norm
 
 
-def resolve_evidence(aios_dir, evidence_refs):
-    """Resolve refs by reading persisted EVIDENCE entities from disk.
-
-    Independent of any subject data: resolution reads the evidence store
-    directly and trusts nothing but persisted entity files.
-    """
+def resolve_evidence(aios_dir, evidence_refs, *, root_fd=None, root_real=None):
+    """Resolve evidence from one verified root, optionally supplied by a caller."""
     _require_posix_dirfd_primitives()
     if os.name == "nt":
         raise ValueError("descriptor-relative verification containment is not supported on Windows")
@@ -115,14 +111,17 @@ def resolve_evidence(aios_dir, evidence_refs):
     cache = {}
     seen_ids = set()
     duplicate_ids = set()
+    owns_root = root_fd is None
+    parent_fd = None
 
-    try:
-        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
-            aios_dir, create=False
-        )
-    except FileNotFoundError:
-        parent_fd = -1
-        root_fd = -1
+    if owns_root:
+        try:
+            parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+                aios_dir, create=False
+            )
+        except FileNotFoundError:
+            parent_fd = -1
+            root_fd = -1
 
     if root_fd >= 0:
         try:
@@ -140,41 +139,37 @@ def resolve_evidence(aios_dir, evidence_refs):
                             ent = json.loads(raw.decode("utf-8"))
                         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                             continue
-                        if not isinstance(ent, dict):
+                        if not isinstance(ent, dict) or ent.get("entity_type") != "EVIDENCE":
                             continue
-                        if ent.get("entity_type") == "EVIDENCE":
-                            eid = ent.get("entity_id")
-                            if isinstance(eid, str) and eid in seen_ids:
-                                # Any second persisted representation of the same identity
-                                # is ambiguous, even when the duplicate is malformed.
-                                duplicate_ids.add(eid)
-                                cache.pop(eid, None)
-                                continue
-                            if isinstance(eid, str):
-                                seen_ids.add(eid)
-                            try:
-                                validate_entity(ent)
-                                expected_fn = os.path.basename(_entity_relpath(ent))
-                                if fn != expected_fn:
-                                    raise MutationError(
-                                        f"EVIDENCE {eid} is not stored at its canonical path"
-                                    )
-                                _require_entity_event(aios_dir, ent, root_fd=root_fd, root_real=root_real)
-                            except (MutationError, OSError, json.JSONDecodeError):
-                                # Malformed, forged, relocated, or receipt-less evidence is
-                                # never resolvable authority.
-                                continue
-                            cache[eid] = ent
+                        eid = ent.get("entity_id")
+                        if isinstance(eid, str) and eid in seen_ids:
+                            duplicate_ids.add(eid)
+                            cache.pop(eid, None)
+                            continue
+                        if isinstance(eid, str):
+                            seen_ids.add(eid)
+                        try:
+                            validate_entity(ent)
+                            expected_fn = os.path.basename(_entity_relpath(ent))
+                            if fn != expected_fn:
+                                raise MutationError(
+                                    f"EVIDENCE {eid} is not stored at its canonical path"
+                                )
+                            _require_entity_event(
+                                aios_dir, ent, root_fd=root_fd, root_real=root_real
+                            )
+                        except (MutationError, OSError, json.JSONDecodeError):
+                            continue
+                        cache[eid] = ent
                 finally:
                     os.close(evidence_fd)
         finally:
-            os.close(root_fd)
-            os.close(parent_fd)
+            if owns_root:
+                os.close(root_fd)
+                os.close(parent_fd)
 
     if duplicate_ids:
-        # Ambiguous persisted identity cannot be used as verification evidence.
         unresolved.extend([["EVIDENCE", eid] for eid in sorted(duplicate_ids)])
-
     for family, eid in evidence_refs:
         if eid in duplicate_ids:
             continue
