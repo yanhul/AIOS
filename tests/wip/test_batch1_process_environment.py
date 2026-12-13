@@ -17,14 +17,12 @@ FAKE_SECRETS = {
     "AIOS_EVIDENCE_SIGNING_SECRET": "fake-evidence-secret",
     "AIOS_AUTHORITY_SIGNING_KEY": "fake-private-key",
     "AIOS_AUTHORITY_SIGNING_KEY_FILE": "/fake/private/key.pem",
-    "AIOS_AUTHORITY_TRUSTED_KEYS": '{"keys":{}}',
     "AIOS_PROVIDER_SIGNING_KEYS": "{}",
     "AIOS_PROVIDER_KEYRING": '{"minimind":"fake-hmac-key"}',
     "AIOS_RETRY_ISSUER_KEYRING": '{"issuer":"fake-hmac-key"}',
     "AIOS_PROVIDER_ED25519_KEYRING": '{"keys":{}}',
     "AIOS_TRY_OPERATION_KEYRING": '{"key":"fake"}',
     "AIOS_GATEWAY_RETRY_PRIVATE_KEY_FILE": "/fake/retry/private.pem",
-    "AIOS_GATEWAY_RETRY_PUBLIC_KEYS": '{"keys":{}}',
     "GITHUB_TOKEN": "fake-github-token",
     "GH_TOKEN": "fake-gh-token",
     "TRY_PROVIDER_TOKEN": "fake-provider-token",
@@ -149,3 +147,35 @@ def test_run_bounded_default_environment_filters_inherited_secrets(tmp_path, mon
     assert set(FAKE_SECRETS).isdisjoint(received)
     assert "CUSTOM_UNTRUSTED_SETTING" not in received
     assert received["AIOS_CONTRACT_ID"] == "contract-test"
+
+
+def test_public_trust_anchors_are_not_classified_as_secrets():
+    public = {
+        "PATH": os.environ.get("PATH", ""),
+        "AIOS_AUTHORITY_TRUSTED_KEYS": '{"keys":{"root":"public-key"}}',
+        "AIOS_GATEWAY_RETRY_PUBLIC_KEYS": '{"keys":{"retry":"public-key"}}',
+    }
+    child = child_process_environment(public)
+    assert child["AIOS_AUTHORITY_TRUSTED_KEYS"] == public["AIOS_AUTHORITY_TRUSTED_KEYS"]
+    assert child["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"] == public["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"]
+    assert not is_sensitive_env_key("AIOS_AUTHORITY_TRUSTED_KEYS")
+    assert not is_sensitive_env_key("AIOS_GATEWAY_RETRY_PUBLIC_KEYS")
+
+
+def test_provider_signing_environment_scopes_key_to_selected_provider():
+    import json
+    from core.provider_authority import provider_signing_environment
+
+    parent = {
+        "AIOS_PROVIDER_SIGNING_KEYS": json.dumps({
+            "process-provider": "process-provider-secret-123",
+            "other-provider": "other-provider-secret-456",
+        })
+    }
+    scoped = provider_signing_environment("process-provider", parent)
+    assert set(scoped) == {"AIOS_PROVIDER_SIGNING_KEYS"}
+    assert json.loads(scoped["AIOS_PROVIDER_SIGNING_KEYS"]) == {
+        "process-provider": "process-provider-secret-123"
+    }
+    assert "other-provider" not in scoped["AIOS_PROVIDER_SIGNING_KEYS"]
+    assert provider_signing_environment("missing-provider", parent) == {}
