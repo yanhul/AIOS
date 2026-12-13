@@ -121,3 +121,31 @@ def test_run_bounded_child_receives_only_filtered_environment(tmp_path):
     assert "CUSTOM_UNTRUSTED_SETTING" not in received
     assert received["AIOS_CONTRACT_ID"] == "contract-test"
     assert env == before, "run_bounded must not mutate the supplied environment"
+
+
+def test_run_bounded_default_environment_filters_inherited_secrets(tmp_path, monkeypatch):
+    from adapters.bounded_process import run_bounded
+
+    dump = tmp_path / "inherited-child-env.json"
+    monkeypatch.setenv("AIOS_TEST_ENV_DUMP", str(dump))
+    monkeypatch.setenv("AIOS_CONTRACT_ID", "contract-test")
+    monkeypatch.setenv("CUSTOM_UNTRUSTED_SETTING", "must-not-inherit")
+    for name, value in FAKE_SECRETS.items():
+        monkeypatch.setenv(name, "{}" if name == "AIOS_PROVIDER_SIGNING_KEYS" else value)
+
+    probe = (
+        "import json, os; "
+        "open(os.environ['AIOS_TEST_ENV_DUMP'], 'w', encoding='utf-8').write(json.dumps(dict(os.environ)))"
+    )
+    result = run_bounded(
+        [sys.executable, "-c", probe],
+        timeout=15,
+        max_stdout_bytes=4096,
+        max_stderr_bytes=4096,
+    )
+
+    assert result.returncode == 0
+    received = json.loads(dump.read_text(encoding="utf-8"))
+    assert set(FAKE_SECRETS).isdisjoint(received)
+    assert "CUSTOM_UNTRUSTED_SETTING" not in received
+    assert received["AIOS_CONTRACT_ID"] == "contract-test"
