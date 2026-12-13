@@ -208,7 +208,14 @@ class GatewayCLITransport:
                  "--governance", json.dumps(self.governance, sort_keys=True)],
                 input=json.dumps(payload, sort_keys=True) + "\n",
                 text=True, capture_output=True, check=False, timeout=30,
-                env=child_process_environment(),
+                env={
+                    **child_process_environment(),
+                    **(
+                        {"AIOS_GATEWAY_RETRY_PUBLIC_KEYS": os.environ["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"]}
+                        if isinstance(os.environ.get("AIOS_GATEWAY_RETRY_PUBLIC_KEYS"), str)
+                        else {}
+                    ),
+                },
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GatewayTransportError(f"Gateway transport unavailable: {exc}") from exc
