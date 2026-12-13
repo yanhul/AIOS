@@ -39,7 +39,6 @@ import uuid
 from . import state as state_layout
 from .repo_paths import (
     _normalize_relative_parts,
-    _open_root_fd,
     _opened_file_path,
     _relative_parts_for_target,
     _require_posix_dirfd_primitives,
@@ -248,21 +247,137 @@ def _fsync_dir_fd(dir_fd):
         pass
 
 
-def _ensure_aios_root_and_dirs(aios_dir):
-    """Safely initialize aios_dir and standard state subdirs via dir_fd traversal."""
+def _open_parent_and_root_fds(aios_dir, *, create=False):
+    """Open (parent_fd, parent_real, root_fd, root_real) via dir_fd traversal from '/'.
+
+    Every ancestor component is traversed with O_DIRECTORY | O_NOFOLLOW and fstat-checked
+    so symlinked ancestor directories or symlinked aios_dir cannot be followed.
+    """
     _require_posix_dirfd_primitives()
     if os.name == "nt":
         raise ValueError("descriptor-relative mutation containment is not supported on Windows")
-    if os.path.lexists(aios_dir) and os.path.islink(aios_dir):
-        raise ValueError(f"symlink component rejected: {aios_dir}")
-    os.makedirs(aios_dir, exist_ok=True)
-    root_fd, root_real = _open_root_fd(aios_dir)
+    raw = os.fspath(aios_dir)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid aios_dir: {aios_dir!r}")
+    abs_aios = os.path.abspath(raw)
+    if abs_aios == os.sep:
+        raise ValueError("aios_dir cannot be filesystem root")
+    parent_abs = os.path.dirname(abs_aios)
+    root_name = os.path.basename(abs_aios)
+    if not root_name or root_name in {".", ".."}:
+        raise ValueError(f"invalid aios_dir: {aios_dir!r}")
+
+    parent_parts = tuple(p for p in parent_abs.split(os.sep) if p)
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+    cur_fd = os.open(os.sep, dir_flags)
     try:
-        for dirname in state_layout.STATE_DIRS:
-            sub_fd = _traverse_dir_fds(root_fd, root_real, (dirname,), create=True)
-            os.close(sub_fd)
+        st = os.fstat(cur_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError("filesystem root is not a directory")
+        for part in parent_parts:
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, 0o777, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise ValueError(f"symlink component rejected: {part!r}") from exc
+                    raise
+                try:
+                    next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise ValueError(f"symlink component rejected: {part!r}") from exc
+                    if exc.errno == errno.ENOTDIR:
+                        raise ValueError(f"symlink or non-directory ancestor rejected: {part!r}") from exc
+                    raise
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"symlink component rejected: {part!r}") from exc
+                if exc.errno == errno.ENOTDIR:
+                    raise ValueError(f"symlink or non-directory ancestor rejected: {part!r}") from exc
+                raise
+            os.close(cur_fd)
+            cur_fd = next_fd
+            st = os.fstat(cur_fd)
+            if not stat.S_ISDIR(st.st_mode):
+                raise ValueError(f"ancestor is not a directory: {part!r}")
+        parent_fd = cur_fd
+        cur_fd = -1
+    except Exception:
+        if cur_fd >= 0:
+            os.close(cur_fd)
+        raise
+
+    try:
+        parent_real = os.path.realpath(_opened_file_path(parent_fd))
+        if os.path.normcase(parent_real) != os.path.normcase(parent_abs):
+            raise ValueError(f"parent directory verification mismatch: {parent_abs!r}")
+
+        try:
+            root_fd = os.open(root_name, dir_flags, dir_fd=parent_fd)
+        except FileNotFoundError:
+            if not create:
+                raise
+            try:
+                os.mkdir(root_name, 0o777, dir_fd=parent_fd)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"symlink component rejected: {root_name!r}") from exc
+                raise
+            try:
+                root_fd = os.open(root_name, dir_flags, dir_fd=parent_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"symlink component rejected: {root_name!r}") from exc
+                if exc.errno == errno.ENOTDIR:
+                    raise ValueError(f"symlink or non-directory root rejected: {root_name!r}") from exc
+                raise
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"symlink component rejected: {root_name!r}") from exc
+            if exc.errno == errno.ENOTDIR:
+                raise ValueError(f"symlink or non-directory root rejected: {root_name!r}") from exc
+            raise
+
+        try:
+            st = os.fstat(root_fd)
+            if not stat.S_ISDIR(st.st_mode):
+                raise ValueError("aios_dir is not a directory")
+            root_real = _verify_fd_contained(root_fd, parent_real, allow_root=False)
+            if os.path.normcase(root_real) != os.path.normcase(abs_aios):
+                raise ValueError(f"aios_dir verification mismatch: {abs_aios!r}")
+            return parent_fd, parent_real, root_fd, root_real
+        except Exception:
+            os.close(root_fd)
+            raise
+    except Exception:
+        os.close(parent_fd)
+        raise
+
+
+def _ensure_state_subdirs(root_fd, root_real):
+    for dirname in state_layout.STATE_DIRS:
+        sub_fd = _traverse_dir_fds(root_fd, root_real, (dirname,), create=True)
+        os.close(sub_fd)
+
+
+def _ensure_aios_root_and_dirs(aios_dir):
+    """Safely initialize aios_dir and standard state subdirs via dir_fd traversal."""
+    parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(aios_dir, create=True)
+    try:
+        _ensure_state_subdirs(root_fd, root_real)
     finally:
         os.close(root_fd)
+        os.close(parent_fd)
 
 
 def _mutation_lock_path(aios_dir):
@@ -274,29 +389,44 @@ class _MutationLock:
     def __init__(self, aios_dir):
         self.aios_dir = aios_dir
         self.fh = None
+        self.root_fd = None
+        self.root_real = None
 
     def __enter__(self):
-        _ensure_aios_root_and_dirs(self.aios_dir)
-        lock_path = _mutation_lock_path(self.aios_dir)
-        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-        if os.path.islink(lock_path):
-            raise ValueError(f"symlink component rejected: {lock_path}")
-        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        parent_fd, parent_real, root_fd, root_real = _open_parent_and_root_fds(
+            self.aios_dir, create=True
+        )
+        lock_fd = -1
         try:
-            fd = os.open(lock_path, flags, 0o600)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValueError(f"symlink component rejected: {lock_path}") from exc
-            raise
-        try:
-            st = os.fstat(fd)
+            _ensure_state_subdirs(root_fd, root_real)
+            lock_name = ".aios.mutation.lock"
+            flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+            try:
+                lock_fd = os.open(lock_name, flags, 0o600, dir_fd=parent_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"symlink component rejected: {lock_name!r}") from exc
+                raise
+            st = os.fstat(lock_fd)
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError("mutation lock is not a regular file")
-            self.fh = os.fdopen(fd, "a+b")
-            fd = -1
+            opened_lock = _verify_fd_contained(lock_fd, parent_real, allow_root=False)
+            if os.path.normcase(opened_lock) != os.path.normcase(os.path.join(parent_real, lock_name)):
+                raise ValueError("mutation lock verification mismatch")
+            self.fh = os.fdopen(lock_fd, "a+b")
+            lock_fd = -1
+            self.root_fd = root_fd
+            self.root_real = root_real
+            root_fd = -1
+        except Exception:
+            if lock_fd >= 0:
+                os.close(lock_fd)
+            if root_fd >= 0:
+                os.close(root_fd)
+            raise
         finally:
-            if fd >= 0:
-                os.close(fd)
+            os.close(parent_fd)
+
         self.fh.seek(0)
         import fcntl
         fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
@@ -310,6 +440,10 @@ class _MutationLock:
         finally:
             if self.fh is not None:
                 self.fh.close()
+                self.fh = None
+            if self.root_fd is not None:
+                os.close(self.root_fd)
+                self.root_fd = None
         return False
 
 
@@ -381,11 +515,21 @@ def _open_and_read_verified(parent_fd, filename, root_real):
             os.close(fd)
 
 
-def _replace_at(src_dir_fd, src_name, dst_dir_fd, dst_name):
-    """Perform descriptor-relative atomic replace (or invoke test hook)."""
+def _replace_at(src_dir_fd, src_name, dst_dir_fd, dst_name, *, root_real=None):
+    """Perform descriptor-relative atomic replace; fail closed on non-test pathname fallback."""
     if _replace is os.replace:
         os.replace(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
         return
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        raise ValueError("pathname replacement fallback is disabled outside test hooks")
+    try:
+        _replace(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        return
+    except TypeError:
+        pass
+    if root_real is not None:
+        _verify_fd_contained(src_dir_fd, root_real, allow_root=False)
+        _verify_fd_contained(dst_dir_fd, root_real, allow_root=False)
     src_path = os.path.join(_opened_file_path(src_dir_fd), src_name)
     dst_path = os.path.join(_opened_file_path(dst_dir_fd), dst_name)
     _replace(src_path, dst_path)
@@ -432,17 +576,22 @@ def _event_relpath(event):
 _JOURNAL_NAME = "journal.json"
 
 
-def _recover_pending_unlocked(aios_dir):
+def _recover_pending_unlocked(aios_dir, *, root_fd=None, root_real=None):
     """Roll forward journaled batches; caller owns the mutation lock."""
     _require_posix_dirfd_primitives()
     if os.name == "nt":
         raise ValueError("descriptor-relative mutation containment is not supported on Windows")
-    if not os.path.lexists(aios_dir):
-        return
-    if os.path.islink(aios_dir):
-        raise ValueError(f"symlink component rejected: {aios_dir}")
 
-    root_fd, root_real = _open_root_fd(aios_dir)
+    owns_fds = root_fd is None
+    parent_fd = None
+    if owns_fds:
+        try:
+            parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+                aios_dir, create=False
+            )
+        except FileNotFoundError:
+            return
+
     try:
         try:
             staging_fd = _traverse_dir_fds(root_fd, root_real, (".staging",), create=False)
@@ -509,7 +658,13 @@ def _recover_pending_unlocked(aios_dir):
                                         raise ValueError(f"symlink component rejected: {tmp_name!r}")
                                     if not stat.S_ISREG(tmp_st.st_mode):
                                         raise ValueError(f"staged temp is not a regular file: {tmp_name!r}")
-                                    _replace_at(batch_fd, tmp_name, dest_parent_fd, dest_name)
+                                    _replace_at(
+                                        batch_fd,
+                                        tmp_name,
+                                        dest_parent_fd,
+                                        dest_name,
+                                        root_real=root_real,
+                                    )
                                     _fsync_dir_fd(dest_parent_fd)
                             finally:
                                 os.close(dest_parent_fd)
@@ -521,13 +676,15 @@ def _recover_pending_unlocked(aios_dir):
         finally:
             os.close(staging_fd)
     finally:
-        os.close(root_fd)
+        if owns_fds:
+            os.close(root_fd)
+            os.close(parent_fd)
 
 
 def recover_pending(aios_dir):
     """Recover pending journal batches under the shared mutation lock."""
-    with _MutationLock(aios_dir):
-        _recover_pending_unlocked(aios_dir)
+    with _MutationLock(aios_dir) as lock:
+        _recover_pending_unlocked(aios_dir, root_fd=lock.root_fd, root_real=lock.root_real)
 
 
 # ---------------------------------------------------------------------------
@@ -546,6 +703,11 @@ def _require_actor(actor):
 def _load_existing(aios_dir, rel_path=None):
     if rel_path is None:
         raise ValueError("aios_dir and rel_path are required for verified read")
+    parent_fd, _parent_real, root_fd, _root_real = _open_parent_and_root_fds(
+        aios_dir, create=False
+    )
+    os.close(root_fd)
+    os.close(parent_fd)
     return load_verified_json(aios_dir, rel_path)
 
 
@@ -559,15 +721,16 @@ def _require_committed_event(aios_dir, entity):
     _require_posix_dirfd_primitives()
     if os.name == "nt":
         raise ValueError("descriptor-relative mutation containment is not supported on Windows")
-    if not os.path.lexists(aios_dir):
+    try:
+        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+            aios_dir, create=False
+        )
+    except FileNotFoundError:
         raise StateConflictError(
             f"committed entity {entity['entity_type']} {entity['entity_id']} "
             f"has no matching integrity-bound audit event; state was tampered "
             f"with or predates M1.5")
-    if os.path.islink(aios_dir):
-        raise ValueError(f"symlink component rejected: {aios_dir}")
 
-    root_fd, root_real = _open_root_fd(aios_dir)
     try:
         try:
             events_fd = _traverse_dir_fds(root_fd, root_real, ("events",), create=False)
@@ -609,6 +772,7 @@ def _require_committed_event(aios_dir, entity):
                 os.close(events_fd)
     finally:
         os.close(root_fd)
+        os.close(parent_fd)
     raise StateConflictError(
         f"committed entity {entity['entity_type']} {entity['entity_id']} "
         f"has no matching integrity-bound audit event; state was tampered "
@@ -623,7 +787,7 @@ def commit_batch(aios_dir, payloads, precondition=None):
     no writes, which gives callers compare-and-swap semantics for the full
     read -> validate -> write sequence.
     """
-    with _MutationLock(aios_dir):
+    with _MutationLock(aios_dir) as lock:
         if precondition is not None:
             precondition(aios_dir)
 
@@ -631,79 +795,83 @@ def commit_batch(aios_dir, payloads, precondition=None):
             (_normalize_relative_parts(rel_dest), obj) for rel_dest, obj in payloads
         ]
 
-        root_fd, root_real = _open_root_fd(aios_dir)
+        root_fd = lock.root_fd
+        root_real = lock.root_real
+        staging_fd = _traverse_dir_fds(root_fd, root_real, (".staging",), create=True)
         try:
-            staging_fd = _traverse_dir_fds(root_fd, root_real, (".staging",), create=True)
+            batch_id = uuid.uuid4().hex
+            batch_name = f"batch-{batch_id}"
+            batch_fd = _traverse_dir_fds(staging_fd, root_real, (batch_name,), create=True)
+            batch_closed = False
             try:
-                batch_id = uuid.uuid4().hex
-                batch_name = f"batch-{batch_id}"
-                batch_fd = _traverse_dir_fds(staging_fd, root_real, (batch_name,), create=True)
-                batch_closed = False
-                try:
-                    ops = []
-                    for dest_parts, obj in normalized_payloads:
-                        payload = (canonical_json(obj) + "\n").encode("utf-8")
-                        tmp_name = f"{uuid.uuid4().hex}.tmp"
-                        _write_staged(batch_fd, tmp_name, payload, root_real=root_real)
-                        ops.append({
-                            "tmp": os.path.join(root_real, ".staging", batch_name, tmp_name),
-                            "tmp_name": tmp_name,
-                            "dest": os.path.join(root_real, *dest_parts),
-                            "rel_dest": "/".join(dest_parts),
-                            "dest_parts": dest_parts,
-                            "digest": _digest_bytes(payload),
-                        })
+                ops = []
+                for dest_parts, obj in normalized_payloads:
+                    payload = (canonical_json(obj) + "\n").encode("utf-8")
+                    tmp_name = f"{uuid.uuid4().hex}.tmp"
+                    _write_staged(batch_fd, tmp_name, payload, root_real=root_real)
+                    ops.append({
+                        "tmp": os.path.join(root_real, ".staging", batch_name, tmp_name),
+                        "tmp_name": tmp_name,
+                        "dest": os.path.join(root_real, *dest_parts),
+                        "rel_dest": "/".join(dest_parts),
+                        "dest_parts": dest_parts,
+                        "digest": _digest_bytes(payload),
+                    })
 
-                    journal_ops = [
-                        {
-                            "tmp": op["tmp"],
-                            "dest": op["dest"],
-                            "rel_dest": op["rel_dest"],
-                            "digest": op["digest"],
-                        }
-                        for op in ops
-                    ]
-                    _write_staged(
-                        batch_fd,
-                        _JOURNAL_NAME,
-                        canonical_json({"batch_id": batch_id, "ops": journal_ops}).encode("utf-8"),
-                        root_real=root_real,
+                journal_ops = [
+                    {
+                        "tmp": op["tmp"],
+                        "dest": op["dest"],
+                        "rel_dest": op["rel_dest"],
+                        "digest": op["digest"],
+                    }
+                    for op in ops
+                ]
+                _write_staged(
+                    batch_fd,
+                    _JOURNAL_NAME,
+                    canonical_json({"batch_id": batch_id, "ops": journal_ops}).encode("utf-8"),
+                    root_real=root_real,
+                )
+                _fsync_dir_fd(batch_fd)
+
+                for op in ops:
+                    dest_parts = op["dest_parts"]
+                    dest_name = dest_parts[-1]
+                    dest_parent_fd = _traverse_dir_fds(
+                        root_fd, root_real, dest_parts[:-1], create=True
                     )
-                    _fsync_dir_fd(batch_fd)
-
-                    for op in ops:
-                        dest_parts = op["dest_parts"]
-                        dest_name = dest_parts[-1]
-                        dest_parent_fd = _traverse_dir_fds(
-                            root_fd, root_real, dest_parts[:-1], create=True
-                        )
+                    try:
                         try:
-                            try:
-                                existing_st = os.stat(dest_name, dir_fd=dest_parent_fd, follow_symlinks=False)
-                            except FileNotFoundError:
-                                existing_st = None
-                            if existing_st is not None:
-                                if stat.S_ISLNK(existing_st.st_mode):
-                                    raise ValueError(f"symlink component rejected: {dest_name!r}")
-                                if not stat.S_ISREG(existing_st.st_mode):
-                                    raise ValueError(f"target is not a regular file: {dest_name!r}")
-                            _replace_at(batch_fd, op["tmp_name"], dest_parent_fd, dest_name)
-                            _fsync_dir_fd(dest_parent_fd)
-                        finally:
-                            os.close(dest_parent_fd)
+                            existing_st = os.stat(dest_name, dir_fd=dest_parent_fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            existing_st = None
+                        if existing_st is not None:
+                            if stat.S_ISLNK(existing_st.st_mode):
+                                raise ValueError(f"symlink component rejected: {dest_name!r}")
+                            if not stat.S_ISREG(existing_st.st_mode):
+                                raise ValueError(f"target is not a regular file: {dest_name!r}")
+                        _replace_at(
+                            batch_fd,
+                            op["tmp_name"],
+                            dest_parent_fd,
+                            dest_name,
+                            root_real=root_real,
+                        )
+                        _fsync_dir_fd(dest_parent_fd)
+                    finally:
+                        os.close(dest_parent_fd)
 
-                    os.unlink(_JOURNAL_NAME, dir_fd=batch_fd)
-                    _cleanup_batch_dir(staging_fd, batch_name, batch_fd)
-                    batch_closed = True
-                    return [op["dest"] for op in ops]
-                except Exception:
-                    if not batch_closed:
-                        os.close(batch_fd)
-                    raise
-            finally:
-                os.close(staging_fd)
+                os.unlink(_JOURNAL_NAME, dir_fd=batch_fd)
+                _cleanup_batch_dir(staging_fd, batch_name, batch_fd)
+                batch_closed = True
+                return [op["dest"] for op in ops]
+            except Exception:
+                if not batch_closed:
+                    os.close(batch_fd)
+                raise
         finally:
-            os.close(root_fd)
+            os.close(staging_fd)
 
 
 def apply_mutations(aios_dir, entities, actor, notice_factory=None):

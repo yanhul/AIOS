@@ -42,6 +42,7 @@ from .mutation import (
     _entity_relpath,
     _load_existing,
     _open_and_read_verified,
+    _open_parent_and_root_fds,
     _require_actor,
     _require_committed_event as _require_entity_event,
     canonical_json,
@@ -50,7 +51,6 @@ from .mutation import (
     validate_entity,
 )
 from .repo_paths import (
-    _open_root_fd,
     _require_posix_dirfd_primitives,
     _traverse_dir_fds,
     path_exists_contained,
@@ -116,10 +116,15 @@ def resolve_evidence(aios_dir, evidence_refs):
     seen_ids = set()
     duplicate_ids = set()
 
-    if os.path.lexists(aios_dir):
-        if os.path.islink(aios_dir):
-            raise ValueError(f"symlink component rejected: {aios_dir}")
-        root_fd, root_real = _open_root_fd(aios_dir)
+    try:
+        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+            aios_dir, create=False
+        )
+    except FileNotFoundError:
+        parent_fd = -1
+        root_fd = -1
+
+    if root_fd >= 0:
         try:
             try:
                 evidence_fd = _traverse_dir_fds(root_fd, root_real, ("evidence",), create=False)
@@ -164,6 +169,7 @@ def resolve_evidence(aios_dir, evidence_refs):
                     os.close(evidence_fd)
         finally:
             os.close(root_fd)
+            os.close(parent_fd)
 
     if duplicate_ids:
         # Ambiguous persisted identity cannot be used as verification evidence.
@@ -196,12 +202,14 @@ def _require_committed_event(aios_dir, record):
     _require_posix_dirfd_primitives()
     if os.name == "nt":
         raise ValueError("descriptor-relative verification containment is not supported on Windows")
-    if not os.path.lexists(aios_dir):
+    try:
+        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+            aios_dir, create=False
+        )
+    except FileNotFoundError:
         raise TransitionError(
             f"verification record {record['verification_id']} has no matching integrity-bound "
             f"audit event; state was tampered with or predates M2")
-    if os.path.islink(aios_dir):
-        raise ValueError(f"symlink component rejected: {aios_dir}")
 
     verification_id = record["verification_id"]
     expected_event = {
@@ -218,7 +226,6 @@ def _require_committed_event(aios_dir, record):
     }
     expected_event_id = event_identity(expected_event)
 
-    root_fd, root_real = _open_root_fd(aios_dir)
     try:
         try:
             events_fd = _traverse_dir_fds(root_fd, root_real, ("events",), create=False)
@@ -249,6 +256,7 @@ def _require_committed_event(aios_dir, record):
                 os.close(events_fd)
     finally:
         os.close(root_fd)
+        os.close(parent_fd)
     raise TransitionError(
         f"verification record {verification_id} has no matching integrity-bound "
         f"audit event; state was tampered with or predates M2")
@@ -267,12 +275,13 @@ def load_verifications(aios_dir):
         raise ValueError("descriptor-relative verification containment is not supported on Windows")
 
     out = {}
-    if not os.path.lexists(aios_dir):
+    try:
+        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+            aios_dir, create=False
+        )
+    except FileNotFoundError:
         return out
-    if os.path.islink(aios_dir):
-        raise ValueError(f"symlink component rejected: {aios_dir}")
 
-    root_fd, root_real = _open_root_fd(aios_dir)
     try:
         try:
             vdir_fd = _traverse_dir_fds(root_fd, root_real, (_VERIFICATION_DIR,), create=False)
@@ -317,6 +326,7 @@ def load_verifications(aios_dir):
             os.close(vdir_fd)
     finally:
         os.close(root_fd)
+        os.close(parent_fd)
     return out
 
 
@@ -366,9 +376,15 @@ def apply_verification(aios_dir, subject_type, subject_id, evidence_refs,
     record["identity"] = identity
 
     rel_dest = _verification_relpath(record["verification_id"])
-    if os.path.lexists(aios_dir):
-        if os.path.islink(aios_dir):
-            raise ValueError(f"symlink component rejected: {aios_dir}")
+    try:
+        parent_fd, _parent_real, root_fd, _root_real = _open_parent_and_root_fds(
+            aios_dir, create=False
+        )
+    except FileNotFoundError:
+        root_fd = -1
+    if root_fd >= 0:
+        os.close(root_fd)
+        os.close(parent_fd)
         if path_exists_contained(aios_dir, rel_dest, reject_protected=False):
             existing = _load_existing(aios_dir, rel_dest)
             if canonical_json(existing) == canonical_json(record):

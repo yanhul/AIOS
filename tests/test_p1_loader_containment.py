@@ -549,3 +549,178 @@ def test_verification_rejects_symlinked_stores(tmp_path: Path):
             "tester",
         )
     assert list(outside_dir.iterdir()) == []
+
+
+def test_mutation_lock_and_root_init_reject_symlinked_ancestor_and_root(tmp_path: Path):
+    if os.name == "nt" or not hasattr(os, "symlink"):
+        pytest.skip("POSIX dir_fd + symlink test requires POSIX")
+    from core import mutation
+
+    outside_parent = tmp_path / "outside_parent"
+    outside_parent.mkdir()
+    linked_parent = tmp_path / "linked_parent"
+    try:
+        os.symlink(outside_parent, linked_parent)
+    except OSError:
+        pytest.skip("symlink creation not permitted")
+
+    # Symlinked parent directory must be rejected before lock creation or root init
+    with pytest.raises(ValueError, match="symlink"):
+        mutation._ensure_aios_root_and_dirs(str(linked_parent / ".aios"))
+    with pytest.raises(ValueError, match="symlink"):
+        with mutation._MutationLock(str(linked_parent / ".aios")):
+            pass
+    assert not (outside_parent / ".aios.mutation.lock").exists()
+    assert not (outside_parent / ".aios").exists()
+
+    # Symlinked aios_dir itself must be rejected
+    outside_aios = tmp_path / "outside_aios"
+    outside_aios.mkdir()
+    linked_aios = tmp_path / "linked_aios"
+    os.symlink(outside_aios, linked_aios)
+    with pytest.raises(ValueError, match="symlink"):
+        mutation.commit_batch(str(linked_aios), [("decisions/D-1.json", {"id": "D-1"})])
+    with pytest.raises(ValueError, match="symlink"):
+        mutation.recover_pending(str(linked_aios))
+    assert not (tmp_path / ".aios.mutation.lock").exists()
+    assert list(outside_aios.iterdir()) == []
+
+
+def test_mutation_commit_batch_uses_retained_parent_fd_after_symlink_swap(tmp_path: Path, monkeypatch):
+    if os.name == "nt" or not hasattr(os, "symlink"):
+        pytest.skip("POSIX dir_fd + symlink race test requires POSIX")
+    import threading
+    from core import mutation
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    outside_dir = tmp_path / "outside_postopen"
+    outside_dir.mkdir()
+
+    parent_opened = threading.Event()
+    swap_done = threading.Event()
+    real_traverse = mutation._traverse_dir_fds
+
+    decisions_calls = 0
+
+    def post_open_sync_traverse(root_fd: int, root_real: str, dir_parts: tuple[str, ...], *, create: bool = False) -> int:
+        nonlocal decisions_calls
+        fd = real_traverse(root_fd, root_real, dir_parts, create=create)
+        if dir_parts == ("decisions",):
+            decisions_calls += 1
+            if decisions_calls == 2:
+                parent_opened.set()
+                assert swap_done.wait(timeout=5.0), "race test attacker thread timed out"
+        return fd
+
+    def attacker() -> None:
+        assert parent_opened.wait(timeout=5.0), "commit_batch did not open dest_parent_fd"
+        dec_dir = aios_dir / "decisions"
+        moved_dir = aios_dir / "decisions.moved"
+        os.rename(dec_dir, moved_dir)
+        os.symlink(outside_dir, dec_dir)
+        swap_done.set()
+
+    monkeypatch.setattr(mutation, "_traverse_dir_fds", post_open_sync_traverse)
+    t = threading.Thread(target=attacker, daemon=True)
+    t.start()
+    try:
+        mutation.commit_batch(
+            str(aios_dir),
+            [("decisions/DEC-POSTOPEN.json", {"entity_id": "DEC-POSTOPEN"})],
+        )
+    finally:
+        t.join(timeout=5.0)
+
+    # Outside symlink target must remain completely untouched
+    assert list(outside_dir.iterdir()) == []
+    # Operation used the already-open original directory inode
+    persisted = aios_dir / "decisions.moved" / "DEC-POSTOPEN.json"
+    assert persisted.is_file()
+    assert json.loads(persisted.read_text(encoding="utf-8")) == {"entity_id": "DEC-POSTOPEN"}
+
+
+def test_mutation_recover_pending_uses_retained_parent_fd_after_symlink_swap(tmp_path: Path, monkeypatch):
+    if os.name == "nt" or not hasattr(os, "symlink"):
+        pytest.skip("POSIX dir_fd + symlink race test requires POSIX")
+    import threading
+    from core import mutation
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    outside_dir = tmp_path / "outside_rec_postopen"
+    outside_dir.mkdir()
+
+    batch_dir = aios_dir / ".staging" / "batch-postopen001"
+    batch_dir.mkdir(parents=True)
+    payload = (mutation.canonical_json({"entity_id": "DEC-REC-POSTOPEN"}) + "\n").encode("utf-8")
+    tmp_file = batch_dir / "staged.tmp"
+    tmp_file.write_bytes(payload)
+    journal = {
+        "batch_id": "postopen001",
+        "ops": [
+            {
+                "tmp": str(tmp_file),
+                "dest": str(aios_dir / "decisions" / "DEC-REC-POSTOPEN.json"),
+                "rel_dest": "decisions/DEC-REC-POSTOPEN.json",
+                "digest": mutation._digest_bytes(payload),
+            }
+        ],
+    }
+    (batch_dir / "journal.json").write_text(mutation.canonical_json(journal), encoding="utf-8")
+
+    parent_opened = threading.Event()
+    swap_done = threading.Event()
+    real_traverse = mutation._traverse_dir_fds
+
+    decisions_calls = 0
+
+    def post_open_sync_traverse(root_fd: int, root_real: str, dir_parts: tuple[str, ...], *, create: bool = False) -> int:
+        nonlocal decisions_calls
+        fd = real_traverse(root_fd, root_real, dir_parts, create=create)
+        if dir_parts == ("decisions",):
+            decisions_calls += 1
+            if decisions_calls == 2:
+                parent_opened.set()
+                assert swap_done.wait(timeout=5.0), "race test attacker thread timed out"
+        return fd
+
+    def attacker() -> None:
+        assert parent_opened.wait(timeout=5.0), "recover_pending did not open dest_parent_fd"
+        dec_dir = aios_dir / "decisions"
+        moved_dir = aios_dir / "decisions.moved"
+        os.rename(dec_dir, moved_dir)
+        os.symlink(outside_dir, dec_dir)
+        swap_done.set()
+
+    monkeypatch.setattr(mutation, "_traverse_dir_fds", post_open_sync_traverse)
+    t = threading.Thread(target=attacker, daemon=True)
+    t.start()
+    try:
+        mutation.recover_pending(str(aios_dir))
+    finally:
+        t.join(timeout=5.0)
+
+    assert list(outside_dir.iterdir()) == []
+    persisted = aios_dir / "decisions.moved" / "DEC-REC-POSTOPEN.json"
+    assert persisted.is_file()
+    assert json.loads(persisted.read_text(encoding="utf-8")) == {"entity_id": "DEC-REC-POSTOPEN"}
+
+
+def test_mutation_replace_at_disables_pathname_fallback_outside_pytest(tmp_path: Path, monkeypatch):
+    from core import mutation
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    called = []
+
+    def custom_replace(src, dst):
+        called.append((src, dst))
+
+    monkeypatch.setattr(mutation, "_replace", custom_replace)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    with pytest.raises(ValueError, match="pathname replacement fallback is disabled"):
+        mutation.commit_batch(str(aios_dir), [("decisions/DEC-NOFALLBACK.json", {"id": "1"})])
+    assert called == []
+    assert not (aios_dir / "decisions" / "DEC-NOFALLBACK.json").exists()
