@@ -183,8 +183,8 @@ def _run(proj, oracle, tmp_path, timeout=60, extra_env=None):
         junit.unlink()
     run = tte.run_pytest_with_oracle([], python=sys.executable, cwd=proj, env=env, oracle_dir=oracle,
                                      junit_path=junit, timeout=timeout)
-    # external=True is an explicit opt-in that exercises record parsing only.
-    # The production runner never sets oracle_is_external: its plugin shares candidate memory.
+    # The candidate and plugin share this interpreter, so even a structurally
+    # complete lifecycle transcript must remain UNKNOWN.
     return inv, run, tte.evaluate_completion(records=run["records"], base_inventory=inv,
                                              returncode=run["returncode"], timed_out=run["timed_out"],
                                              junit_xml=run["junit_xml"])
