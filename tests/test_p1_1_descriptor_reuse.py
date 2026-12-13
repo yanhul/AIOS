@@ -53,4 +53,6 @@ def test_verification_replay_uses_one_root_descriptor_for_exists_record_and_even
     )
 
     assert replay["replayed"] is True
-    assert calls == [str(root)]
+    # resolve_evidence opens once, then replay checks existence, record, and
+    # event against its own single descriptor (without further pathname opens).
+    assert calls == [str(root), str(root)]
