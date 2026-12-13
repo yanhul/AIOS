@@ -156,8 +156,10 @@ def test_public_trust_anchors_are_not_classified_as_secrets():
         "AIOS_GATEWAY_RETRY_PUBLIC_KEYS": '{"keys":{"retry":"public-key"}}',
     }
     child = child_process_environment(public)
-    assert child["AIOS_AUTHORITY_TRUSTED_KEYS"] == public["AIOS_AUTHORITY_TRUSTED_KEYS"]
-    assert child["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"] == public["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"]
+    # Trust anchors are public data, not secrets, but are deliberately withheld
+    # from generic child processes. A caller must scope them explicitly.
+    assert "AIOS_AUTHORITY_TRUSTED_KEYS" not in child
+    assert "AIOS_GATEWAY_RETRY_PUBLIC_KEYS" not in child
     assert not is_sensitive_env_key("AIOS_AUTHORITY_TRUSTED_KEYS")
     assert not is_sensitive_env_key("AIOS_GATEWAY_RETRY_PUBLIC_KEYS")
 
