@@ -170,8 +170,9 @@ def is_protected_relative_path(parts: tuple[str, ...]) -> bool:
         return True
     if name.startswith("test_") or name.endswith("_test.py"):
         return True
-    if any(p.startswith(".") for p in lowered):
-        return True
+    # Hidden paths are not inherently sensitive. Protect known control/state
+    # directories and credential/config files explicitly above while allowing
+    # ordinary repository dotfiles such as .editorconfig and .gitignore.
     return False
 
 
@@ -313,6 +314,9 @@ def open_verified_readonly(
             root_real = os.path.realpath(trusted_root)
         except OSError as exc:
             raise ValueError("invalid trusted root") from exc
+        # Reject symlink components before opening the target. Descriptor
+        # containment below remains mandatory to catch escapes after open.
+        _assert_no_symlinks(Path(root_real), parts)
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
         fd = os.open(os.path.join(root_real, *parts), flags)
         try:
