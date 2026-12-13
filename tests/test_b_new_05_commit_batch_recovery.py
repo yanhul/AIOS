@@ -152,3 +152,92 @@ def test_b_new_05_commit_batch_blocks_mutation_and_cleans_up_lock_on_recovery_fa
     assert len(captured_locks) == 1
     assert captured_locks[0].fh is None
     assert captured_locks[0].root_fd is None
+
+
+def test_b_new_05_commit_batch_blocks_on_diverging_committed_file_during_recovery(
+    tmp_path: Path, monkeypatch
+):
+    if os.name == "nt":
+        pytest.skip("POSIX dir_fd and fcntl lock tests require POSIX")
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+
+    _batch_dir, pending_dest = _stage_pending_batch(
+        aios_dir, "diverge01", "decisions/DEC-DIVERGE.json", {"entity_id": "DEC-DIVERGE", "v": 1}
+    )
+    pending_dest.write_text('{"entity_id":"DEC-DIVERGE","v":999}\n', encoding="utf-8")
+
+    captured_locks: list[mutation._MutationLock] = []
+    real_enter = mutation._MutationLock.__enter__
+
+    def spy_enter(self):
+        lock = real_enter(self)
+        captured_locks.append(lock)
+        return lock
+
+    monkeypatch.setattr(mutation._MutationLock, "__enter__", spy_enter)
+
+    precondition_called = False
+
+    def precondition(_root: str) -> None:
+        nonlocal precondition_called
+        precondition_called = True
+
+    with pytest.raises(mutation.StateConflictError, match="diverges from journal"):
+        mutation.commit_batch(
+            str(aios_dir),
+            [("decisions/DEC-AFTER-DIVERGE.json", {"entity_id": "DEC-AFTER-DIVERGE"})],
+            precondition=precondition,
+        )
+
+    assert precondition_called is False
+    assert not (aios_dir / "decisions" / "DEC-AFTER-DIVERGE.json").exists()
+    assert not _is_lock_held(aios_dir)
+    assert len(captured_locks) == 1
+    assert captured_locks[0].fh is None
+    assert captured_locks[0].root_fd is None
+
+
+def test_b_new_05_commit_batch_cleans_up_lock_when_precondition_rejects_after_recovery(
+    tmp_path: Path, monkeypatch
+):
+    if os.name == "nt":
+        pytest.skip("POSIX dir_fd and fcntl lock tests require POSIX")
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+
+    pending_obj = {"entity_id": "DEC-PRE-ABORT", "status": "recovered"}
+    batch_dir, pending_dest = _stage_pending_batch(
+        aios_dir, "preabort01", "decisions/DEC-PRE-ABORT.json", pending_obj
+    )
+
+    captured_locks: list[mutation._MutationLock] = []
+    real_enter = mutation._MutationLock.__enter__
+
+    def spy_enter(self):
+        lock = real_enter(self)
+        captured_locks.append(lock)
+        return lock
+
+    monkeypatch.setattr(mutation._MutationLock, "__enter__", spy_enter)
+
+    def rejecting_precondition(root: str) -> None:
+        assert Path(root, "decisions", "DEC-PRE-ABORT.json").is_file()
+        assert not batch_dir.exists()
+        raise mutation.StateConflictError("precondition rejected after recovery")
+
+    with pytest.raises(mutation.StateConflictError, match="precondition rejected"):
+        mutation.commit_batch(
+            str(aios_dir),
+            [("decisions/DEC-ABORTED.json", {"entity_id": "DEC-ABORTED"})],
+            precondition=rejecting_precondition,
+        )
+
+    assert json.loads(pending_dest.read_text(encoding="utf-8")) == pending_obj
+    assert not (aios_dir / "decisions" / "DEC-ABORTED.json").exists()
+    assert not _is_lock_held(aios_dir)
+    assert len(captured_locks) == 1
+    assert captured_locks[0].fh is None
+    assert captured_locks[0].root_fd is None

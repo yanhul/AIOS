@@ -27,13 +27,15 @@ def test_b_new_03_skips_malformed_event_filenames_and_accepts_valid_event(tmp_pa
     valid_event_text = event_files[0].read_text(encoding="utf-8")
 
     # Include malformed filenames that sort before and after EVT-... as well as
-    # unrelated or corrupt JSON files. Matching payloads in malformed filenames
-    # force the parser to reach filename validation (where split("-", 2)[1]
-    # previously raised IndexError on orphan.json).
+    # unrelated, non-dict, or corrupt JSON files. Matching payloads in malformed
+    # filenames force the parser to reach filename validation (where
+    # split("-", 2)[1] previously raised IndexError on orphan.json).
     (events_dir / "00orphan.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "00-onehyphen.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "00-badprefix-123.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "00_corrupt.json").write_text("{not valid json", encoding="utf-8")
+    (events_dir / "00_list.json").write_text("[]", encoding="utf-8")
+    (events_dir / "00_null.json").write_text("null", encoding="utf-8")
     (events_dir / "00_unrelated.json").write_text('{"kind": "other"}', encoding="utf-8")
     (events_dir / "orphan.json").write_text(valid_event_text, encoding="utf-8")
 
@@ -71,6 +73,7 @@ def test_b_new_03_malformed_event_filenames_alone_fail_closed(tmp_path: Path):
     (events_dir / "NOTEVT-20260101T000000Z-abc.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "EVT-20260101T000000Z-wrongid.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "corrupt.json").write_text("{broken", encoding="utf-8")
+    (events_dir / "list.json").write_text("[1, 2, 3]", encoding="utf-8")
     (events_dir / "unrelated.json").write_text('{"unrelated": true}', encoding="utf-8")
 
     with pytest.raises(verification.TransitionError):
