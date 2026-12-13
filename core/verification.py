@@ -419,6 +419,17 @@ def apply_verification(aios_dir, subject_type, subject_id, evidence_refs,
                 finally:
                     os.close(vdir_fd)
             if exists:
+                replay_resolved, replay_unresolved = resolve_evidence(
+                    aios_dir, refs, root_fd=root_fd, root_real=root_real
+                )
+                replay_snapshot = canonical_json({
+                    "resolved": replay_resolved,
+                    "unresolved": replay_unresolved,
+                })
+                if replay_snapshot != evidence_snapshot:
+                    raise TransitionError(
+                        "evidence store changed during verification replay; refusing to accept"
+                    )
                 existing = _load_existing(
                     aios_dir, rel_dest, root_fd=root_fd, root_real=root_real
                 )
