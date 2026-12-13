@@ -159,7 +159,7 @@ def resolve_evidence(aios_dir, evidence_refs):
                                     raise MutationError(
                                         f"EVIDENCE {eid} is not stored at its canonical path"
                                     )
-                                _require_entity_event(aios_dir, ent)
+                                _require_entity_event(aios_dir, ent, root_fd=root_fd, root_real=root_real)
                             except (MutationError, OSError, json.JSONDecodeError):
                                 # Malformed, forged, relocated, or receipt-less evidence is
                                 # never resolvable authority.
@@ -198,18 +198,22 @@ def _verification_relpath(verification_id):
     return os.path.join(_VERIFICATION_DIR, verification_id + ".json")
 
 
-def _require_committed_event(aios_dir, record):
+def _require_committed_event(aios_dir, record, *, root_fd=None, root_real=None):
+    """Require the paired event beneath the same verified root as its record."""
     _require_posix_dirfd_primitives()
     if os.name == "nt":
         raise ValueError("descriptor-relative verification containment is not supported on Windows")
-    try:
-        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
-            aios_dir, create=False
-        )
-    except FileNotFoundError:
-        raise TransitionError(
-            f"verification record {record['verification_id']} has no matching integrity-bound "
-            f"audit event; state was tampered with or predates M2")
+    owns_root = root_fd is None
+    parent_fd = None
+    if owns_root:
+        try:
+            parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+                aios_dir, create=False
+            )
+        except FileNotFoundError:
+            raise TransitionError(
+                f"verification record {record['verification_id']} has no matching integrity-bound "
+                "audit event; state was tampered with or predates M2")
 
     verification_id = record["verification_id"]
     expected_event = {
@@ -249,8 +253,6 @@ def _require_committed_event(aios_dir, record):
                         continue
                     if ev.get("event_id") != expected_event_id:
                         continue
-                    # Ignore unrelated or malformed event filenames; directory
-                    # contents are not trusted input and must never crash replay.
                     name_parts = os.path.basename(fn).split("-", 2)
                     if (
                         len(name_parts) != 3
@@ -262,11 +264,12 @@ def _require_committed_event(aios_dir, record):
             finally:
                 os.close(events_fd)
     finally:
-        os.close(root_fd)
-        os.close(parent_fd)
+        if owns_root:
+            os.close(root_fd)
+            os.close(parent_fd)
     raise TransitionError(
         f"verification record {verification_id} has no matching integrity-bound "
-        f"audit event; state was tampered with or predates M2")
+        "audit event; state was tampered with or predates M2")
 
 
 def load_verifications(aios_dir):
@@ -327,7 +330,7 @@ def load_verifications(aios_dir):
                     raise TransitionError(
                         f"duplicate persisted verification identity {verification_id!r}"
                     )
-                _require_committed_event(aios_dir, rec)
+                _require_committed_event(aios_dir, rec, root_fd=root_fd, root_real=root_real)
                 out[verification_id] = rec
         finally:
             os.close(vdir_fd)
