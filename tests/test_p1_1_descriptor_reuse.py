@@ -30,6 +30,7 @@ def test_load_verifications_checks_record_and_event_on_one_root_descriptor(tmp_p
         return real_open(*args, **kwargs)
 
     monkeypatch.setattr(mutation, "_open_parent_and_root_fds", counted_open)
+    monkeypatch.setattr(verification, "_open_parent_and_root_fds", counted_open)
     loaded = verification.load_verifications(str(root))
 
     assert len(loaded) == 1
@@ -48,6 +49,7 @@ def test_verification_replay_uses_one_root_descriptor_for_exists_record_and_even
         return real_open(*args, **kwargs)
 
     monkeypatch.setattr(mutation, "_open_parent_and_root_fds", counted_open)
+    monkeypatch.setattr(verification, "_open_parent_and_root_fds", counted_open)
     replay = verification.apply_verification(
         str(root), "DECISION", "D-1", [], "tester"
     )
