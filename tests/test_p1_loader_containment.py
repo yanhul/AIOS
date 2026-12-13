@@ -767,3 +767,45 @@ def test_mutation_lock_closes_resources_when_flock_fails(tmp_path: Path, monkeyp
     with pytest.raises(OSError):
         os.fstat(captured_root_fds[0])
 
+
+
+def test_repo_paths_allows_safe_dotfiles_but_keeps_explicit_protections(tmp_path: Path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".editorconfig").write_text("root = true\\n", encoding="utf-8")
+    (root / ".gitignore").write_text("*.pyc\\n", encoding="utf-8")
+
+    assert repo_paths.resolve_contained_path(root, ".editorconfig") == (root / ".editorconfig").resolve()
+    assert repo_paths.resolve_contained_path(root, ".gitignore") == (root / ".gitignore").resolve()
+
+    for protected in (".git/config", ".github/workflows/ci.yml", ".aios/state.json", ".env", ".env.local"):
+        with pytest.raises(ValueError, match="protected"):
+            repo_paths.resolve_contained_path(root, protected)
+
+
+def test_windows_read_checks_symlink_components_before_open(tmp_path: Path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "safe.json"
+    target.write_text('{"ok": true}', encoding="utf-8")
+
+    order = []
+    real_open = os.open
+    real_verify = repo_paths._verify_fd_contained
+
+    def check_symlinks(root_real, parts):
+        order.append("symlink-check")
+        return None
+
+    def tracked_open(path, flags, *args, **kwargs):
+        order.append("open")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(repo_paths.os, "name", "nt")
+    monkeypatch.setattr(repo_paths, "_assert_no_symlinks", check_symlinks)
+    monkeypatch.setattr(repo_paths, "_verify_fd_contained", lambda *a, **k: str(target))
+    monkeypatch.setattr(repo_paths.os, "open", tracked_open)
+    fd = repo_paths.open_verified_readonly(root, "safe.json")
+    os.close(fd)
+
+    assert order[:2] == ["symlink-check", "open"]
