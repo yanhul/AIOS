@@ -564,14 +564,21 @@ def test_mutation_lock_and_root_init_reject_symlinked_ancestor_and_root(tmp_path
     except OSError:
         pytest.skip("symlink creation not permitted")
 
-    # Symlinked parent directory must be rejected before lock creation or root init
-    with pytest.raises(ValueError, match="symlink"):
-        mutation._ensure_aios_root_and_dirs(str(linked_parent / ".aios"))
-    with pytest.raises(ValueError, match="symlink"):
-        with mutation._MutationLock(str(linked_parent / ".aios")):
-            pass
-    assert not (outside_parent / ".aios.mutation.lock").exists()
-    assert not (outside_parent / ".aios").exists()
+    # A trusted workspace may be reached through a legitimate symlinked
+    # ancestor. Resolve that parent once, while retaining no-follow checks
+    # for the AIOS root and all descendants.
+    aios_via_link = linked_parent / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_via_link))
+    assert (outside_parent / ".aios" / "events").is_dir()
+    with mutation._MutationLock(str(aios_via_link)):
+        pass
+    mutation.commit_batch(
+        str(aios_via_link),
+        [("decisions/DEC-ANCESTOR.json", {"entity_id": "DEC-ANCESTOR"})],
+    )
+    mutation.recover_pending(str(aios_via_link))
+    assert (outside_parent / ".aios" / "decisions" / "DEC-ANCESTOR.json").is_file()
+    assert (outside_parent / ".aios.mutation.lock").is_file()
 
     # Symlinked aios_dir itself must be rejected
     outside_aios = tmp_path / "outside_aios"
