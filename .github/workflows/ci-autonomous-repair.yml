@@ -147,6 +147,7 @@ jobs:
           retention-days: 7
 
   apply1:
+    if: false
     needs: propose1
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -230,8 +231,8 @@ jobs:
           retention-days: 7
 
   propose2:
+    if: false
     needs: apply1
-    if: ${{ needs.apply1.outputs.status == 'FAIL' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -272,6 +273,7 @@ jobs:
           retention-days: 7
 
   apply2:
+    if: false
     needs: propose2
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -349,8 +351,8 @@ jobs:
           retention-days: 7
 
   propose3:
+    if: false
     needs: apply2
-    if: ${{ needs.apply2.outputs.status == 'FAIL' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -391,6 +393,7 @@ jobs:
           retention-days: 7
 
   apply3:
+    if: false
     needs: propose3
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -472,12 +475,8 @@ jobs:
           retention-days: 7
 
   publish:
+    if: false
     needs: [apply1, apply2, apply3]
-    if: >-
-      ${{ always() && !cancelled() &&
-          (needs.apply1.outputs.status == 'PASS' ||
-           needs.apply2.outputs.status == 'PASS' ||
-           needs.apply3.outputs.status == 'PASS') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

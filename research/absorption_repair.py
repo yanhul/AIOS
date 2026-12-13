@@ -1,6 +1,7 @@
 """Bounded re-verification; stale or missing current-run proof is BLOCKED."""
 from __future__ import annotations
 import hashlib, json, os, subprocess, sys
+from core.process_env import child_process_environment
 from pathlib import Path
 
 if not __package__:  # run as a script: make the repository's core importable

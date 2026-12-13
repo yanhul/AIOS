@@ -114,3 +114,50 @@ def test_snapshot_replace_fsyncs_parent_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(state_store, "_fsync_parent_dir", checked_fsync_parent)
     store._write_snapshot({"status": "RUNNING"})
     assert calls == [snapshot]
+
+
+# F-15: a snapshot that no WAL record vouches for must not be trusted.
+def test_load_refuses_snapshot_without_wal_record(tmp_path):
+    import json
+    snapshot = tmp_path / "state.json"
+    snapshot.write_text(json.dumps({"step": 99, "status": "COMPLETED"}), encoding="utf-8")
+    store = WalStateStore(str(snapshot), str(tmp_path / "wal.jsonl"))
+    with pytest.raises(DurableWalIntegrityError):
+        store.load()
+
+
+def test_load_namespace_refuses_memory_snapshot_without_wal_record(tmp_path):
+    import json
+    store = WalStateStore(str(tmp_path / "state.json"), str(tmp_path / "wal.jsonl"))
+    (tmp_path / "state.memory.json").write_text(json.dumps([{"forged": True}]), encoding="utf-8")
+    with pytest.raises(DurableWalIntegrityError):
+        store.load_namespace("memory", default=[])
+
+
+def test_load_with_neither_snapshot_nor_wal_is_empty(tmp_path):
+    store = WalStateStore(str(tmp_path / "state.json"), str(tmp_path / "wal.jsonl"))
+    assert store.load() is None
+    assert store.load_namespace("memory", default=[]) == []
+
+def test_wal_append_repairs_complete_record_missing_final_newline(tmp_path):
+    snapshot = tmp_path / "state.json"
+    wal_path = tmp_path / "wal.jsonl"
+    store = WalStateStore(str(snapshot), str(wal_path))
+    first = {"step": 1, "status": "RUNNING", "history": []}
+    second = {"step": 2, "status": "RUNNING", "history": [{"step": 2}]}
+
+    store.save(first)
+    raw = wal_path.read_bytes()
+    assert raw.endswith(b"\n")
+    wal_path.write_bytes(raw[:-1])
+
+    # The final record is checksum-valid, but its JSONL delimiter was torn.
+    assert store.wal.replay().records[-1]["payload"]["state"] == first
+    store.save(second)
+
+    replay = store.wal.replay()
+    assert len(replay.records) == 2
+    assert replay.records[0]["payload"]["state"] == first
+    assert replay.records[1]["payload"]["state"] == second
+    assert store.load() == second
+

@@ -287,7 +287,8 @@ def test_isolated_run_returns_only_signed_receipt_and_public_material():
                               contract_id=auth["contract_id"], permit_id=auth["permit_id"], attempt_id="a-1",
                               provider="minimind", provider_operation_id=result.provider_operation_id,
                               outcome=result.outcome, observation=result.observation,
-                              issued_at=auth["issued_at"], expires_at=auth["expires_at"])
+                              issued_at=auth["issued_at"], expires_at=auth["expires_at"],
+                              store_id=_effect().get("store_id"))
     ring.verify("minimind", auth["key_id"], auth["signature"], payload)
     blob = json.dumps({"obs": result.observation, "auth": auth})
     assert "PRIVATE KEY" not in blob and fx["key_path"] not in blob

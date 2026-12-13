@@ -166,7 +166,7 @@ def test_overlong_validity_window_rejected_even_if_signed(tmp_path):
                                  contract_id=effect["contract_id"], permit_id=effect["permit_id"],
                                  attempt_id=obs["attempt_id"], provider=PROVIDER, provider_operation_id="op-1",
                                  outcome="OBSERVED_SUCCESS", observation=obs["observation"],
-                                 issued_at=T0, expires_at=auth["expires_at"])
+                                 issued_at=T0, expires_at=auth["expires_at"], store_id=effect["store_id"])
     auth["signature"] = provider_receipt_signature(SECRETS[PROVIDER].encode(), body)
     _rejected(tmp_path, effect, {**obs, "authentication": auth}, match="validity window", now=T0 + 1)
 
