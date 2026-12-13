@@ -724,3 +724,46 @@ def test_mutation_replace_at_disables_pathname_fallback_outside_pytest(tmp_path:
         mutation.commit_batch(str(aios_dir), [("decisions/DEC-NOFALLBACK.json", {"id": "1"})])
     assert called == []
     assert not (aios_dir / "decisions" / "DEC-NOFALLBACK.json").exists()
+
+
+def test_mutation_lock_closes_resources_when_flock_fails(tmp_path: Path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("POSIX flock test requires POSIX")
+    import fcntl
+    from core import mutation
+
+    aios_dir = tmp_path / ".aios"
+    captured_root_fds = []
+    captured_handles = []
+    real_open_parent_and_root = mutation._open_parent_and_root_fds
+    real_fdopen = os.fdopen
+
+    def capture_root_fd(*args, **kwargs):
+        result = real_open_parent_and_root(*args, **kwargs)
+        captured_root_fds.append(result[2])
+        return result
+
+    def capture_fdopen(*args, **kwargs):
+        handle = real_fdopen(*args, **kwargs)
+        captured_handles.append(handle)
+        return handle
+
+    def fail_flock(*args, **kwargs):
+        raise OSError("injected flock failure")
+
+    monkeypatch.setattr(mutation, "_open_parent_and_root_fds", capture_root_fd)
+    monkeypatch.setattr(mutation.os, "fdopen", capture_fdopen)
+    monkeypatch.setattr(fcntl, "flock", fail_flock)
+
+    lock = mutation._MutationLock(str(aios_dir))
+    with pytest.raises(OSError, match="injected flock failure"):
+        lock.__enter__()
+
+    assert lock.fh is None
+    assert lock.root_fd is None
+    assert len(captured_handles) == 1
+    assert captured_handles[0].closed
+    assert len(captured_root_fds) == 1
+    with pytest.raises(OSError):
+        os.fstat(captured_root_fds[0])
+
