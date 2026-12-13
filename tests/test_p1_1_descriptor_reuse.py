@@ -84,3 +84,44 @@ def test_apply_verification_revalidates_evidence_on_commit_root_descriptor(
     assert descriptor_args[0] is None
     assert isinstance(descriptor_args[1], int)
     assert descriptor_args[1] >= 0
+
+
+def test_apply_verification_blocks_if_evidence_root_changes_before_commit(tmp_path, monkeypatch):
+    root = tmp_path / ".aios"
+    backup = tmp_path / ".aios-original"
+    mutation._ensure_aios_root_and_dirs(str(root))
+    evidence = {
+        "entity_type": "EVIDENCE",
+        "entity_id": "EV-991",
+        "statement": "persisted evidence for root binding",
+        "status": "OBSERVED",
+        "source_file": "evidence/EVIDENCE_REGISTER.md",
+        "source_line": 9,
+        "source_text": "| EV-991 | persisted evidence | OBSERVED |",
+        "classification": "EVIDENCE",
+        "imported_at": "2026-08-23T00:00:00Z",
+        "snapshot_id": "SNAP-TEST0001",
+    }
+    mutation.apply_mutations(str(root), [evidence], "test:p1.1")
+    real_resolve = verification.resolve_evidence
+    calls = 0
+
+    def resolve_then_replace(aios_dir, refs, *, root_fd=None, root_real=None):
+        nonlocal calls
+        result = real_resolve(
+            aios_dir, refs, root_fd=root_fd, root_real=root_real
+        )
+        calls += 1
+        if calls == 1:
+            root.rename(backup)
+            mutation._ensure_aios_root_and_dirs(str(root))
+        return result
+
+    monkeypatch.setattr(verification, "resolve_evidence", resolve_then_replace)
+    with pytest.raises(verification.TransitionError, match="evidence store changed"):
+        verification.apply_verification(
+            str(root), "DECISION", "D-991",
+            [["EVIDENCE", "EV-991"]], "tester"
+        )
+    assert calls == 2
+    assert not (root / "verifications").exists() or not list((root / "verifications").glob("*.json"))
