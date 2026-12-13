@@ -722,36 +722,48 @@ def _require_actor(actor):
     return actor
 
 
-def _load_existing(aios_dir, rel_path=None):
+def _load_existing(aios_dir, rel_path=None, *, root_fd=None, root_real=None):
+    """Load JSON beneath an already verified root descriptor when supplied."""
     if rel_path is None:
         raise ValueError("aios_dir and rel_path are required for verified read")
-    parent_fd, _parent_real, root_fd, _root_real = _open_parent_and_root_fds(
-        aios_dir, create=False
-    )
-    os.close(root_fd)
-    os.close(parent_fd)
-    return load_verified_json(aios_dir, rel_path)
-
-
-def _require_committed_event(aios_dir, entity):
-    """Require the complete entity-import event to match persisted entity data.
-
-    A matching ID/status/snapshot is insufficient: a tampered statement or
-    source location must not borrow an unrelated valid receipt. The event's
-    content-derived identity and canonical filename are checked as well.
-    """
-    _require_posix_dirfd_primitives()
-    if os.name == "nt":
-        raise ValueError("descriptor-relative mutation containment is not supported on Windows")
-    try:
+    parts = _normalize_relative_parts(rel_path)
+    owns_root = root_fd is None
+    parent_fd = None
+    if owns_root:
         parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
             aios_dir, create=False
         )
-    except FileNotFoundError:
-        raise StateConflictError(
-            f"committed entity {entity['entity_type']} {entity['entity_id']} "
-            f"has no matching integrity-bound audit event; state was tampered "
-            f"with or predates M1.5")
+    try:
+        target_parent_fd = _traverse_dir_fds(
+            root_fd, root_real, parts[:-1], create=False
+        )
+        try:
+            raw = _open_and_read_verified(target_parent_fd, parts[-1], root_real)
+            return json.loads(raw.decode("utf-8"))
+        finally:
+            os.close(target_parent_fd)
+    finally:
+        if owns_root:
+            os.close(root_fd)
+            os.close(parent_fd)
+
+def _require_committed_event(aios_dir, entity, *, root_fd=None, root_real=None):
+    """Require the complete entity-import event beneath one verified root."""
+    _require_posix_dirfd_primitives()
+    if os.name == "nt":
+        raise ValueError("descriptor-relative mutation containment is not supported on Windows")
+    owns_root = root_fd is None
+    parent_fd = None
+    if owns_root:
+        try:
+            parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+                aios_dir, create=False
+            )
+        except FileNotFoundError:
+            raise StateConflictError(
+                f"committed entity {entity['entity_type']} {entity['entity_id']} "
+                "has no matching integrity-bound audit event; state was tampered "
+                "with or predates M1.5")
 
     try:
         try:
@@ -793,13 +805,13 @@ def _require_committed_event(aios_dir, entity):
             finally:
                 os.close(events_fd)
     finally:
-        os.close(root_fd)
-        os.close(parent_fd)
+        if owns_root:
+            os.close(root_fd)
+            os.close(parent_fd)
     raise StateConflictError(
         f"committed entity {entity['entity_type']} {entity['entity_id']} "
-        f"has no matching integrity-bound audit event; state was tampered "
-        f"with or predates M1.5")
-
+        "has no matching integrity-bound audit event; state was tampered "
+        "with or predates M1.5")
 
 def commit_batch(aios_dir, payloads, precondition=None):
     """Single shared atomic commit engine under the mutation lock.
