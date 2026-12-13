@@ -351,6 +351,10 @@ def apply_verification(aios_dir, subject_type, subject_id, evidence_refs,
         raise VerificationError("reason must be a string")
 
     resolved, unresolved = resolve_evidence(aios_dir, refs)
+    evidence_snapshot = canonical_json({
+        "resolved": resolved,
+        "unresolved": unresolved,
+    })
     if refs and not unresolved:
         outcome = OUTCOME_VERIFIED
         detail = (f"all {len(refs)} evidence reference(s) resolve to "
@@ -450,11 +454,27 @@ def apply_verification(aios_dir, subject_type, subject_id, evidence_refs,
         "EVT-%s-%s.json" % (
             datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
             event_identity(event)))
+    def _verify_evidence_snapshot(root_fd, root_real):
+        # Re-resolve against the exact root descriptor that commit_batch will
+        # write through. A root-path replacement between initial resolution
+        # and commit must not mix evidence from one store with a record in another.
+        current_resolved, current_unresolved = resolve_evidence(
+            aios_dir, refs, root_fd=root_fd, root_real=root_real
+        )
+        current_snapshot = canonical_json({
+            "resolved": current_resolved,
+            "unresolved": current_unresolved,
+        })
+        if current_snapshot != evidence_snapshot:
+            raise TransitionError(
+                "evidence store changed during verification; refusing to persist"
+            )
+
     commit_batch(aios_dir, [
         (rel_dest, record),
         (rel_event, {**event, "timestamp_utc": datetime.datetime.now(
             datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "event_id": event_identity(event)}),
-    ])
+    ], root_precondition=_verify_evidence_snapshot)
     return {"outcome": outcome, "verification_id": record["verification_id"],
             "replayed": False, "event_file": os.path.basename(rel_event)}
