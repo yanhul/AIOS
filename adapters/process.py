@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from core.runtime import ProviderReceipt
+from core.provider_authority import provider_signing_environment
 
 from adapters.bounded_process import OutputLimitExceeded, output_limit_error, run_bounded, timeout_error
 
@@ -51,6 +52,7 @@ class SubprocessAdapter:
                 timeout=self.timeout_seconds,
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_stderr_bytes,
+                env={**child_process_environment(), **provider_signing_environment(self.name)},
             )
         except subprocess.TimeoutExpired as exc:
             raise timeout_error("provider timed out", exc) from exc
