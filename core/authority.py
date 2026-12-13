@@ -338,5 +338,3 @@ def authorize(aios_dir, contract_id, permit_id, verifier=None):
 __all__ = ["AUTHORITY_ATTESTATION_SECRET_ENV", "register_process_signer", "persist_contract", "persist_permit",
            "persist_attestation", "load_contract", "load_permit", "load_attestation", "load_permit_lifecycle",
            "revoke_permit", "authorize"]
-__all__ = ["AUTHORITY_ATTESTATION_SECRET_ENV", "persist_contract", "persist_permit",
-           "persist_attestation", "load_contract", "load_permit", "load_attestation", "authorize"]

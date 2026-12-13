@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from core.process_env import child_process_environment
+from core.repo_paths import PROTECTED_FILES, resolve_contained_path, write_verified_text
 from typing import Mapping, Protocol, Sequence
 
 
@@ -55,11 +56,7 @@ class AgentRepairWorker:
     """
 
     _DENIED_PREFIXES = (".git/", ".github/workflows/", ".aios/", "secrets/", "tests/", "test/")
-    _DENIED_FILES = frozenset({
-        ".env", ".env.local", ".env.production", "credentials.json",
-        "conftest.py", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg",
-        "noxfile.py", "sitecustomize.py", "usercustomize.py", "pytest_plugins.py", ".coveragerc",
-    })
+    _DENIED_FILES = PROTECTED_FILES
 
     def __init__(
         self,
@@ -96,32 +93,10 @@ class AgentRepairWorker:
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def _safe_path(self, raw: str) -> Path:
-        if not isinstance(raw, str) or not raw.strip():
-            raise RepairWorkerError("patch path must be a non-empty string")
-        if "\x00" in raw:
-            raise RepairWorkerError("patch path contains NUL")
-        path = raw.replace("\\", "/")
-        normalized = Path(path)
-        if path.startswith("/") or path.startswith("../") or "/../" in path:
-            raise RepairWorkerError(f"patch path escapes repository: {raw!r}")
-        if normalized.is_absolute() or ".." in normalized.parts:
-            raise RepairWorkerError(f"patch path escapes repository: {raw!r}")
-        parts = tuple(part.lower() for part in normalized.parts)
-        name = normalized.name.lower()
-        test_code = ("tests" in parts or "test" in parts or name.startswith("test_")
-                     or name.endswith("_test.py"))
-        if test_code or name in self._DENIED_FILES or any(
-            path == prefix.rstrip("/") or path.startswith(prefix) for prefix in self._DENIED_PREFIXES
-        ):
-            raise RepairWorkerError(f"patch path is protected: {raw!r}")
-        target = (self.root / normalized).resolve()
         try:
-            target.relative_to(self.root)
+            return resolve_contained_path(self.root, raw, reject_protected=True)
         except ValueError as exc:
-            raise RepairWorkerError(f"patch path escapes repository: {raw!r}") from exc
-        if target.exists() and target.is_symlink():
-            raise RepairWorkerError(f"refusing to overwrite symlink: {raw!r}")
-        return target
+            raise RepairWorkerError(str(exc)) from exc
 
     def _git(self, *args: str) -> str:
         proc = subprocess.run(("git", *args), cwd=self.root, text=True, capture_output=True,
@@ -179,10 +154,13 @@ class AgentRepairWorker:
         if not isinstance(permit_id, str) or not permit_id.strip():
             raise RepairWorkerError("authority returned no permit")
         changed = []
-        for item, target in zip(proposed, targets):
+        for item, _target in zip(proposed, targets):
             if not isinstance(item.content, str):
                 raise RepairWorkerError(f"patch content must be text: {item.path!r}")
-            self._atomic_write(target, item.content)
+            try:
+                write_verified_text(self.root, item.path, item.content, reject_protected=True)
+            except ValueError as exc:
+                raise RepairWorkerError(str(exc)) from exc
             changed.append({"path": item.path, "content_sha256": self._sha256_text(item.content)})
         return WorkerEvidence("APPLY_PATCH", "APPLIED",
                               (f"repair:base:{base_sha}", f"repair:permit:{permit_id}"),
