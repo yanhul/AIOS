@@ -813,7 +813,7 @@ def _require_committed_event(aios_dir, entity, *, root_fd=None, root_real=None):
         "has no matching integrity-bound audit event; state was tampered "
         "with or predates M1.5")
 
-def commit_batch(aios_dir, payloads, precondition=None):
+def commit_batch(aios_dir, payloads, precondition=None, *, root_precondition=None):
     """Single shared atomic commit engine under the mutation lock.
 
     ``precondition`` (optional callable taking ``aios_dir``) runs while the
@@ -829,6 +829,8 @@ def commit_batch(aios_dir, payloads, precondition=None):
         )
         if precondition is not None:
             precondition(aios_dir)
+        if root_precondition is not None:
+            root_precondition(lock.root_fd, lock.root_real)
 
         normalized_payloads = [
             (_normalize_relative_parts(rel_dest), obj) for rel_dest, obj in payloads
