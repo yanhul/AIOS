@@ -172,7 +172,7 @@ def _project(tmp_path, body, conftest=None):
 GOOD = "def test_a():\n    assert True\n\ndef test_b():\n    assert True\n"
 
 
-def _run(proj, oracle, tmp_path, timeout=60, extra_env=None, external=False):
+def _run(proj, oracle, tmp_path, timeout=60, extra_env=None):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "PYTHONPATH": str(proj),
            "PYTHONDONTWRITEBYTECODE": "1", **(extra_env or {})}
     base_env = {k: v for k, v in env.items() if k not in (extra_env or {})}
@@ -187,7 +187,7 @@ def _run(proj, oracle, tmp_path, timeout=60, extra_env=None, external=False):
     # The production runner never sets oracle_is_external: its plugin shares candidate memory.
     return inv, run, tte.evaluate_completion(records=run["records"], base_inventory=inv,
                                              returncode=run["returncode"], timed_out=run["timed_out"],
-                                             junit_xml=run["junit_xml"], oracle_is_external=external)
+                                             junit_xml=run["junit_xml"])
 
 
 def test_genuine_success_remains_unknown_without_process_isolated_oracle(tmp_path):
@@ -300,14 +300,14 @@ def test_candidate_can_forge_in_process_oracle_but_default_verdict_is_unknown(tm
         "    os._exit(0)\n"
     )
     proj, oracle = _project(tmp_path, body)
-    inv, run, structural = _run(proj, oracle, tmp_path, external=True)
+    inv, run, verdict = _run(proj, oracle, tmp_path)
     assert run["returncode"] == 0
-    assert structural["verdict"] == "PASS", "reproducer must demonstrate the forged PASS path"
-    guarded = tte.evaluate_completion(records=run["records"], base_inventory=inv,
-                                      returncode=run["returncode"], timed_out=run["timed_out"],
-                                      junit_xml=run["junit_xml"])
-    assert guarded["verdict"] == "UNKNOWN"
-    assert any("share a process" in reason for reason in guarded["reasons"])
+    # The forged terminal records can make the structural counters look successful,
+    # but no caller-controlled option may convert them into trusted completion.
+    assert verdict["passed"] == 1
+    assert verdict["failed"] == 0
+    assert verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in reason for reason in verdict["reasons"])
 
 
 def test_partial_or_fabricated_junit_is_unknown(tmp_path):
@@ -318,7 +318,7 @@ def test_partial_or_fabricated_junit_is_unknown(tmp_path):
                   b"<testsuite tests='5' failures='0'/>", b"<testsuite tests='2' failures='1'>"
                   b"<testcase/><testcase/></testsuite>"):
         again = tte.evaluate_completion(records=run["records"], base_inventory=inv, returncode=0,
-                                        timed_out=False, junit_xml=junit, oracle_is_external=True)
+                                        timed_out=False, junit_xml=junit)
         assert again["verdict"] == "UNKNOWN", junit
 
 
@@ -328,7 +328,7 @@ def test_missing_finalization_or_truncated_records_are_unknown(tmp_path):
     for mutated in (records[:-1], records[1:], records[:2], [], records + [records[-1]],
                     [r for r in records if r.get("event") != "report"]):
         out = tte.evaluate_completion(records=mutated, base_inventory=inv, returncode=0,
-                                      timed_out=False, junit_xml=run["junit_xml"], oracle_is_external=True)
+                                      timed_out=False, junit_xml=run["junit_xml"])
         assert out["verdict"] == "UNKNOWN"
 
 
