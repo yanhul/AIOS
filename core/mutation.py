@@ -805,6 +805,11 @@ def commit_batch(aios_dir, payloads, precondition=None):
     read -> validate -> write sequence.
     """
     with _MutationLock(aios_dir) as lock:
+        # Recover a journal left by a prior crash while still holding the same
+        # lock used for the precondition and the new commit.
+        _recover_pending_unlocked(
+            aios_dir, root_fd=lock.root_fd, root_real=lock.root_real
+        )
         if precondition is not None:
             precondition(aios_dir)
 
