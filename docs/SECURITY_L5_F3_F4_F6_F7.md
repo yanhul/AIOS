@@ -42,20 +42,24 @@ provider and a CI runner key/sandbox exist (see Residual risks). Code paths fail
 
 * Completion oracle: runner-owned plugin (loaded first, `python -P`, autoload disabled) emits
   nonce-tagged start/collected/report/finish records on a dup of the original stderr; nonce arrives
-  over stdin. The runner requires a complete, consistent lifecycle, the trusted base inventory
-  (collected from the unpatched base tree), matching exit status and JUnit totals. Otherwise UNKNOWN.
+  over stdin. These records are still produced inside the candidate-controlled pytest interpreter.
+  Candidate code can read the plugin nonce and call its emitter through `sys.modules`, so the
+  transcript is forgeable. The evaluator therefore records diagnostics but always returns
+  INCOMPLETE/UNKNOWN while candidate and oracle share a process. No runner attestation or PASS is
+  issued until the oracle is moved behind a separate process boundary with authenticated IPC.
 * Candidate patches touching tests/config/CI (`is_protected_test_path`) → UNKNOWN / not promotable.
-* PASS requires an Ed25519 runner attestation (key file private to the runner UID, never in the
-  sandbox env) binding repository, run, base SHA/tree, cumulative patch digest, command, test-config
-  digest, inventory digest, oracle plugin digest, environment, output digests and validity window.
-  The verifier holds only `AIOS_TEST_RUNNER_ED25519_KEYRING`; attestation is consumed once in the store.
+* Future PASS (currently disabled) requires an Ed25519 runner attestation (key file private to the
+  runner UID, never in the sandbox env) binding repository, run, base SHA/tree, cumulative patch digest,
+  command, test-config digest, inventory digest, oracle plugin digest, environment, output digests and
+  validity window. The verifier holds only `AIOS_TEST_RUNNER_ED25519_KEYRING`; attestation is consumed
+  once in the store.
 * Without sandbox or key, the runner emits UNKNOWN; outer JSON `status`/`digest` are never trusted.
 
 ## Residual risks
 
 1. Same-UID/root attacker on the store or runner host: out of scope.
 2. Power-loss durability: not tested (only exception injection and SIGKILL).
-3. A deliberate in-process forger can introspect interpreter memory and forge oracle records;
-   the oracle defeats premature exit/crash/truncation, not this.
+3. The current oracle shares the candidate interpreter. F7 PASS is deliberately disabled
+   fail-closed; a separate trusted process and authenticated IPC are required before re-enabling it.
 4. Runtime receipt/attestation expiry is enforced at reconcile time (live clock).
 5. No CI attestation exists yet; `ci-autonomous-repair.yml` jobs remain disabled (`if: false`).

@@ -73,12 +73,14 @@ The arrows describe governed interaction, not unrestricted call permission. Impl
 |---|---|---|
 | L6 | `core/authority.py`, `core/effect_authority.py`, `core/provider_authority.py`, `core/verification.py`, `core/reconcile.py`, evidence/attestation modules | Strong functional match. Some modules combine policy decisions with persistence operations; split responsibilities at API/transaction boundaries before moving files. |
 | L5 | `core/durable_wal.py`, `core/wal_state_store.py`, Firestore effect/permit stores and related repositories | Partial. Multiple storage implementations exist; authoritative ownership, consistency model and event-to-snapshot relationship need a full backend-by-backend audit. |
-| L4 | `core/orchestrator.py` | Not yet demonstrated as a DAG/graph orchestrator. Current inspected implementation bridges governed execution to the durable loop; do not label it a full L4 graph engine. |
+| L4 | `core/orchestrator.py` | **NOT IMPLEMENTED as a graph engine.** `orchestrator.py` is L3/L4 glue (governed execution → durable loop); there is no DAG, branching or interrupt support. Do not claim L4 conformance until a graph contract and tests exist. |
 | L3 | `core/durable_loop.py` | Strong loop-controller match: observe/decide/act/verify, policy-bounded steps and terminal states. |
 | L2 | `core/runtime.py`, `core/durable_runtime.py`, `adapters/**` | Strong adapter/provider boundary candidate. Audit each adapter for authority bypass and replay behavior. |
 | L1 | Model integrations, MCP/tool clients, Git/shell/CI and provider APIs | Capability/tool plane; inventory is not exhaustive in this initial audit. |
 
-This is an initial mapping, not a completed repository-wide import graph. A module may contain code owned by more than one layer; classify functions and side effects, not filenames alone.
+The authoritative, machine-checked mapping is `contracts/LAYERS.json`. Every module under `core/` and `adapters/` must appear there (layer `X` = explicitly unclassified/cross-cutting); CI runs `scripts/architecture_boundary_check.py --strict`, which fails on any finding not recorded in `contracts/ARCHITECTURE_BASELINE.json` and on stale baseline entries. Enforced rules: L5 no execution/network/process/dynamic-import and no upward imports; L2/L3/L4 no L6 issuing/signing APIs and no private L6 names; no L2→L3/L4 or L3→L4 imports; no unmapped modules.
+
+The table above is the initial human mapping; A module may contain code owned by more than one layer; classify functions and side effects, not filenames alone.
 
 ## Dependency rules
 

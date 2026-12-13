@@ -172,7 +172,7 @@ def _project(tmp_path, body, conftest=None):
 GOOD = "def test_a():\n    assert True\n\ndef test_b():\n    assert True\n"
 
 
-def _run(proj, oracle, tmp_path, timeout=60, extra_env=None):
+def _run(proj, oracle, tmp_path, timeout=60, extra_env=None, external=False):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "PYTHONPATH": str(proj),
            "PYTHONDONTWRITEBYTECODE": "1", **(extra_env or {})}
     base_env = {k: v for k, v in env.items() if k not in (extra_env or {})}
@@ -183,23 +183,47 @@ def _run(proj, oracle, tmp_path, timeout=60, extra_env=None):
         junit.unlink()
     run = tte.run_pytest_with_oracle([], python=sys.executable, cwd=proj, env=env, oracle_dir=oracle,
                                      junit_path=junit, timeout=timeout)
-    # Explicit opt-in here exercises record parsing only. Production runner
-    # never sets oracle_is_external because its plugin shares candidate memory.
+    # external=True is an explicit opt-in that exercises record parsing only.
+    # The production runner never sets oracle_is_external: its plugin shares candidate memory.
     return inv, run, tte.evaluate_completion(records=run["records"], base_inventory=inv,
                                              returncode=run["returncode"], timed_out=run["timed_out"],
-                                             junit_xml=run["junit_xml"], oracle_is_external=True)
+                                             junit_xml=run["junit_xml"], oracle_is_external=external)
 
 
-def test_genuine_success_is_independently_complete(tmp_path):
+def test_genuine_success_remains_unknown_without_process_isolated_oracle(tmp_path):
     _, run, verdict = _run(*_project(tmp_path, GOOD), tmp_path)
     assert run["returncode"] == 0
-    assert verdict["status"] == "COMPLETE" and verdict["verdict"] == "PASS" and verdict["reasons"] == []
+    assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
     assert verdict["passed"] == 2
 
 
-def test_genuine_failure_is_complete_fail(tmp_path):
+def test_candidate_can_forge_oracle_lifecycle_from_sys_modules(tmp_path):
+    """Regression reproducer: candidate reads the nonce and forges a complete PASS transcript."""
+    junit = tmp_path / "junit.xml"
+    body = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "def test_a():\n"
+        "    plugin = sys.modules['aios_trusted_completion_oracle']\n"
+        "    plugin._emit({'event': 'report', 'nodeid': 'tests/test_suite.py::test_a', "
+        "'when': 'call', 'outcome': 'passed'})\n"
+        "    plugin._emit({'event': 'finish', 'exitstatus': 0, 'testsfailed': 0, 'testscollected': 1})\n"
+        f"    Path({str(junit)!r}).write_text(\"<testsuite tests='1' failures='0' errors='0' skipped='0'><testcase name='test_a'/></testsuite>\")\n"
+        "    os._exit(0)\n"
+    )
+    _, run, verdict = _run(*_project(tmp_path, body), tmp_path)
+    assert run["returncode"] == 0
+    assert [r.get("event") for r in run["records"]] == ["start", "collected", "report", "finish"]
+    assert verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
+
+
+def test_genuine_failure_remains_unknown_without_process_isolated_oracle(tmp_path):
     _, _, verdict = _run(*_project(tmp_path, GOOD + "\ndef test_c():\n    assert False\n"), tmp_path)
-    assert verdict["status"] == "COMPLETE" and verdict["verdict"] == "FAIL" and verdict["failed"] == 1
+    assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
+    assert verdict["failed"] == 1
+    assert any("share a process" in r for r in verdict["reasons"])
 
 
 def test_os_exit_zero_during_tests_is_unknown(tmp_path):
@@ -266,7 +290,7 @@ def test_candidate_can_forge_in_process_oracle_but_default_verdict_is_unknown(tm
         "    nonce = plugin._NONCE\n"
         "    def emit(record):\n"
         "        line = chr(30) + 'AIOS-ORACLE ' + nonce + ' ' + json.dumps(record, sort_keys=True) + chr(10)\n"
-        "        os.write(2, line.encode())\n"
+        "        os.write(plugin._OUT, line.encode())\n"
         "    nodeid = 'tests/test_suite.py::test_a'\n"
         "    emit({'event': 'report', 'nodeid': nodeid, 'when': 'call', 'outcome': 'passed'})\n"
         "    emit({'event': 'finish', 'exitstatus': 0, 'testsfailed': 0, 'testscollected': 1})\n"
@@ -276,19 +300,20 @@ def test_candidate_can_forge_in_process_oracle_but_default_verdict_is_unknown(tm
         "    os._exit(0)\n"
     )
     proj, oracle = _project(tmp_path, body)
-    inv, run, structural = _run(proj, oracle, tmp_path)
+    inv, run, structural = _run(proj, oracle, tmp_path, external=True)
     assert run["returncode"] == 0
     assert structural["verdict"] == "PASS", "reproducer must demonstrate the forged PASS path"
     guarded = tte.evaluate_completion(records=run["records"], base_inventory=inv,
                                       returncode=run["returncode"], timed_out=run["timed_out"],
                                       junit_xml=run["junit_xml"])
     assert guarded["verdict"] == "UNKNOWN"
-    assert any("shares the oracle process" in reason for reason in guarded["reasons"])
+    assert any("share a process" in reason for reason in guarded["reasons"])
 
 
 def test_partial_or_fabricated_junit_is_unknown(tmp_path):
     inv, run, verdict = _run(*_project(tmp_path, GOOD), tmp_path)
-    assert verdict["verdict"] == "PASS"
+    assert verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
     for junit in (None, b"", b"<testsuite", b"<testsuite tests='2' failures='0'><testcase name='x'/></testsuite>",
                   b"<testsuite tests='5' failures='0'/>", b"<testsuite tests='2' failures='1'>"
                   b"<testcase/><testcase/></testsuite>"):
@@ -320,11 +345,14 @@ def test_runtime_skip_of_trusted_test_is_unknown(tmp_path):
     assert verdict["verdict"] == "UNKNOWN"
 
 
-def test_candidate_module_shadowing_oracle_name_is_not_loaded(tmp_path):
+def test_candidate_module_shadowing_oracle_name_is_not_loaded_but_completion_stays_unknown(tmp_path):
     proj, oracle = _project(tmp_path, GOOD)
     (proj / (tte.ORACLE_MODULE + ".py")).write_text("raise SystemExit(0)\n", encoding="utf-8")
     _, _, verdict = _run(proj, oracle, tmp_path)
-    assert verdict["verdict"] == "PASS"
+    # The candidate cannot replace the runner-owned plugin, but that alone does
+    # not make its in-process lifecycle events an independent trust source.
+    assert verdict["status"] == "INCOMPLETE" and verdict["verdict"] == "UNKNOWN"
+    assert any("share a process" in r for r in verdict["reasons"])
 
 
 # ------------------------------------------------------- end-to-end runner in OS sandbox
@@ -380,16 +408,16 @@ def _run_main(root):
 
 
 @sandbox
-def test_sandboxed_genuine_run_is_attested_pass(tmp_path, monkeypatch):
+def test_sandboxed_genuine_run_remains_unknown_without_process_isolated_oracle(tmp_path, monkeypatch):
     from core.repair_reconcile import patch_digest
     patch = [{"path": "module.py", "content": "VALUE = 2\n"}]
     root, base, _, keyring = _runner_repo(
         tmp_path, monkeypatch, "from module import VALUE\ndef test_v():\n    assert VALUE == 2\n", patch)
     result = _run_main(root)
-    assert result["status"] == "PASS", result["completion"]
-    st = tte.verify_test_attestation(result, repository="o/r", run_id=17, base_sha=base,
-                                     patch_digest=patch_digest(patch), keyring=keyring)
-    assert st["completion"]["status"] == "COMPLETE" and st["environment"]["uid"] == 65534
+    assert result["status"] == "UNKNOWN", result["completion"]
+    assert result["attestation"] is None
+    assert result["completion"]["status"] == "INCOMPLETE"
+    assert any("share a process" in r for r in result["completion"]["reasons"])
 
 
 @sandbox
@@ -425,9 +453,10 @@ def test_sandboxed_candidate_cannot_read_key_or_replace_oracle(tmp_path, monkeyp
         "def test_v():\n    from module import RESULT, VALUE\n    assert RESULT == ('DENIED', 'DENIED')\n"
         "    assert VALUE == 2\n", patch)
     result = _run_main(root)
-    assert result["status"] == "PASS", (result["completion"], result["results"][0]["stdout_tail"])
-    tte.verify_test_attestation(result, repository="o/r", run_id=17, base_sha=base,
-                                patch_digest=patch_digest(patch), keyring=keyring)
+    assert result["status"] == "UNKNOWN", (result["completion"], result["results"][0]["stdout_tail"])
+    assert result["attestation"] is None
+    assert result["completion"]["status"] == "INCOMPLETE"
+    assert any("share a process" in r for r in result["completion"]["reasons"])
 
 
 @sandbox
@@ -445,5 +474,6 @@ def test_unsandboxed_run_is_never_attested(tmp_path, monkeypatch):
         tmp_path, monkeypatch, "from module import VALUE\ndef test_v():\n    assert VALUE == 2\n", patch)
     monkeypatch.delenv("AIOS_REPAIR_REQUIRE_OS_SANDBOX")
     result = _run_main(root)
-    assert result["completion"]["status"] == "COMPLETE"
+    assert result["completion"]["status"] == "INCOMPLETE"
     assert result["status"] == "UNKNOWN" and result["attestation"] is None
+    assert any("share a process" in r for r in result["completion"]["reasons"])

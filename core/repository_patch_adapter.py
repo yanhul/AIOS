@@ -13,6 +13,7 @@ from typing import Mapping, Sequence
 from .agent_repair_worker import ProposedFile
 from .effect_authority import create_effect
 from .evidence import EvidenceRecord
+from .process_env import child_process_environment
 from .provider_authority import ProviderReceiptSigner, authenticate_receipt
 from .runtime import ProviderReceipt, execute
 
@@ -152,13 +153,13 @@ def _require_clean_base(root: Path, base_sha: str, *, allowed_dirty_paths: froze
         raise ValueError("repair base must be a full commit SHA")
     head = subprocess.run(
         ("git", "rev-parse", "--verify", "HEAD"),
-        cwd=root, text=True, capture_output=True, check=False,
+        cwd=root, text=True, capture_output=True, check=False, env=child_process_environment(),
     )
     if head.returncode or head.stdout.strip() != base_sha:
         raise RuntimeError("stale repair base")
     status = subprocess.run(
         ("git", "status", "--porcelain"),
-        cwd=root, text=True, capture_output=True, check=False,
+        cwd=root, text=True, capture_output=True, check=False, env=child_process_environment(),
     )
     if status.returncode:
         raise RuntimeError("unable to verify repository status")
@@ -170,6 +171,7 @@ def _require_clean_base(root: Path, base_sha: str, *, allowed_dirty_paths: froze
     ):
         proc = subprocess.run(
             ("git", *args), cwd=root, text=True, capture_output=True, check=False,
+            env=child_process_environment(),
         )
         if proc.returncode:
             raise RuntimeError("unable to enumerate repository dirty paths")

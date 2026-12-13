@@ -24,7 +24,9 @@ def _git(root: Path, *args: str) -> str:
 
 
 def _hmac_case(tmp_path, monkeypatch):
-    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "test-authority-attestation-secret")
+    # F-08: the legacy shared secret is signing material, so the verifying
+    # process must not hold it at all; the child-env assertion below stays.
+    monkeypatch.delenv("AIOS_AUTHORITY_ATTESTATION_SECRET", raising=False)
     monkeypatch.setenv("AIOS_PROVIDER_SIGNING_KEYS", SIGNING_KEYS_JSON)
     monkeypatch.setenv("AIOS_PROVIDER_KEYRING", KEYRING_JSON)
     repo = tmp_path / "repo"
@@ -134,7 +136,6 @@ def _case(tmp_path, monkeypatch):
     from core.provider_ed25519 import ED25519_KEYRING_ENV
     from core.trusted_test_evidence import TEST_RUNNER_KEYRING_ENV
     provider, runner = _ed_keys()
-    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "test-authority-attestation-secret")
     monkeypatch.setenv("AIOS_PROVIDER_KEYRING", KEYRING_JSON)
     monkeypatch.setenv(ED25519_KEYRING_ENV, json.dumps({"repo_patch": {
         "key_id": provider.key_id, "public_key": provider.public_key_hex, "revoked": False}}))
@@ -251,7 +252,7 @@ def test_repair_reconcile_rejects_tampered_test_evidence(tmp_path, monkeypatch):
 
 
 def test_repair_reconcile_rejects_self_attested_hmac_receipt_and_unsigned_pass(tmp_path, monkeypatch):
-    """Previously accepted: in-process HMAC receipt + forged PASS JSON with recomputed SHA-256."""
+    """Legacy HMAC/unsigned PASS evidence is rejected after the Ed25519 cutover."""
     aios, kwargs, _ = _hmac_case(tmp_path, monkeypatch)
     assert kwargs["test"]["status"] == "PASS"
     assert kwargs["test"]["digest"] == compute_test_evidence_digest(kwargs["test"])

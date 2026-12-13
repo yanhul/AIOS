@@ -35,7 +35,16 @@ env:
 
 jobs:
   propose1:
-    if: ${{ false && github.event.workflow_run.head_repository.full_name == github.repository }}
+    # P0 kill switch: no autonomous TRY proposal/apply/publish until independent issuer,
+    # durable-state reconciliation, and external trust-anchor gates are verified.
+    if: >-
+      ${{ false && (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'push' && github.ref_name == 'aios/autorepair/g4a-live') ||
+           (github.event.workflow_run.conclusion == 'failure' &&
+            github.event.workflow_run.head_repository.full_name == github.repository) ||
+           (github.event_name == 'pull_request_target' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.event.pull_request.head.ref, 'aios/autorepair/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -174,7 +183,7 @@ jobs:
           AIOS_REPAIR_RUN_ID: ${{ env.RUN_ID }}
           AIOS_REPAIR_PROPOSALS: ${{ github.workspace }}/p1/repair-proposal-1.json
           AIOS_REPAIR_AUTHORITY_DIR: ${{ runner.temp }}/aios-repair-authority
-          AIOS_AUTHORITY_ATTESTATION_SECRET: ${{ secrets.AIOS_AUTHORITY_ATTESTATION_SECRET }}
+          AIOS_AUTHORITY_TRUSTED_KEYS: ${{ vars.AIOS_AUTHORITY_TRUSTED_KEYS }}
           AIOS_PROVIDER_SIGNING_KEYS: ${{ secrets.AIOS_PROVIDER_SIGNING_KEYS }}
           AIOS_PROVIDER_KEYRING: ${{ secrets.AIOS_PROVIDER_KEYRING }}
         run: python "${{ github.workspace }}/trusted/scripts/ci_repair_apply_attempt.py"
@@ -196,7 +205,7 @@ jobs:
           AIOS_REPAIR_RUN_ID: ${{ env.RUN_ID }}
           AIOS_REPAIR_PROPOSALS: ${{ github.workspace }}/p1/repair-proposal-1.json
           AIOS_REPAIR_AUTHORITY_DIR: ${{ runner.temp }}/aios-repair-authority
-          AIOS_AUTHORITY_ATTESTATION_SECRET: ${{ secrets.AIOS_AUTHORITY_ATTESTATION_SECRET }}
+          AIOS_AUTHORITY_TRUSTED_KEYS: ${{ vars.AIOS_AUTHORITY_TRUSTED_KEYS }}
           AIOS_PROVIDER_KEYRING: ${{ secrets.AIOS_PROVIDER_KEYRING }}
         run: |
           python "${{ github.workspace }}/trusted/scripts/ci_repair_reconcile.py"
@@ -304,7 +313,7 @@ jobs:
           AIOS_REPAIR_RUN_ID: ${{ env.RUN_ID }}
           AIOS_REPAIR_PROPOSALS: ${{ github.workspace }}/p1/repair-proposal-1.json,${{ github.workspace }}/p2/repair-proposal-2.json
           AIOS_REPAIR_AUTHORITY_DIR: ${{ runner.temp }}/aios-repair-authority
-          AIOS_AUTHORITY_ATTESTATION_SECRET: ${{ secrets.AIOS_AUTHORITY_ATTESTATION_SECRET }}
+          AIOS_AUTHORITY_TRUSTED_KEYS: ${{ vars.AIOS_AUTHORITY_TRUSTED_KEYS }}
           AIOS_PROVIDER_SIGNING_KEYS: ${{ secrets.AIOS_PROVIDER_SIGNING_KEYS }}
           AIOS_PROVIDER_KEYRING: ${{ secrets.AIOS_PROVIDER_KEYRING }}
         run: python "${{ github.workspace }}/trusted/scripts/ci_repair_apply_attempt.py"
@@ -326,7 +335,7 @@ jobs:
           AIOS_REPAIR_RUN_ID: ${{ env.RUN_ID }}
           AIOS_REPAIR_PROPOSALS: ${{ github.workspace }}/p1/repair-proposal-1.json,${{ github.workspace }}/p2/repair-proposal-2.json
           AIOS_REPAIR_AUTHORITY_DIR: ${{ runner.temp }}/aios-repair-authority
-          AIOS_AUTHORITY_ATTESTATION_SECRET: ${{ secrets.AIOS_AUTHORITY_ATTESTATION_SECRET }}
+          AIOS_AUTHORITY_TRUSTED_KEYS: ${{ vars.AIOS_AUTHORITY_TRUSTED_KEYS }}
           AIOS_PROVIDER_KEYRING: ${{ secrets.AIOS_PROVIDER_KEYRING }}
         run: |
           python "${{ github.workspace }}/trusted/scripts/ci_repair_reconcile.py"
@@ -428,7 +437,7 @@ jobs:
           AIOS_REPAIR_RUN_ID: ${{ env.RUN_ID }}
           AIOS_REPAIR_PROPOSALS: ${{ github.workspace }}/p1/repair-proposal-1.json,${{ github.workspace }}/p2/repair-proposal-2.json,${{ github.workspace }}/p3/repair-proposal-3.json
           AIOS_REPAIR_AUTHORITY_DIR: ${{ runner.temp }}/aios-repair-authority
-          AIOS_AUTHORITY_ATTESTATION_SECRET: ${{ secrets.AIOS_AUTHORITY_ATTESTATION_SECRET }}
+          AIOS_AUTHORITY_TRUSTED_KEYS: ${{ vars.AIOS_AUTHORITY_TRUSTED_KEYS }}
           AIOS_PROVIDER_SIGNING_KEYS: ${{ secrets.AIOS_PROVIDER_SIGNING_KEYS }}
           AIOS_PROVIDER_KEYRING: ${{ secrets.AIOS_PROVIDER_KEYRING }}
         run: python "${{ github.workspace }}/trusted/scripts/ci_repair_apply_attempt.py"
@@ -450,7 +459,7 @@ jobs:
           AIOS_REPAIR_RUN_ID: ${{ env.RUN_ID }}
           AIOS_REPAIR_PROPOSALS: ${{ github.workspace }}/p1/repair-proposal-1.json,${{ github.workspace }}/p2/repair-proposal-2.json,${{ github.workspace }}/p3/repair-proposal-3.json
           AIOS_REPAIR_AUTHORITY_DIR: ${{ runner.temp }}/aios-repair-authority
-          AIOS_AUTHORITY_ATTESTATION_SECRET: ${{ secrets.AIOS_AUTHORITY_ATTESTATION_SECRET }}
+          AIOS_AUTHORITY_TRUSTED_KEYS: ${{ vars.AIOS_AUTHORITY_TRUSTED_KEYS }}
           AIOS_PROVIDER_KEYRING: ${{ secrets.AIOS_PROVIDER_KEYRING }}
         run: |
           python "${{ github.workspace }}/trusted/scripts/ci_repair_reconcile.py"
@@ -528,7 +537,7 @@ jobs:
           AIOS_REPAIR_PROPOSALS_DIR: ${{ github.workspace }}/proposals
           AIOS_REPAIR_RESULT_FILE: ${{ github.workspace }}/results/repair-result-${{ env.AIOS_REPAIR_PASS_ATTEMPT }}.json
           AIOS_REPAIR_AUTHORITY_DIR: ${{ github.workspace }}/authority
-          AIOS_AUTHORITY_ATTESTATION_SECRET: ${{ secrets.AIOS_AUTHORITY_ATTESTATION_SECRET }}
+          AIOS_AUTHORITY_TRUSTED_KEYS: ${{ vars.AIOS_AUTHORITY_TRUSTED_KEYS }}
           AIOS_PROVIDER_KEYRING: ${{ secrets.AIOS_PROVIDER_KEYRING }}
         run: python "${{ github.workspace }}/trusted/scripts/ci_repair_publish.py"
       - name: Push verified candidate branch and reopen the governed CI/review loop

@@ -1,0 +1,148 @@
+name: WIP Security Audit P0 P1
+
+on:
+  push:
+    branches:
+      - wip/audit-p0-p1-verification
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wip-security-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  p0-p1-reproducers:
+    name: P0 secret leakage + P1 authority path boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact audited commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pytest PyYAML cryptography
+
+      - name: Record audit identity
+        run: |
+          mkdir -p audit-evidence
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "ref=${GITHUB_REF}"
+            echo "python=$(python --version 2>&1)"
+            echo "pytest=$(python -m pytest --version 2>&1)"
+            echo "working_tree=$(git status --short)"
+          } | tee audit-evidence/identity.txt
+
+      - name: Run P0 secret leakage reproducer
+        id: p0
+        continue-on-error: true
+        run: |
+          set +e
+          python -m pytest tests/wip/test_audit_p0_secret_leakage.py -vv -rs --junitxml=audit-evidence/p0-junit.xml 2>&1 | tee audit-evidence/p0-pytest.log
+          rc=${PIPESTATUS[0]}
+          echo "$rc" > audit-evidence/p0-exit-code.txt
+          echo "P0 pytest exit code: $rc"
+          exit 0
+
+      - name: Run P1 path traversal reproducer
+        id: p1
+        continue-on-error: true
+        run: |
+          set +e
+          python -m pytest tests/wip/test_audit_p1_path_traversal.py -vv -rs --junitxml=audit-evidence/p1-junit.xml 2>&1 | tee audit-evidence/p1-pytest.log
+          rc=${PIPESTATUS[0]}
+          echo "$rc" > audit-evidence/p1-exit-code.txt
+          echo "P1 pytest exit code: $rc"
+          exit 0
+
+      - name: Write evidence summary
+        if: always()
+        run: |
+          p0="$(cat audit-evidence/p0-exit-code.txt 2>/dev/null || echo NOT_RUN)"
+          p1="$(cat audit-evidence/p1-exit-code.txt 2>/dev/null || echo NOT_RUN)"
+          {
+            echo "P0_EXIT_CODE=$p0"
+            echo "P1_EXIT_CODE=$p1"
+            echo "NOTE=Nonzero pytest exit is evidence requiring log classification; it is not by itself proof of a security exploit or a test harness defect."
+            echo "NOTE=SKIP/UNKNOWN cases are not counted as PASS."
+          } | tee audit-evidence/summary.txt
+          cat audit-evidence/summary.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aios-wip-security-audit-${{ github.sha }}
+          path: audit-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Keep workflow red when either reproducer exits nonzero
+        if: always()
+        run: |
+          p0="$(cat audit-evidence/p0-exit-code.txt 2>/dev/null || echo 99)"
+          p1="$(cat audit-evidence/p1-exit-code.txt 2>/dev/null || echo 99)"
+          if [ "$p0" != "0" ] || [ "$p1" != "0" ]; then
+            echo "AUDIT TESTS NOT ALL PASS: inspect uploaded logs; do not interpret this as CI/security PASS."
+            exit 1
+          fi
+          echo "Both audit test files exited 0. Review SKIP/UNKNOWN counts before any PASS conclusion."
+
+  p1-windows:
+    name: P1 authority path boundary (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact audited commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pytest PyYAML cryptography
+
+      - name: Prove a full, non-sparse checkout with NTFS protection on
+        shell: pwsh
+        run: |
+          $protect = git config --get core.protectNTFS
+          if ($protect -eq "false") { Write-Error "core.protectNTFS is disabled"; exit 1 }
+          $sparse = git config --get core.sparseCheckout
+          if ($sparse -eq "true") { Write-Error "checkout is sparse"; exit 1 }
+          $tracked = @(git ls-files)
+          $missing = @($tracked | Where-Object { -not (Test-Path -LiteralPath $_) })
+          Write-Output "tracked=$($tracked.Count) missing_on_disk=$($missing.Count)"
+          if ($tracked.Count -lt 100 -or $missing.Count -ne 0) { $missing | Select-Object -First 20; exit 1 }
+          python -m pytest -q tests/test_repo_windows_portable_paths.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run P1 authority path boundary tests on Windows
+        shell: pwsh
+        run: |
+          python -m pytest tests/wip/test_audit_p1_path_traversal.py -vv -rs --junitxml=audit-p1-windows-junit.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows P1 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aios-wip-p1-windows-${{ github.sha }}
+          path: audit-p1-windows-junit.xml
+          if-no-files-found: warn
+          retention-days: 30

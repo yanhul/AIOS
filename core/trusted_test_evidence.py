@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+from .process_env import child_process_environment
 import re
 import secrets
 import time
@@ -162,9 +163,6 @@ def evaluate_completion(*, records: Sequence[Mapping], base_inventory: Iterable[
     result = {"status": "INCOMPLETE", "verdict": "UNKNOWN", "reasons": reasons,
               "base_inventory_count": len(base), "base_inventory_digest": inventory_digest(base),
               "collected": 0, "passed": 0, "failed": 0, "skipped": 0}
-    if not oracle_is_external:
-        reasons.append("candidate shares the oracle process; lifecycle records are not independent evidence")
-        return result
     if timed_out:
         reasons.append("test process timed out")
     if returncode is None:
@@ -235,6 +233,13 @@ def evaluate_completion(*, records: Sequence[Mapping], base_inventory: Iterable[
           or junit["failures"] + junit["errors"] < failed
           or (failed == 0 and junit["failures"] + junit["errors"] != 0)):
         reasons.append("JUnit report disagrees with oracle inventory")
+    # The plugin currently executes inside the candidate-controlled pytest
+    # interpreter. Candidate code can inspect its module globals and forge
+    # lifecycle records, so these records are not an independent trust source.
+    # Keep the diagnostic counts above, but fail closed until the oracle is moved
+    # behind a genuinely separate process boundary with authenticated IPC.
+    if not oracle_is_external:
+        reasons.append("candidate and completion oracle share a process; lifecycle records are forgeable")
     if reasons:
         return result
     result["status"] = "COMPLETE"
@@ -278,7 +283,8 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
     env_args = [f"{k}={v}" for k, v in sorted(run_env.items())]
     command = list(launch_prefix) + ["env", "-i", *env_args, *args]
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True)
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            env=child_process_environment())
     timed_out = False
     try:
         out, err = proc.communicate(input=b"", timeout=timeout)

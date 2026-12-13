@@ -13,23 +13,25 @@ import json
 import os
 import secrets
 import subprocess
+from .process_env import child_process_environment
 import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from .attestation import verify_attestation
 from .authority import authorize, load_attestation, load_contract, load_permit
 from .contract import verify_permit
 from .effect_authority import (
     dispatch as dispatch_aios_effect, observe as observe_aios_effect,
-    unknown as mark_aios_unknown, issue_retry_authorization,
-    gateway_retry_dispatch as map_gateway_retry_dispatch, _validate_persisted_effect,
+    unknown as mark_aios_unknown, validate_persisted_effect,
+    gateway_retry_dispatch as map_gateway_retry_dispatch,
 )
 from .authority_store import recover_authority_store, commit_authority_batch
 from .mutation import canonical_json
 from .try_operation_receipt import verify_try_operation_receipt
-from .gateway_retry_permit import GatewayRetryPermitSigner
+from .gateway_retry_authority import (
+    prepare_retry_authorization, seal_retry_permit, verify_retry_permit,
+)
 
 GATEWAY_PROTOCOL_VERSION = 5
 REQUIRED_WORKLOAD_FIELDS = (
@@ -76,7 +78,7 @@ def _load_persisted_effect(aios_dir: str, effect_id: str) -> dict[str, object]:
     if effect.get("effect_id") != effect_id:
         raise ValueError("persisted effect identity does not match requested effect")
     if effect.get("state") in {"OBSERVED_SUCCESS", "OBSERVED_FAILURE"}:
-        _validate_persisted_effect(aios_dir, effect)
+        validate_persisted_effect(aios_dir, effect)
     return effect
 
 
@@ -91,7 +93,6 @@ def build_gateway_effect_contract(
     authority_ref: str,
     authority_permit: Mapping[str, object],
     authority_attestation: Mapping[str, object],
-    attestation_secret: str,
     evidence_ref: str,
     lineage_ref: str,
     idempotency_key: str,
@@ -138,7 +139,6 @@ def build_gateway_effect_contract(
     current_permit = load_permit(aios_dir, stored_permit_id)
     current_attestation = load_attestation(aios_dir, stored_permit_id)
     verify_permit(current_contract, current_permit)
-    verify_attestation(current_contract, current_permit, current_attestation, attestation_secret)
 
     if dict(current_contract) != dict(workload_contract):
         raise ValueError("workload contract does not match persisted authority contract")
@@ -204,6 +204,7 @@ class GatewayCLITransport:
                  "--governance", json.dumps(self.governance, sort_keys=True)],
                 input=json.dumps(payload, sort_keys=True) + "\n",
                 text=True, capture_output=True, check=False, timeout=30,
+                env=child_process_environment(),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GatewayTransportError(f"Gateway transport unavailable: {exc}") from exc
@@ -372,7 +373,7 @@ def _gateway_ticket_snapshot(transport: GatewayCLITransport, ticket: str) -> dic
 def prepare_gateway_retry_permit(
     transport: GatewayCLITransport, *, ticket: str, aios_dir: str, effect_id: str, actor: str,
     operation_receipt: Mapping[str, object], issuer: str, reason: str, issuer_secret: str,
-    retry_keyring, signer: GatewayRetryPermitSigner, operation_keyring=None, now: float | None = None,
+    retry_keyring, signer: object, operation_keyring=None, now: float | None = None,
 ) -> dict[str, object]:
     """Reconcile a signed TRY operation receipt and issue one Gateway RetryPermit.
 
@@ -457,7 +458,7 @@ def prepare_gateway_retry_permit(
         raise GatewayTransportError("Gateway prior receipt digest is invalid or does not match its body")
 
     next_attempt = int(current.get("attempt", 0)) + 1
-    retry_auth = issue_retry_authorization(
+    retry_auth = prepare_retry_authorization(
         aios_dir, effect_id, actor, next_attempt, issuer, reason,
         issuer_secret=issuer_secret, keyring=retry_keyring, now=now,
     )
@@ -495,7 +496,7 @@ def prepare_gateway_retry_permit(
         "next_fence": int(current["attempt_fence"]) + 1,
         "nonce": secrets.token_hex(16), "issued_at": issued_at, "expires_at": issued_at + 300,
     }
-    permit = signer.sign(fields)
+    permit = seal_retry_permit(signer, fields)
     permit_id = permit["permit_id"]
     permit_rel = os.path.join("gateway_retry_permits", permit_id + ".json")
     evidence_rel = os.path.join("gateway_retry_permits", permit_id + ".evidence.json")
@@ -520,7 +521,7 @@ def prepare_gateway_retry_permit(
 
 def retry_gateway_effect(
     transport: GatewayCLITransport, *, ticket: str, aios_dir: str, effect_id: str, actor: str,
-    provider: str, retry_permit: Mapping[str, object], signer: GatewayRetryPermitSigner,
+    provider: str, retry_permit: Mapping[str, object], signer: object,
     retry_keyring=None, now: float | None = None,
 ) -> dict[str, object]:
     """Consume the AIOS permit at Gateway, then persist the same new attempt in AIOS."""
@@ -536,7 +537,7 @@ def retry_gateway_effect(
             persisted = json.load(fh)
     except (OSError, ValueError) as exc:
         raise GatewayTransportError("Gateway retry permit is not persisted in AIOS") from exc
-    if canonical_json(persisted) != canonical_json(dict(retry_permit)) or not signer.verify(persisted):
+    if canonical_json(persisted) != canonical_json(dict(retry_permit)) or not verify_retry_permit(signer, persisted):
         raise GatewayTransportError("Gateway retry permit is not the exact signed AIOS record")
     response = transport.retry_effect(ticket=ticket, retry_permit=persisted)
     if response.get("effect_id") != effect_id or response.get("ticket_id") != ticket:
