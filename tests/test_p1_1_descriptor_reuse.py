@@ -1,0 +1,56 @@
+"""Regression coverage for descriptor reuse across P1.1 verification reads."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from core import mutation, verification
+
+
+pytestmark = pytest.mark.skipif(
+    os.name == "nt", reason="POSIX descriptor-relative containment is required"
+)
+
+
+def _state(tmp_path):
+    root = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(root))
+    verification.apply_verification(str(root), "DECISION", "D-1", [], "tester")
+    return root
+
+
+def test_load_verifications_checks_record_and_event_on_one_root_descriptor(tmp_path, monkeypatch):
+    root = _state(tmp_path)
+    real_open = mutation._open_parent_and_root_fds
+    calls = []
+
+    def counted_open(*args, **kwargs):
+        calls.append(args[0])
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(mutation, "_open_parent_and_root_fds", counted_open)
+    loaded = verification.load_verifications(str(root))
+
+    assert len(loaded) == 1
+    assert calls == [str(root)]
+
+
+def test_verification_replay_uses_one_root_descriptor_for_exists_record_and_event(
+    tmp_path, monkeypatch
+):
+    root = _state(tmp_path)
+    real_open = mutation._open_parent_and_root_fds
+    calls = []
+
+    def counted_open(*args, **kwargs):
+        calls.append(args[0])
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(mutation, "_open_parent_and_root_fds", counted_open)
+    replay = verification.apply_verification(
+        str(root), "DECISION", "D-1", [], "tester"
+    )
+
+    assert replay["replayed"] is True
+    assert calls == [str(root)]
