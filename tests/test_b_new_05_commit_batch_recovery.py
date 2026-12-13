@@ -1,0 +1,154 @@
+"""Regression tests for B-NEW-05: commit_batch pending journal recovery under lock."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from core import mutation
+
+
+def _is_lock_held(aios_dir: Path) -> bool:
+    import fcntl
+
+    lock_path = Path(mutation._mutation_lock_path(str(aios_dir)))
+    if not lock_path.exists():
+        return False
+    fd = os.open(lock_path, os.O_RDWR)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _stage_pending_batch(aios_dir: Path, batch_id: str, rel_dest: str, obj: dict) -> tuple[Path, Path]:
+    batch_dir = aios_dir / ".staging" / f"batch-{batch_id}"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    payload = (mutation.canonical_json(obj) + "\n").encode("utf-8")
+    tmp_file = batch_dir / "staged.tmp"
+    tmp_file.write_bytes(payload)
+    dest_file = aios_dir / rel_dest
+    journal = {
+        "batch_id": batch_id,
+        "ops": [
+            {
+                "tmp": str(tmp_file),
+                "dest": str(dest_file),
+                "rel_dest": rel_dest,
+                "digest": mutation._digest_bytes(payload),
+            }
+        ],
+    }
+    (batch_dir / "journal.json").write_text(mutation.canonical_json(journal), encoding="utf-8")
+    return batch_dir, dest_file
+
+
+def test_b_new_05_commit_batch_recovers_pending_journal_under_lock_before_precondition(
+    tmp_path: Path, monkeypatch
+):
+    if os.name == "nt":
+        pytest.skip("POSIX dir_fd and fcntl lock tests require POSIX")
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+
+    pending_obj = {"entity_id": "DEC-PENDING", "status": "recovered"}
+    batch_dir, pending_dest = _stage_pending_batch(
+        aios_dir, "pending01", "decisions/DEC-PENDING.json", pending_obj
+    )
+    assert not pending_dest.exists()
+
+    events: list[tuple[str, bool, bool]] = []
+    captured_locks: list[mutation._MutationLock] = []
+    real_enter = mutation._MutationLock.__enter__
+    real_recover = mutation._recover_pending_unlocked
+
+    def spy_enter(self):
+        lock = real_enter(self)
+        captured_locks.append(lock)
+        return lock
+
+    def spy_recover(target_dir, *, root_fd=None, root_real=None):
+        events.append(("recover", _is_lock_held(aios_dir), root_fd is not None and root_real is not None))
+        return real_recover(target_dir, root_fd=root_fd, root_real=root_real)
+
+    monkeypatch.setattr(mutation._MutationLock, "__enter__", spy_enter)
+    monkeypatch.setattr(mutation, "_recover_pending_unlocked", spy_recover)
+
+    def precondition(root: str) -> None:
+        assert _is_lock_held(aios_dir) is True
+        recovered = Path(root) / "decisions" / "DEC-PENDING.json"
+        assert recovered.is_file()
+        assert json.loads(recovered.read_text(encoding="utf-8")) == pending_obj
+        assert not batch_dir.exists()
+        events.append(("precondition", True, True))
+
+    new_obj = {"entity_id": "DEC-NEW", "status": "committed"}
+    committed = mutation.commit_batch(
+        str(aios_dir),
+        [("decisions/DEC-NEW.json", new_obj)],
+        precondition=precondition,
+    )
+
+    assert events == [("recover", True, True), ("precondition", True, True)]
+    assert len(committed) == 1
+    assert json.loads((aios_dir / "decisions" / "DEC-PENDING.json").read_text(encoding="utf-8")) == pending_obj
+    assert json.loads((aios_dir / "decisions" / "DEC-NEW.json").read_text(encoding="utf-8")) == new_obj
+    assert not _is_lock_held(aios_dir)
+    assert len(captured_locks) == 1
+    assert captured_locks[0].fh is None
+    assert captured_locks[0].root_fd is None
+
+
+def test_b_new_05_commit_batch_blocks_mutation_and_cleans_up_lock_on_recovery_failure(
+    tmp_path: Path, monkeypatch
+):
+    if os.name == "nt":
+        pytest.skip("POSIX dir_fd and fcntl lock tests require POSIX")
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+
+    batch_dir, pending_dest = _stage_pending_batch(
+        aios_dir, "broken01", "decisions/DEC-BROKEN.json", {"entity_id": "DEC-BROKEN"}
+    )
+    # Remove staged temp while leaving journal.json and no dest -> StateConflictError
+    (batch_dir / "staged.tmp").unlink()
+    assert not pending_dest.exists()
+
+    captured_locks: list[mutation._MutationLock] = []
+    real_enter = mutation._MutationLock.__enter__
+
+    def spy_enter(self):
+        lock = real_enter(self)
+        captured_locks.append(lock)
+        return lock
+
+    monkeypatch.setattr(mutation._MutationLock, "__enter__", spy_enter)
+
+    precondition_called = False
+
+    def precondition(_root: str) -> None:
+        nonlocal precondition_called
+        precondition_called = True
+
+    with pytest.raises(mutation.StateConflictError, match="unrecoverable"):
+        mutation.commit_batch(
+            str(aios_dir),
+            [("decisions/DEC-BLOCKED.json", {"entity_id": "DEC-BLOCKED"})],
+            precondition=precondition,
+        )
+
+    assert precondition_called is False
+    assert not (aios_dir / "decisions" / "DEC-BLOCKED.json").exists()
+    assert not _is_lock_held(aios_dir)
+    assert len(captured_locks) == 1
+    assert captured_locks[0].fh is None
+    assert captured_locks[0].root_fd is None
