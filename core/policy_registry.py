@@ -12,6 +12,7 @@ from .repo_paths import load_verified_json
 
 POLICIES_DIR = "policies"
 POLICY_TYPE = "GOVERNING_POLICY"
+_MISSING = object()
 
 
 def policy_digest(policy):
@@ -44,8 +45,8 @@ def persist_policy(aios_dir, policy):
     try:
         existing = load_verified_json(aios_dir, relative_path)
     except FileNotFoundError:
-        existing = None
-    if existing is not None:
+        existing = _MISSING
+    if existing is not _MISSING:
         if canonical_json(existing) != canonical_json(record):
             raise ValueError("existing policy identity has different content")
         return digest

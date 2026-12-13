@@ -39,14 +39,21 @@ import os
 from .mutation import (
     MutationError,
     TransitionError,
+    _entity_relpath,
+    _load_existing,
+    _open_and_read_verified,
     _require_actor,
+    _require_committed_event as _require_entity_event,
     canonical_json,
     commit_batch,
     event_identity,
-    _load_existing,
-    _entity_relpath,
-    _require_committed_event as _require_entity_event,
     validate_entity,
+)
+from .repo_paths import (
+    _open_root_fd,
+    _require_posix_dirfd_primitives,
+    _traverse_dir_fds,
+    path_exists_contained,
 )
 
 __all__ = [
@@ -100,49 +107,63 @@ def resolve_evidence(aios_dir, evidence_refs):
     Independent of any subject data: resolution reads the evidence store
     directly and trusts nothing but persisted entity files.
     """
+    _require_posix_dirfd_primitives()
+    if os.name == "nt":
+        raise ValueError("descriptor-relative verification containment is not supported on Windows")
+
     resolved, unresolved = [], []
-    evidence_dir = os.path.join(aios_dir, "evidence")
     cache = {}
     seen_ids = set()
     duplicate_ids = set()
-    if os.path.isdir(evidence_dir):
-        for fn in os.listdir(evidence_dir):
-            if not fn.endswith(".json"):
-                continue
+
+    if os.path.lexists(aios_dir):
+        if os.path.islink(aios_dir):
+            raise ValueError(f"symlink component rejected: {aios_dir}")
+        root_fd, root_real = _open_root_fd(aios_dir)
+        try:
             try:
-                with open(os.path.join(evidence_dir, fn), "r",
-                          encoding="utf-8") as fh:
-                    ent = json.load(fh)
-            except (OSError, json.JSONDecodeError):
-                continue
-            if ent.get("entity_type") == "EVIDENCE":
-                eid = ent.get("entity_id")
-                if isinstance(eid, str) and eid in seen_ids:
-                    # Any second persisted representation of the same identity
-                    # is ambiguous, even when the duplicate is malformed.
-                    duplicate_ids.add(eid)
-                    cache.pop(eid, None)
-                    continue
-                if isinstance(eid, str):
-                    seen_ids.add(eid)
+                evidence_fd = _traverse_dir_fds(root_fd, root_real, ("evidence",), create=False)
+            except FileNotFoundError:
+                evidence_fd = -1
+            if evidence_fd >= 0:
                 try:
-                    validate_entity(ent)
-                    expected_path = os.path.join(
-                        evidence_dir, os.path.basename(_entity_relpath(ent))
-                    )
-                    actual_path = os.path.join(evidence_dir, fn)
-                    if os.path.normcase(os.path.abspath(actual_path)) != os.path.normcase(
-                        os.path.abspath(expected_path)
-                    ):
-                        raise MutationError(
-                            f"EVIDENCE {eid} is not stored at its canonical path"
-                        )
-                    _require_entity_event(aios_dir, ent)
-                except (MutationError, OSError, json.JSONDecodeError):
-                    # Malformed, forged, relocated, or receipt-less evidence is
-                    # never resolvable authority.
-                    continue
-                cache[eid] = ent
+                    for fn in os.listdir(evidence_fd):
+                        if not fn.endswith(".json"):
+                            continue
+                        try:
+                            raw = _open_and_read_verified(evidence_fd, fn, root_real)
+                            ent = json.loads(raw.decode("utf-8"))
+                        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                            continue
+                        if not isinstance(ent, dict):
+                            continue
+                        if ent.get("entity_type") == "EVIDENCE":
+                            eid = ent.get("entity_id")
+                            if isinstance(eid, str) and eid in seen_ids:
+                                # Any second persisted representation of the same identity
+                                # is ambiguous, even when the duplicate is malformed.
+                                duplicate_ids.add(eid)
+                                cache.pop(eid, None)
+                                continue
+                            if isinstance(eid, str):
+                                seen_ids.add(eid)
+                            try:
+                                validate_entity(ent)
+                                expected_fn = os.path.basename(_entity_relpath(ent))
+                                if fn != expected_fn:
+                                    raise MutationError(
+                                        f"EVIDENCE {eid} is not stored at its canonical path"
+                                    )
+                                _require_entity_event(aios_dir, ent)
+                            except (MutationError, OSError, json.JSONDecodeError):
+                                # Malformed, forged, relocated, or receipt-less evidence is
+                                # never resolvable authority.
+                                continue
+                            cache[eid] = ent
+                finally:
+                    os.close(evidence_fd)
+        finally:
+            os.close(root_fd)
 
     if duplicate_ids:
         # Ambiguous persisted identity cannot be used as verification evidence.
@@ -172,6 +193,16 @@ def _verification_relpath(verification_id):
 
 
 def _require_committed_event(aios_dir, record):
+    _require_posix_dirfd_primitives()
+    if os.name == "nt":
+        raise ValueError("descriptor-relative verification containment is not supported on Windows")
+    if not os.path.lexists(aios_dir):
+        raise TransitionError(
+            f"verification record {record['verification_id']} has no matching integrity-bound "
+            f"audit event; state was tampered with or predates M2")
+    if os.path.islink(aios_dir):
+        raise ValueError(f"symlink component rejected: {aios_dir}")
+
     verification_id = record["verification_id"]
     expected_event = {
         "kind": "mutation",
@@ -186,26 +217,38 @@ def _require_committed_event(aios_dir, record):
         "authority": record["authority"],
     }
     expected_event_id = event_identity(expected_event)
-    events_dir = os.path.join(aios_dir, "events")
-    if os.path.isdir(events_dir):
-        for fn in sorted(os.listdir(events_dir)):
-            if not fn.endswith(".json"):
-                continue
-            path = os.path.join(events_dir, fn)
+
+    root_fd, root_real = _open_root_fd(aios_dir)
+    try:
+        try:
+            events_fd = _traverse_dir_fds(root_fd, root_real, ("events",), create=False)
+        except FileNotFoundError:
+            events_fd = -1
+        if events_fd >= 0:
             try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    ev = json.load(fh)
-            except (OSError, json.JSONDecodeError):
-                continue
-            if ev.get("kind") != "mutation" or ev.get("action") != "verification.recorded":
-                continue
-            if ev.get("verification_id") != verification_id:
-                continue
-            if ev.get("event_id") != expected_event_id:
-                continue
-            if os.path.basename(fn) != f"EVT-{fn.split('-', 2)[1]}-{expected_event_id}.json":
-                continue
-            return
+                for fn in sorted(os.listdir(events_fd)):
+                    if not fn.endswith(".json"):
+                        continue
+                    try:
+                        raw = _open_and_read_verified(events_fd, fn, root_real)
+                        ev = json.loads(raw.decode("utf-8"))
+                    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    if ev.get("kind") != "mutation" or ev.get("action") != "verification.recorded":
+                        continue
+                    if ev.get("verification_id") != verification_id:
+                        continue
+                    if ev.get("event_id") != expected_event_id:
+                        continue
+                    if os.path.basename(fn) != f"EVT-{fn.split('-', 2)[1]}-{expected_event_id}.json":
+                        continue
+                    return
+            finally:
+                os.close(events_fd)
+    finally:
+        os.close(root_fd)
     raise TransitionError(
         f"verification record {verification_id} has no matching integrity-bound "
         f"audit event; state was tampered with or predates M2")
@@ -219,46 +262,61 @@ def load_verifications(aios_dir):
     Duplicate verification identities fail closed rather than being silently
     overwritten by directory iteration order.
     """
+    _require_posix_dirfd_primitives()
+    if os.name == "nt":
+        raise ValueError("descriptor-relative verification containment is not supported on Windows")
+
     out = {}
-    vdir = os.path.join(aios_dir, _VERIFICATION_DIR)
-    if not os.path.isdir(vdir):
+    if not os.path.lexists(aios_dir):
         return out
+    if os.path.islink(aios_dir):
+        raise ValueError(f"symlink component rejected: {aios_dir}")
 
-    for fn in sorted(os.listdir(vdir)):
-        if not fn.endswith(".json"):
-            continue
-        path = os.path.join(vdir, fn)
+    root_fd, root_real = _open_root_fd(aios_dir)
+    try:
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                rec = json.load(fh)
-        except (OSError, json.JSONDecodeError) as exc:
-            raise TransitionError(
-                f"invalid persisted verification record {fn!r}"
-            ) from exc
+            vdir_fd = _traverse_dir_fds(root_fd, root_real, (_VERIFICATION_DIR,), create=False)
+        except FileNotFoundError:
+            return out
+        try:
+            for fn in sorted(os.listdir(vdir_fd)):
+                if not fn.endswith(".json"):
+                    continue
+                try:
+                    raw = _open_and_read_verified(vdir_fd, fn, root_real)
+                    rec = json.loads(raw.decode("utf-8"))
+                except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    raise TransitionError(
+                        f"invalid persisted verification record {fn!r}"
+                    ) from exc
 
-        if not isinstance(rec, dict):
-            raise TransitionError(
-                f"invalid persisted verification record {fn!r}: expected object"
-            )
-        verification_id = rec.get("verification_id")
-        identity = rec.get("identity")
-        if (not isinstance(verification_id, str)
-                or not verification_id.startswith("VF-")
-                or not isinstance(identity, str)):
-            raise TransitionError(
-                f"invalid persisted verification record {fn!r}: missing identity"
-            )
-        expected_identity = verification_identity(rec)
-        if identity != expected_identity or verification_id != "VF-" + expected_identity:
-            raise TransitionError(
-                f"verification record {verification_id!r} has invalid identity"
-            )
-        if verification_id in out:
-            raise TransitionError(
-                f"duplicate persisted verification identity {verification_id!r}"
-            )
-        _require_committed_event(aios_dir, rec)
-        out[verification_id] = rec
+                if not isinstance(rec, dict):
+                    raise TransitionError(
+                        f"invalid persisted verification record {fn!r}: expected object"
+                    )
+                verification_id = rec.get("verification_id")
+                identity = rec.get("identity")
+                if (not isinstance(verification_id, str)
+                        or not verification_id.startswith("VF-")
+                        or not isinstance(identity, str)):
+                    raise TransitionError(
+                        f"invalid persisted verification record {fn!r}: missing identity"
+                    )
+                expected_identity = verification_identity(rec)
+                if identity != expected_identity or verification_id != "VF-" + expected_identity:
+                    raise TransitionError(
+                        f"verification record {verification_id!r} has invalid identity"
+                    )
+                if verification_id in out:
+                    raise TransitionError(
+                        f"duplicate persisted verification identity {verification_id!r}"
+                    )
+                _require_committed_event(aios_dir, rec)
+                out[verification_id] = rec
+        finally:
+            os.close(vdir_fd)
+    finally:
+        os.close(root_fd)
     return out
 
 
@@ -307,18 +365,21 @@ def apply_verification(aios_dir, subject_type, subject_id, evidence_refs,
     record["verification_id"] = "VF-" + identity
     record["identity"] = identity
 
-    dest = os.path.join(aios_dir, _verification_relpath(record["verification_id"]))
-    if os.path.exists(dest):
-        existing = _load_existing(dest)
-        if canonical_json(existing) == canonical_json(record):
-            _require_committed_event(aios_dir, record)
-            return {"outcome": outcome, "verification_id": record["verification_id"],
-                    "replayed": True, "event_file": None}
-        raise TransitionError(
-            f"undefined transition for verification {record['verification_id']}: "
-            f"an attempt record with this identity already exists with "
-            f"different content. Verification records are append-only; "
-            f"issue a new attempt instead.")
+    rel_dest = _verification_relpath(record["verification_id"])
+    if os.path.lexists(aios_dir):
+        if os.path.islink(aios_dir):
+            raise ValueError(f"symlink component rejected: {aios_dir}")
+        if path_exists_contained(aios_dir, rel_dest, reject_protected=False):
+            existing = _load_existing(aios_dir, rel_dest)
+            if canonical_json(existing) == canonical_json(record):
+                _require_committed_event(aios_dir, record)
+                return {"outcome": outcome, "verification_id": record["verification_id"],
+                        "replayed": True, "event_file": None}
+            raise TransitionError(
+                f"undefined transition for verification {record['verification_id']}: "
+                f"an attempt record with this identity already exists with "
+                f"different content. Verification records are append-only; "
+                f"issue a new attempt instead.")
 
     event = {
         "kind": "mutation",
@@ -338,7 +399,7 @@ def apply_verification(aios_dir, subject_type, subject_id, evidence_refs,
             datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
             event_identity(event)))
     commit_batch(aios_dir, [
-        (_verification_relpath(record["verification_id"]), record),
+        (rel_dest, record),
         (rel_event, {**event, "timestamp_utc": datetime.datetime.now(
             datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "event_id": event_identity(event)}),

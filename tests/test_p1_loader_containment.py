@@ -155,6 +155,7 @@ def test_gateway_effect_adapter_rejects_traversal_and_symlink(tmp_path: Path):
         with pytest.raises(ValueError, match="symlink"):
             gea._load_persisted_effect(str(tmp_path), "EF-1")
 
+
 def test_repo_paths_rejects_intermediate_directory_static_symlink_escape(tmp_path: Path):
     if not hasattr(os, "symlink"):
         pytest.skip("symlinks unavailable")
@@ -337,3 +338,214 @@ def test_repo_paths_no_pathname_fallback_after_secure_open_failure(tmp_path: Pat
         repo_paths.write_verified_text(root, "new.txt", "hello", reject_protected=False)
 
     assert fallback_calls == []
+
+
+def test_mutation_commit_batch_rejects_symlink_swap_race(tmp_path: Path, monkeypatch):
+    if os.name == "nt" or not hasattr(os, "symlink"):
+        pytest.skip("POSIX dir_fd + symlink race test requires POSIX")
+    import shutil
+    import threading
+    from core import mutation
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    outside_dir = tmp_path / "outside_decisions"
+    outside_dir.mkdir()
+
+    precondition_entered = threading.Event()
+    swap_done = threading.Event()
+
+    def sync_precondition(_aios_dir: str) -> None:
+        precondition_entered.set()
+        assert swap_done.wait(timeout=5.0), "race test attacker thread timed out"
+
+    def attacker() -> None:
+        assert precondition_entered.wait(timeout=5.0), "commit_batch did not reach precondition"
+        dec_dir = aios_dir / "decisions"
+        shutil.rmtree(dec_dir)
+        os.symlink(outside_dir, dec_dir)
+        swap_done.set()
+
+    t = threading.Thread(target=attacker, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(ValueError, match="symlink"):
+            mutation.commit_batch(
+                str(aios_dir),
+                [("decisions/DEC-RACE.json", {"entity_id": "DEC-RACE"})],
+                precondition=sync_precondition,
+            )
+    finally:
+        t.join(timeout=5.0)
+    assert not (outside_dir / "DEC-RACE.json").exists()
+
+
+def test_mutation_recover_pending_rejects_symlink_swap_race(tmp_path: Path, monkeypatch):
+    if os.name == "nt" or not hasattr(os, "symlink"):
+        pytest.skip("POSIX dir_fd + symlink race test requires POSIX")
+    import shutil
+    import threading
+    from core import mutation
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    outside_dir = tmp_path / "outside_recover"
+    outside_dir.mkdir()
+
+    # Stage a pending journaled batch without committing the final replace
+    batch_dir = aios_dir / ".staging" / "batch-race001"
+    batch_dir.mkdir(parents=True)
+    payload = (mutation.canonical_json({"entity_id": "DEC-REC"}) + "\n").encode("utf-8")
+    tmp_file = batch_dir / "staged.tmp"
+    tmp_file.write_bytes(payload)
+    journal = {
+        "batch_id": "race001",
+        "ops": [
+            {
+                "tmp": str(tmp_file),
+                "dest": str(aios_dir / "decisions" / "DEC-REC.json"),
+                "rel_dest": "decisions/DEC-REC.json",
+                "digest": mutation._digest_bytes(payload),
+            }
+        ],
+    }
+    (batch_dir / "journal.json").write_text(mutation.canonical_json(journal), encoding="utf-8")
+
+    traversal_entered = threading.Event()
+    swap_done = threading.Event()
+    real_traverse = mutation._traverse_dir_fds
+
+    def sync_traverse(root_fd: int, root_real: str, dir_parts: tuple[str, ...], *, create: bool = False) -> int:
+        if dir_parts == ("decisions",):
+            traversal_entered.set()
+            assert swap_done.wait(timeout=5.0), "race test attacker thread timed out"
+        return real_traverse(root_fd, root_real, dir_parts, create=create)
+
+    def attacker() -> None:
+        assert traversal_entered.wait(timeout=5.0), "recover_pending did not reach dest traversal"
+        dec_dir = aios_dir / "decisions"
+        shutil.rmtree(dec_dir)
+        os.symlink(outside_dir, dec_dir)
+        swap_done.set()
+
+    monkeypatch.setattr(mutation, "_traverse_dir_fds", sync_traverse)
+    t = threading.Thread(target=attacker, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(ValueError, match="symlink"):
+            mutation.recover_pending(str(aios_dir))
+    finally:
+        t.join(timeout=5.0)
+    assert not (outside_dir / "DEC-REC.json").exists()
+
+
+def test_mutation_load_existing_and_require_committed_event_reject_symlinks(tmp_path: Path):
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlinks unavailable")
+    from core import mutation
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"entity_type": "DECISION", "entity_id": "D-1"}', encoding="utf-8")
+
+    try:
+        os.symlink(outside, aios_dir / "decisions" / "D-1.json")
+    except OSError:
+        pytest.skip("symlink creation not permitted")
+
+    with pytest.raises(ValueError, match="symlink"):
+        mutation._load_existing(str(aios_dir), "decisions/D-1.json")
+
+    ev_link = aios_dir / "events" / "EVT-20260101T000000Z-fake.json"
+    os.symlink(outside, ev_link)
+    entity = {
+        "entity_type": "DECISION",
+        "entity_id": "D-1",
+        "status": "open",
+        "statement": "test",
+        "source_file": "reg.md",
+        "source_line": 1,
+        "snapshot_id": "snap-1",
+    }
+    with pytest.raises(ValueError, match="symlink"):
+        mutation._require_committed_event(str(aios_dir), entity)
+
+
+def test_persist_policy_json_null_sentinel_and_symlink_swap_race(tmp_path: Path, monkeypatch):
+    if os.name == "nt" or not hasattr(os, "symlink"):
+        pytest.skip("POSIX dir_fd + symlink race test requires POSIX")
+    import shutil
+    import threading
+    from core import mutation, policy_registry
+
+    policy = {"policy_type": policy_registry.POLICY_TYPE, "name": "null-sentinel-test"}
+    digest = policy_registry.policy_digest(policy)
+    hex_id = digest.split(":", 1)[1]
+
+    # Case 1: Pre-existing JSON null artifact must NOT be treated as missing
+    aios_null = tmp_path / "aios_null"
+    pol_dir = aios_null / "policies"
+    pol_dir.mkdir(parents=True)
+    (pol_dir / f"{hex_id}.json").write_text("null\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="existing policy identity has different content"):
+        policy_registry.persist_policy(str(aios_null), policy)
+
+    # Case 2: Symlink swap between persist_policy containment check and commit_batch
+    aios_race = tmp_path / "aios_race"
+    (aios_race / "policies").mkdir(parents=True)
+    outside_dir = tmp_path / "outside_policies"
+    outside_dir.mkdir()
+
+    commit_entered = threading.Event()
+    swap_done = threading.Event()
+    real_commit_batch = policy_registry.commit_batch
+
+    def sync_commit_batch(aios_dir: str, payloads, precondition=None):
+        commit_entered.set()
+        assert swap_done.wait(timeout=5.0), "race test attacker thread timed out"
+        return real_commit_batch(aios_dir, payloads, precondition=precondition)
+
+    def attacker() -> None:
+        assert commit_entered.wait(timeout=5.0), "persist_policy did not reach commit_batch"
+        pdir = aios_race / "policies"
+        shutil.rmtree(pdir)
+        os.symlink(outside_dir, pdir)
+        swap_done.set()
+
+    monkeypatch.setattr(policy_registry, "commit_batch", sync_commit_batch)
+    t = threading.Thread(target=attacker, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(ValueError, match="symlink"):
+            policy_registry.persist_policy(str(aios_race), policy)
+    finally:
+        t.join(timeout=5.0)
+    assert not (outside_dir / f"{hex_id}.json").exists()
+
+
+def test_verification_rejects_symlinked_stores(tmp_path: Path):
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlinks unavailable")
+    from core import mutation, verification
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    outside_dir = tmp_path / "outside_verif"
+    outside_dir.mkdir()
+
+    vdir = aios_dir / "verifications"
+    if vdir.exists():
+        vdir.rmdir()
+    os.symlink(outside_dir, vdir)
+
+    with pytest.raises(ValueError, match="symlink"):
+        verification.apply_verification(
+            str(aios_dir),
+            "DECISION",
+            "D-1",
+            [],
+            "tester",
+        )
+    assert list(outside_dir.iterdir()) == []
