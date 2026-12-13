@@ -559,11 +559,7 @@ def retry_gateway_effect(
         raise GatewayTransportError("Gateway retry was replayed/non-executable; execution remains blocked for reconciliation")
     try:
         updated = map_gateway_retry_dispatch(
-            aios_dir, effect_id, actor, response["attempt_id"], provider,
-            retry_permit=persisted, gateway_attempt_id=response["attempt_id"],
-            attempt_fence=response["fence"], target_sha=current["target_sha"],
-            evidence_ref=current["evidence_ref"], lineage_ref=current["lineage_ref"],
-            idempotency_key=current["idempotency_key"],
+            aios_dir, effect_id, actor, provider, response, persisted,
             signer=signer, retry_keyring=retry_keyring, now=now,
         )
     except Exception as exc:
