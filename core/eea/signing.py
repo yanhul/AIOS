@@ -24,18 +24,20 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from . import ATTESTED, SCHEMA, STATUSES, SIGNING_DOMAIN
+from . import ATTESTED, PRODUCTION_ENVIRONMENT, SCHEMA, STATUSES, SIGNING_DOMAIN
 from .canonical import CanonicalError, canonical_bytes, digest
 from .evidence import TOP_FIELDS
 from .ledger import safe_name
 from .signer import key_id_for, verify_signature
 
-AUTH_SCHEMA = "aios.eea.run_authorization/v2"
-AUTH_DOMAIN = b"aios.eea.run_authorization/v2\x00"
+AUTH_SCHEMA = "aios.eea.run_authorization/v3"
+AUTH_DOMAIN = b"aios.eea.run_authorization/v3\x00"
 # supervisor_code_digest (R5): the authorizer computes it from the base commit (baseline.supervisor_code_digest);
 # the signer refuses evidence that names any other Supervisor code.
-AUTH_FIELDS = ("schema", "authorization_id", "repository_id", "pr_number", "pr_head_sha", "merge_base_sha",
-               "run_id", "supervisor_code_digest", "issued_at", "expires_at", "authorizer_key_id")
+# environment (v3, finding F2): the deployment environment the run is authorized for; the signer refuses
+# evidence for any other environment, and a production authority signs only eea-production.
+AUTH_FIELDS = ("schema", "authorization_id", "repository_id", "environment", "pr_number", "pr_head_sha",
+               "merge_base_sha", "run_id", "supervisor_code_digest", "issued_at", "expires_at", "authorizer_key_id")
 PRODUCTION_CUSTODY_PREFIXES = ("kms:", "hsm:", "signer-service:")
 MAX_AUTH_TTL_S = 6 * 3600
 
@@ -122,6 +124,10 @@ class SigningAuthority:
         if unsigned.get("candidate_commit") != binding["pr_head_sha"] or unsigned.get("base_commit") != \
                 binding["merge_base_sha"] or any(binding[k] != authorization[k] for k in binding):
             raise SigningRefused("evidence does not bind the authorized run")
+        if unsigned.get("environment") != authorization["environment"]:
+            raise SigningRefused("evidence environment differs from the authorized environment")
+        if self.production and authorization["environment"] != PRODUCTION_ENVIRONMENT:
+            raise SigningRefused(f"production authority signs only {PRODUCTION_ENVIRONMENT} runs")
         ident = unsigned.get("supervisor_identity") or {}
         if ident.get("key_id") != self.backend.key_id or ident.get("custody") != self.backend.custody:
             raise SigningRefused("evidence names another key or custody")

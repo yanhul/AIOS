@@ -15,11 +15,22 @@ Statement ``aios.eea.runner_attestation/v3`` (signed with DOMAIN over the canoni
   supervisor_code_sha256  digest of the Supervisor code the infrastructure launched (R5); must equal the
                           base-commit Supervisor code digest the verifier computes itself
   trust_anchors_sha256    must equal the pinned anchors digest in force
+  repository_id           must equal the requested repository (F3)
+  environment             must equal the environment of the independent trust pin (F3)
+  toolchain_sha256        digest (toolchain_digest) of the compiler components the infrastructure measured;
+                          the verifier requires it to equal the toolchain recorded in signed evidence (F3)
+  interpreter_sha256      interpreter binary the infrastructure measured; must equal evidence (F3)
+  baseline_digest         baseline.locked_digest of the verifier-owned baseline at the base commit (F3)
   run_id, nonce           must equal the request run_id; nonce (>=32 hex) is consumed once
   delegation_source       must be "infrastructure"
   issued_at, expires_at   validity window, at most MAX_TTL_S
   key_id                  pinned runner attestation key
 Workflow self-declaration (SOURCE_ENV="workflow") is a label only and never yields "attested".
+
+The Supervisor runs before the toolchain and interpreter are measured, so it checks only the fields it
+knows; the independent verifier (verify_in_evidence) checks every field. The Supervisor's "attested"
+verdict is never trusted by the verifier. No infrastructure authority issues these statements yet:
+production stays UNKNOWN (docs/F7_EEA_PRODUCTION_TRUST_BOOTSTRAP.md).
 """
 from __future__ import annotations
 
@@ -38,7 +49,8 @@ FILE_ENV = "AIOS_EEA_RUNNER_ATTESTATION_FILE"
 SOURCE_ENV = "AIOS_EEA_DELEGATION_SOURCE"  # self-declared label only ("workflow"); never upgrades trust
 FIELDS = ("schema", "runner_id", "image_digest", "kernel", "cgroup_delegated_root", "cgroup_controllers",
           "launcher_sha256", "supervisor_code_sha256", "trust_anchors_sha256", "run_id", "nonce", "delegation_source",
-          "issued_at", "expires_at", "key_id")
+          "issued_at", "expires_at", "key_id", "repository_id", "environment", "toolchain_sha256",
+          "interpreter_sha256", "baseline_digest")
 MAX_TTL_S = 3600
 _IMG = re.compile(r"^sha256:[0-9a-f]{64}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -53,8 +65,17 @@ def _controllers(root):
         return None
 
 
+def toolchain_digest(components) -> str | None:
+    """Digest of a measured toolchain ``{component: sha256}``; None when malformed."""
+    if not isinstance(components, dict) or not components or not all(
+            isinstance(k, str) and isinstance(v, str) and _HEX64.match(v) for k, v in components.items()):
+        return None
+    return digest(dict(sorted(components.items())))
+
+
 def check_statement(doc, runner_keys: dict, *, anchors_digest: str | None, run_id: str | None,
-                    at: int, supervisor_code_digest: str | None) -> tuple[dict | None, list]:
+                    at: int, supervisor_code_digest: str | None, repository_id=None,
+                    environment: str | None = None) -> tuple[dict | None, list]:
     """Checks that need no host access; shared by the Supervisor and the independent verifier."""
     try:
         body = {k: doc[k] for k in FIELDS}
@@ -87,12 +108,20 @@ def check_statement(doc, runner_keys: dict, *, anchors_digest: str | None, run_i
          "attested Supervisor code differs from the base-commit Supervisor"),
         (isinstance(body["nonce"], str) and bool(_NONCE.match(body["nonce"])), "nonce malformed"),
         (body["delegation_source"] == "infrastructure", "delegation not provided by infrastructure"),
+        (type(body["repository_id"]) is int and repository_id is not None and body["repository_id"] == repository_id,
+         "statement is for another repository"),
+        (isinstance(body["environment"], str) and environment is not None and body["environment"] == environment,
+         "statement is for another environment"),
+        (all(isinstance(body[k], str) and bool(_HEX64.match(body[k]))
+             for k in ("toolchain_sha256", "interpreter_sha256", "baseline_digest")),
+         "toolchain/interpreter/baseline digest malformed"),
     ]
     return body, [msg for ok, msg in checks if not ok]
 
 
 def evaluate(env, runner_keys: dict, cgroup_root: str | None, *, anchors_digest: str | None, run_id: str | None,
-             supervisor_code_digest: str | None = None, nonce_ledger=None, now=None) -> dict:
+             supervisor_code_digest: str | None = None, nonce_ledger=None, now=None, repository_id=None,
+             environment: str | None = None) -> dict:
     now = int(time.time()) if now is None else now
     declared = env.get(SOURCE_ENV) or "unknown"
     out = {"status": "unattested", "delegation_source": "workflow" if declared == "workflow" else "unknown",
@@ -111,7 +140,8 @@ def evaluate(env, runner_keys: dict, cgroup_root: str | None, *, anchors_digest:
         out.update(status="invalid", reasons=["runner attestation malformed"])
         return out
     body, failed = check_statement(doc, runner_keys, anchors_digest=anchors_digest, run_id=run_id, at=now,
-                                   supervisor_code_digest=supervisor_code_digest)
+                                   supervisor_code_digest=supervisor_code_digest, repository_id=repository_id,
+                                   environment=environment)
     if body is not None:
         if body["kernel"] != platform.release():
             failed.append("kernel differs from the attested runner")
@@ -135,7 +165,9 @@ def evaluate(env, runner_keys: dict, cgroup_root: str | None, *, anchors_digest:
 
 
 def verify_in_evidence(ra, runner_keys: dict, *, anchors_digest: str | None, run_id: str | None,
-                       launcher_sha256: str | None, started_at_ns, supervisor_code_digest: str | None) -> list:
+                       launcher_sha256: str | None, started_at_ns, supervisor_code_digest: str | None,
+                       repository_id=None, environment: str | None = None, toolchain=None,
+                       interpreter_sha256: str | None = None, baseline_digest: str | None = None) -> list:
     """Independent verifier: re-check the infrastructure statement carried in signed evidence.
     Returns failure reasons (empty = acceptable). The Supervisor's ``status`` field is not evidence."""
     if not isinstance(ra, dict) or not isinstance(ra.get("statement"), dict):
@@ -144,9 +176,17 @@ def verify_in_evidence(ra, runner_keys: dict, *, anchors_digest: str | None, run
         return ["evidence start time missing"]
     doc = ra["statement"]
     body, failed = check_statement(doc, runner_keys, anchors_digest=anchors_digest, run_id=run_id,
-                                   at=started_at_ns // 10**9, supervisor_code_digest=supervisor_code_digest)
+                                   at=started_at_ns // 10**9, supervisor_code_digest=supervisor_code_digest,
+                                   repository_id=repository_id, environment=environment)
     if body is None:
         return failed
+    tc = toolchain_digest((toolchain or {}).get("components") if isinstance(toolchain, dict) else None)
+    if tc is None or body["toolchain_sha256"] != tc:
+        failed.append("attested toolchain measurement differs from the toolchain recorded in evidence")
+    if interpreter_sha256 is None or body["interpreter_sha256"] != interpreter_sha256:
+        failed.append("attested interpreter measurement differs from the interpreter recorded in evidence")
+    if baseline_digest is None or body["baseline_digest"] != baseline_digest:
+        failed.append("attested baseline digest differs from the verifier-owned baseline")
     if launcher_sha256 is None or body["launcher_sha256"] != launcher_sha256:
         failed.append("attested launcher differs from the launcher recorded in evidence")
     for k in ("runner_id", "image_digest", "launcher_sha256", "nonce", "cgroup_controllers"):

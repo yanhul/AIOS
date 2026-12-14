@@ -100,6 +100,18 @@ def compute(git_dir: str, base_commit: str, anchors) -> Baseline:
         supervisor_code_digest=supervisor_code_digest(git_dir, base_commit, SELF_PATHS))
 
 
+def locked_digest(b: Baseline) -> str:
+    """Single digest over the whole verifier-owned baseline. The infrastructure runner statement binds
+    it (``baseline_digest``); the verifier recomputes it from the base commit, never from evidence."""
+    return digest({"base_commit": b.base_commit, "test_bundle_digest": b.test_bundle_digest,
+                   "resource_policy_digest": b.resource_policy_digest, "trust_anchors_digest": b.trust_anchors_digest,
+                   "runtime_lock_digest": b.runtime_lock_digest, "interpreter_pins": sorted(b.interpreter_pins),
+                   "toolchain_pins": sorted(sorted(map(list, t)) for t in b.toolchain_pins),
+                   "launcher_source_digest": b.launcher_source_digest,
+                   "sandbox_policy_digest": b.sandbox_policy_digest,
+                   "supervisor_code_digest": b.supervisor_code_digest})
+
+
 def compare(evidence: dict, b: Baseline) -> list:
     """Mismatches between signed evidence and the verifier-owned baseline (each one is BLOCKED)."""
     out = []

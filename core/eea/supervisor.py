@@ -184,7 +184,8 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
     bind["runner_attestation"] = {k: v for k, v in runner_attestation.evaluate(
         exec_config.env, anchors.runner_keys, exec_config.env.get(selftest.CGROUP_ENV),
         anchors_digest=anchors.digest, run_id=request.get("run_id"),
-        supervisor_code_digest=bind["supervisor_code_digest"], nonce_ledger=ra_ledger).items()}
+        supervisor_code_digest=bind["supervisor_code_digest"], nonce_ledger=ra_ledger,
+        repository_id=request.get("repository_id"), environment=bind["environment"]).items()}
     run_lock = None  # without a delegated root the selftest fails cgroup2_delegation and nothing runs
     if exec_config.env.get(selftest.CGROUP_ENV):
         try:

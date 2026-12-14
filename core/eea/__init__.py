@@ -10,3 +10,4 @@ UNKNOWN = "UNKNOWN"
 STATUSES = frozenset({ATTESTED, BLOCKED, UNKNOWN})
 SCHEMA = "aios.eea/v1"
 SIGNING_DOMAIN = b"aios.eea/v1\x00"
+PRODUCTION_ENVIRONMENT = "eea-production"

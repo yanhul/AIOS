@@ -131,7 +131,7 @@ class _TestBackend:
 
 def _auth(authorizer, req, **over):
     a = {"schema": signing.AUTH_SCHEMA, "authorization_id": os.urandom(8).hex(), "repository_id": req["repository_id"],
-         "pr_number": req["pr_number"], "pr_head_sha": req["pr_head_sha"], "merge_base_sha": req["merge_base_sha"],
+         "environment": "eea-test", "pr_number": req["pr_number"], "pr_head_sha": req["pr_head_sha"], "merge_base_sha": req["merge_base_sha"],
          "run_id": req["run_id"], "supervisor_code_digest": "x" * 64, "issued_at": NOW - 10, "expires_at": NOW + 3600,
          "authorizer_key_id": None}
     pubhex = authorizer.public_key_hex
@@ -267,6 +267,7 @@ def test_remote_signer_over_http_and_malicious_service(sctx):
 
 RA_ROOT = "/sys/fs/cgroup/eea-delegated"
 RA_ANCHORS = "a" * 64
+RA_REPO = 1
 RA_LAUNCHER = "b" * 64
 RA_SUPERVISOR = "5" * 64
 
@@ -278,7 +279,8 @@ def _statement(tmp_path, key, **over):
             "trust_anchors_sha256": RA_ANCHORS, "run_id": "run-1", "nonce": os.urandom(16).hex(),
             "supervisor_code_sha256": RA_SUPERVISOR,
             "delegation_source": "infrastructure", "issued_at": NOW - 10, "expires_at": NOW + 1800,
-            "key_id": key.key_id}
+            "key_id": key.key_id, "repository_id": RA_REPO, "environment": "eea-production",
+            "toolchain_sha256": "d" * 64, "interpreter_sha256": "e" * 64, "baseline_digest": "f" * 64}
     body.update(over)
     sig = key._key.sign(runner_attestation.DOMAIN + canonical_bytes({k: body[k] for k in runner_attestation.FIELDS}))
     f = tmp_path / f"ra-{os.urandom(4).hex()}.json"
@@ -296,7 +298,8 @@ def test_runner_attestation_rules(tmp_path, monkeypatch):
     led = NonceLedger(str(nd))
 
     def ev(env, root=RA_ROOT, **kw):
-        args = dict(anchors_digest=RA_ANCHORS, run_id="run-1", supervisor_code_digest=RA_SUPERVISOR, nonce_ledger=led)
+        args = dict(anchors_digest=RA_ANCHORS, run_id="run-1", supervisor_code_digest=RA_SUPERVISOR, nonce_ledger=led,
+                    repository_id=RA_REPO, environment="eea-production")
         args.update(kw)
         return runner_attestation.evaluate(env, keys, root, **args)
     assert ev({})["status"] == "unattested"
@@ -502,16 +505,23 @@ def _prod_ra_ctx(vctx, tmp_path, monkeypatch):
     base = bl.compute(vctx.repo.git_dir, vctx.repo.base, anchors)
     nd = tmp_path / f"ran-{os.urandom(3).hex()}"
     nd.mkdir(mode=0o700)
+    measured = _baseline_fields(base)
 
     def ra(**over):
         st = _statement(tmp_path, infra, **{"trust_anchors_sha256": anchors.digest, "run_id": vctx.req["run_id"],
                                             "launcher_sha256": "1" * 64,
-                                            "supervisor_code_sha256": base.supervisor_code_digest, **over})
+                                            "supervisor_code_sha256": base.supervisor_code_digest,
+                                            "repository_id": vctx.req["repository_id"],
+                                            "toolchain_sha256": runner_attestation.toolchain_digest(
+                                                measured["toolchain"]["components"]),
+                                            "interpreter_sha256": measured["interpreter_sha256"],
+                                            "baseline_digest": bl.locked_digest(base), **over})
         return runner_attestation.evaluate({runner_attestation.FILE_ENV: st}, anchors.runner_keys, RA_ROOT,
                                            anchors_digest=anchors.digest, run_id=vctx.req["run_id"],
                                            supervisor_code_digest=base.supervisor_code_digest,
-                                           nonce_ledger=NonceLedger(str(nd)))
-    ctx = type("P", (), dict(anchors=anchors, base=base, ra=ra, pin=pin))
+                                           nonce_ledger=NonceLedger(str(nd)),
+                                           repository_id=vctx.req["repository_id"], environment="eea-production")
+    ctx = type("P", (), dict(anchors=anchors, base=base, ra=ra, pin=pin, infra=infra))
     return ctx
 
 

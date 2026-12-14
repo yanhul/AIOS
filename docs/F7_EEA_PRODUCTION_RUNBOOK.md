@@ -60,7 +60,7 @@ Independent check, done by a reviewer and not by the runner: `GET /repos/{o}/{r}
 Topology: the runner is the Supervisor. It talks to `RemoteSigner` over HTTPS. The signer service runs `SigningAuthority` with `KmsBackend` and calls the KMS `AsymmetricSign` operation (Ed25519).
 
 * **Key.** Ed25519, non-exportable, in a KMS or HSM. Only the signer service identity has `sign`; nobody has `export` or `import`. The public key goes into the anchors `keys`, and the custody string is `kms:<provider>`.
-* **Authorizer.** A separate key, held by the trigger (for example a `main`-only workflow in `eea-production` or a GitHub App). It signs one `aios.eea.run_authorization/v2` per run: repository id, PR, head, merge base, run id, `supervisor_code_digest` (computed from the base commit with `core.eea.baseline.supervisor_code_digest`, never taken from the runner), TTL ≤ 6 h. That authorizer key appears in the signer service's configuration, not on the runner.
+* **Authorizer.** A separate key, held by the trigger (for example a `main`-only workflow in `eea-production` or a GitHub App). It signs one `aios.eea.run_authorization/v3` per run: repository id, environment (`eea-production`; the signer refuses evidence for any other environment, and a production authority refuses any authorization for another environment), PR, head, merge base, run id, `supervisor_code_digest` (computed from the base commit with `core.eea.baseline.supervisor_code_digest`, never taken from the runner), TTL ≤ 6 h. That authorizer key appears in the signer service's configuration, not on the runner.
 * **Client (`RemoteSigner`).**
   - `https` only, `ca_file` = the signer's CA bundle (pinned; the system store is not used), hostname verified, TLS ≥ 1.2.
   - Optional mTLS client certificate from the environment secrets.
@@ -107,8 +107,13 @@ The infrastructure owner, not the workflow, issues one statement per run and sig
 | `delegation_source` | `"infrastructure"` | must be exactly that |
 | `issued_at`, `expires_at` | validity ≤ 1 h | in window |
 | `key_id` | infrastructure key | pinned, not revoked |
+| `repository_id` | repository the run is for | equals the request |
+| `environment` | deployment environment | equals the trust-pin environment |
+| `toolchain_sha256` | `runner_attestation.toolchain_digest` of the compiler components the infrastructure measured | verifier only: equals the toolchain in signed evidence |
+| `interpreter_sha256` | interpreter binary the infrastructure measured | verifier only: equals evidence `interpreter_sha256` |
+| `baseline_digest` | `baseline.locked_digest` of the verifier-owned baseline at the base commit | verifier only: equals its own recomputation |
 
-The Supervisor copies the signed statement (fields plus signature) into the evidence. The production verifier re-checks it independently: the signature against `runner_attestation_keys`, the run id, the anchors digest, that the launcher digest equals the evidence `init_digest`, validity at the evidence start time, and that recorded fields equal the signed ones. It also consumes the statement nonce in its own ledger. A `status: attested` claim without a verifiable statement gives `UNKNOWN`.
+The Supervisor copies the signed statement (fields plus signature) into the evidence. The production verifier re-checks it independently: the signature against `runner_attestation_keys`, the run id, the anchors digest, that the launcher digest equals the evidence `init_digest`, repository, environment, toolchain, interpreter and locked-baseline bindings, validity at the evidence start time, and that recorded fields equal the signed ones. It also consumes the statement nonce in its own ledger; a production verifier without a durable nonce ledger returns `UNKNOWN` (finding F1). A `status: attested` claim without a verifiable statement gives `UNKNOWN`.
 
 Delivered as a file named by `AIOS_EEA_RUNNER_ATTESTATION_FILE`, written by the infrastructure agent and not by the workflow. `AIOS_EEA_DELEGATION_SOURCE=workflow` is a self-declared label and is never accepted as attestation.
 

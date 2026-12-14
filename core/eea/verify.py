@@ -13,8 +13,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import ATTESTED, BLOCKED, SCHEMA, STATUSES, UNKNOWN, runner_attestation
-from .baseline import Baseline
+from . import (
+    ATTESTED,
+    BLOCKED,
+    PRODUCTION_ENVIRONMENT,
+    SCHEMA,
+    STATUSES,
+    UNKNOWN,
+    runner_attestation,
+)
+from .baseline import Baseline, locked_digest
 from .baseline import compare as compare_baseline
 from .canonical import CanonicalError, digest
 from .evidence import GRANULARITY, OUTCOMES, REF_FIELDS, TOP_FIELDS, UNIT_FIELDS
@@ -78,9 +86,6 @@ def _unit_lifecycle(u) -> Verdict | None:
     return None
 
 
-PRODUCTION_ENVIRONMENT = "eea-production"
-
-
 def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledger=None, now_ns: int,
            production: bool = True, baseline=None) -> Verdict:
     """``request`` holds the values the verifier expects, computed independently of the evidence."""
@@ -136,12 +141,18 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         ra_fail = runner_attestation.verify_in_evidence(
             ra, getattr(anchors, "runner_keys", {}) or {}, anchors_digest=getattr(anchors, "digest", None),
             run_id=request.get("run_id"), launcher_sha256=evidence["init_digest"], started_at_ns=evidence["started_at"],
-            supervisor_code_digest=baseline.supervisor_code_digest)
+            supervisor_code_digest=baseline.supervisor_code_digest, repository_id=request.get("repository_id"),
+            environment=pin.environment, toolchain=evidence["toolchain"],
+            interpreter_sha256=evidence["interpreter_sha256"], baseline_digest=locked_digest(baseline))
         if ra_fail:
             return _u("runner attestation not independently verified: " + "; ".join(ra_fail))
+        # F1: replay protection is mandatory in production; without a durable ledger the same evidence
+        # (and the same runner statement) would verify as ATTESTED any number of times.
+        if nonce_ledger is None:
+            return _u("production verification requires a durable nonce ledger (replay protection unavailable)")
         ra_nonce = "ra-" + ra["statement"]["nonce"]
         try:
-            if nonce_ledger is not None and nonce_ledger.consumed(ra_nonce):
+            if nonce_ledger.consumed(ra_nonce):
                 return _b("runner attestation statement already used (replay)")
         except LedgerError as exc:
             return Verdict(exc.status, (str(exc),))
