@@ -47,7 +47,7 @@ def test_f7_targeted_aios_tests_run_inside_sandbox(tmp_path):
         runtime.fetch_wheels(str(ROOT / "eea/requirements.lock"), cache)
 
     src = tmp_path / "src"
-    files = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, env=ENV, check=True,
+    files = subprocess.run(["git", "-c", f"safe.directory={ROOT}", "ls-files", "-z"], cwd=ROOT, env=ENV, check=True,
                            capture_output=True).stdout.split(b"\0")
     for rel in filter(None, (f.decode() for f in files)):
         if (ROOT / rel).is_file() and not (ROOT / rel).is_symlink():

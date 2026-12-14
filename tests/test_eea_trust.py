@@ -17,8 +17,8 @@ from core.eea import BLOCKED, UNKNOWN, runner_attestation, signing, trust_pin
 from core.eea.canonical import canonical_bytes, sha256_hex
 from core.eea.ledger import NonceLedger
 from core.eea.signer import Signer, key_id_for
-from tests.test_eea_supervisor import (  # noqa: F401 - fixtures
-    _evidence, _run, launches, pin_doc, pin_env, repo, tpin, vctx)
+from tests.test_eea_supervisor import _evidence, _run, pin_doc, pin_env, tpin
+from tests.test_eea_supervisor import launches, repo, vctx  # noqa: F401,F811 - pytest fixtures
 from core.eea.trust_anchor import load_trust_anchors
 from core.eea.verify import verify
 
