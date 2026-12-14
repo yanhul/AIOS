@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from core.process_env import child_process_environment
 from typing import Mapping, Protocol, Sequence
 
 
