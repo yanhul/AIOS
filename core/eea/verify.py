@@ -125,6 +125,9 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return _u(f"trust pin environment {pin.environment!r} is not {PRODUCTION_ENVIRONMENT!r}")
         if evidence["environment"] != pin.environment:
             return _b("evidence environment differs from the trust pin environment (substitution)")
+        # A5: only a signed, sequenced pin checked against an independent high-water mark (trust_pin.verify_v2)
+        if not getattr(pin, "rollback_protected", False):
+            return _u("trust pin is not a signed v2 pin with an independent high-water mark (rollback possible)")
         # R3: every baseline digest is computed by the verifier itself (baseline.compute), never taken from
         # the request; the caller cannot weaken it by omitting or editing request fields.
         if not isinstance(baseline, Baseline):
@@ -150,6 +153,9 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         # (and the same runner statement) would verify as ATTESTED any number of times.
         if nonce_ledger is None:
             return _u("production verification requires a durable nonce ledger (replay protection unavailable)")
+        # A1: a ledger without an independent high-water mark can be rolled back with its storage.
+        if not getattr(nonce_ledger, "rollback_protected", False):
+            return _u("nonce ledger has no independent high-water mark: replay after rollback cannot be excluded")
         ra_nonce = "ra-" + ra["statement"]["nonce"]
         try:
             if nonce_ledger.consumed(ra_nonce):
@@ -223,9 +229,13 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         bad = _unit_lifecycle(u)
         if bad:
             return bad
-    if nonce_ledger is not None and not nonce_ledger.consume(str(evidence["nonce"])):
-        return _b("nonce already consumed (replay)")
-    if production and nonce_ledger is not None and \
-            not nonce_ledger.consume("ra-" + evidence["runner_attestation"]["statement"]["nonce"]):
-        return _b("runner attestation statement already used (replay)")
+    # A3: ATTESTED only after the ledger confirmed a durable one-time commit; any ledger failure is a verdict
+    try:
+        if nonce_ledger is not None and not nonce_ledger.consume(str(evidence["nonce"])):
+            return _b("nonce already consumed (replay)")
+        if production and nonce_ledger is not None and \
+                not nonce_ledger.consume("ra-" + evidence["runner_attestation"]["statement"]["nonce"]):
+            return _b("runner attestation statement already used (replay)")
+    except LedgerError as exc:
+        return Verdict(exc.status, (str(exc),))
     return Verdict(ATTESTED, ("execution facts verified; this is not a test PASS",))

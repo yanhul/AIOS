@@ -191,3 +191,132 @@ def load(env, *, repository_id, candidate_roots=(), now: int | None = None) -> P
     if pin.issued_at > now + CLOCK_SKEW_S:
         return PinResult(UNKNOWN, ("trust pin issued in the future",))
     return PinResult(None, (), pin)
+
+
+# ------------------------------------------------------------------ v2: signed, sequenced, revocable (A4/A5)
+#
+# Not wired into ``load`` and no production pin authority exists: a v2 pin is accepted only by
+# ``verify_v2`` with authority keys supplied out of band (verifier configuration, never the repository,
+# never the runner environment) and an independent high-water mark (ledger.HighWaterMark). Until both
+# exist, production stays UNKNOWN (the production verifier requires ``pin.rollback_protected``).
+
+SCHEMA_V2 = "aios.eea.trust_pin/v2"
+DOMAIN_V2 = b"aios.eea.trust_pin/v2\x00"
+FIELDS_V2 = ("schema", "repository_id", "environment", "anchors_sha256", "signer_key_id", "sequence",
+             "previous_pin_digest", "issued_at", "expires_at", "pin_authority_key_id")
+REVOCATIONS_SCHEMA = "aios.eea.trust_pin_revocations/v1"
+REVOCATIONS_DOMAIN = b"aios.eea.trust_pin_revocations/v1\x00"
+REVOCATIONS_FIELDS = ("schema", "repository_id", "environment", "revoked", "min_sequence", "issued_at",
+                      "expires_at", "pin_authority_key_id")
+MAX_REVOCATIONS_AGE_S = 86400
+
+
+@dataclass(frozen=True)
+class TrustPinV2:
+    repository_id: int
+    environment: str
+    anchors_sha256: str
+    signer_key_id: str
+    sequence: int
+    previous_pin_digest: str | None
+    issued_at: int
+    expires_at: int
+    source: str
+    digest: str
+    rollback_protected: bool
+
+
+def _signed(raw, schema, fields, domain, authority_keys):
+    """Returns (body, None) or (None, PinResult). Unknown key or bad signature: BLOCKED."""
+    from .signer import verify_signature
+    try:
+        doc = json.loads(raw)
+        if not isinstance(doc, dict) or set(doc) != set(fields) | {"signature"} or doc["schema"] != schema:
+            raise ValueError
+        body = {k: doc[k] for k in fields}
+        pub = authority_keys.get(body["pin_authority_key_id"]) if isinstance(body["pin_authority_key_id"], str) \
+            else None
+        if pub is None:
+            return None, PinResult(BLOCKED, (f"{schema}: authority key not pinned out of band",))
+        if not verify_signature(pub, body, str(doc["signature"]), domain=domain):
+            return None, PinResult(BLOCKED, (f"{schema}: signature invalid",))
+    except (ValueError, TypeError, KeyError, UnicodeError):
+        return None, PinResult(UNKNOWN, (f"{schema}: malformed",))
+    except Exception:  # noqa: BLE001 - canonicalization of hostile input: malformed, not a crash
+        return None, PinResult(UNKNOWN, (f"{schema}: malformed",))
+    return body, None
+
+
+def verify_v2(raw, *, authority_keys: dict, repository_id: int, environment: str, high_water,
+              revocations_raw, source="file", now: int | None = None) -> PinResult:
+    now = int(time.time()) if now is None else now
+    if not authority_keys:
+        return PinResult(UNKNOWN, ("no pin authority key configured (independent trust administrator absent)",))
+    body, bad = _signed(raw, SCHEMA_V2, FIELDS_V2, DOMAIN_V2, authority_keys)
+    if bad:
+        return bad
+    rid, env, a, sk, seq, prev, i, e = (body[k] for k in FIELDS_V2[1:9])
+    if type(rid) is not int or not isinstance(env, str) or not isinstance(a, str) or not _HEX64.match(a) \
+            or not isinstance(sk, str) or type(seq) is not int or seq < 1 or type(i) is not int \
+            or type(e) is not int or not 0 < e - i <= MAX_VALIDITY_S \
+            or not (prev is None or (isinstance(prev, str) and _HEX64.match(prev))) or (seq == 1) != (prev is None):
+        return PinResult(UNKNOWN, ("trust pin v2 values malformed",))
+    pin_digest = digest(body)
+    if rid != repository_id:
+        return PinResult(BLOCKED, (f"trust pin bound to repository {rid}, not {repository_id}",))
+    if env != environment:
+        return PinResult(BLOCKED, (f"trust pin bound to environment {env!r}, not {environment!r}",))
+    if now >= e:
+        return PinResult(UNKNOWN, ("trust pin expired (stale)",))
+    if i > now + CLOCK_SKEW_S:
+        return PinResult(UNKNOWN, ("trust pin issued in the future",))
+    # revocation list: required, signed by the same authority, fresh
+    if revocations_raw is None:
+        return PinResult(UNKNOWN, ("trust pin revocation list unavailable",))
+    rev, bad = _signed(revocations_raw, REVOCATIONS_SCHEMA, REVOCATIONS_FIELDS, REVOCATIONS_DOMAIN, authority_keys)
+    if bad:
+        return bad
+    if rev["repository_id"] != repository_id or rev["environment"] != environment \
+            or not isinstance(rev["revoked"], list) or type(rev["min_sequence"]) is not int \
+            or type(rev["issued_at"]) is not int or type(rev["expires_at"]) is not int \
+            or not 0 < rev["expires_at"] - rev["issued_at"] <= MAX_REVOCATIONS_AGE_S:
+        return PinResult(UNKNOWN, ("trust pin revocation list malformed or for another scope",))
+    if not rev["issued_at"] - CLOCK_SKEW_S <= now < rev["expires_at"]:
+        return PinResult(UNKNOWN, ("trust pin revocation list stale",))
+    if pin_digest in rev["revoked"]:
+        return PinResult(BLOCKED, ("trust pin revoked",))
+    if seq < rev["min_sequence"]:
+        return PinResult(BLOCKED, (f"trust pin sequence {seq} below revocation minimum {rev['min_sequence']}",))
+    # independent high-water mark: rollback, equivocation and broken rotation chains
+    if high_water is None:
+        return PinResult(UNKNOWN, ("no independent high-water mark for trust pin sequence",))
+    try:
+        hw = high_water.read()
+    except Exception as exc:  # noqa: BLE001 - backend failure is unavailability
+        return PinResult(UNKNOWN, (f"trust pin high-water mark unavailable ({type(exc).__name__})",))
+    if hw is None:
+        if seq != 1:
+            return PinResult(UNKNOWN, ("high-water mark empty but pin is not the genesis pin (lost mark?)",))
+        expected = None
+    else:
+        hseq, hdig = hw
+        if seq < hseq:
+            return PinResult(BLOCKED, (f"trust pin rollback: sequence {seq} < high-water mark {hseq}",))
+        if seq == hseq:
+            if pin_digest != hdig:
+                return PinResult(BLOCKED, ("trust pin equivocation: same sequence, different content",))
+            expected = False  # already recorded: no advance
+        elif prev != hdig:
+            return PinResult(BLOCKED, ("trust pin rotation does not chain to the recorded pin",))
+        else:
+            expected = (hseq, hdig)
+    if expected is not False:
+        try:
+            ok = high_water.compare_and_set(expected, (seq, pin_digest))
+        except Exception as exc:  # noqa: BLE001
+            return PinResult(UNKNOWN, (f"trust pin high-water mark advance uncertain ({type(exc).__name__})",))
+        if ok is not True:
+            return PinResult(BLOCKED, ("trust pin high-water mark changed concurrently",))
+    pin = TrustPinV2(rid, env, a, sk, seq, prev, i, e, source, pin_digest,
+                     getattr(high_water, "independent", False) is True)
+    return PinResult(None, (), pin)

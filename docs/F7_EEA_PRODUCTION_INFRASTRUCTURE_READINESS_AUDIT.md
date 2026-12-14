@@ -199,3 +199,17 @@ No secret was requested or handled. Credentials must go through the provider's c
 | Production run | — | — | — | NOT_RUN |
 
 **Overall: `BLOCKED`** — every component lacks real infrastructure. Production remains `UNKNOWN`.
+
+## H. Remediation update (A1–A5)
+
+See `docs/F7_EEA_NONCE_LEDGER_REMEDIATION.md`.
+
+| ID | Change | Status |
+|---|---|---|
+| A1 | hash-chained ledger + `HighWaterMark` contract; production requires `rollback_protected` | code + tests; no independent mark backend → production `UNKNOWN` |
+| A2 | verifier service design | `NOT_IMPLEMENTED` |
+| A3 | all ledger I/O → `LedgerError`; verifier returns a verdict; signer refuses | closed in code (tested) |
+| A4 | requires a distinct trust administrator / custodian | `BLOCKED` |
+| A5 | `trust_pin/v2` + `verify_v2`; production verifier refuses non-v2 pins | code + tests; no pin authority, not wired into `load` → production `UNKNOWN` |
+
+Overall remains **`BLOCKED`** for production; production status **`UNKNOWN`**.

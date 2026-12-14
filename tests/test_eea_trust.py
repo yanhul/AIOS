@@ -491,6 +491,61 @@ def test_supervisor_refuses_external_signer_not_pinned_by_anchors(repo, launches
 
 # ------------------------------------------------------------------ audit regression: runner attestation is re-verified
 
+class MemoryHighWaterMark:
+    """TEST DOUBLE ONLY. In-process compare-and-set cell that declares itself independent so the
+    production code path can be exercised. It is not durable and not independent of anything; no
+    production verifier may use it (docs/F7_EEA_NONCE_LEDGER_REMEDIATION.md)."""
+    independent = True
+
+    def __init__(self):
+        self.value, self.fail, self.fail_cas = None, None, None
+
+    def read(self):
+        if self.fail:
+            raise self.fail
+        return self.value
+
+    def compare_and_set(self, expected, new):
+        if self.fail or self.fail_cas:
+            raise self.fail or self.fail_cas
+        if self.value != (tuple(expected) if expected else None):
+            return False
+        self.value = tuple(new)
+        return True
+
+
+def sign_pin_v2(authority, *, repository_id, anchors_sha256, environment="eea-production", sequence=1,
+                previous_pin_digest=None, issued_at=None, expires_at=None, signer_key_id="ed25519:" + "0" * 32):
+    """Throwaway-authority v2 pin for tests; never a production pin."""
+    i = NOW - 10 if issued_at is None else issued_at
+    body = {"schema": trust_pin.SCHEMA_V2, "repository_id": repository_id, "environment": environment,
+            "anchors_sha256": anchors_sha256, "signer_key_id": signer_key_id, "sequence": sequence,
+            "previous_pin_digest": previous_pin_digest, "issued_at": i,
+            "expires_at": NOW + 3600 if expires_at is None else expires_at,
+            "pin_authority_key_id": authority.key_id}
+    return json.dumps({**body, "signature": authority._key.sign(trust_pin.DOMAIN_V2 + canonical_bytes(body)).hex()})
+
+
+def sign_revocations(authority, *, repository_id, environment="eea-production", revoked=(), min_sequence=0,
+                     issued_at=None, expires_at=None):
+    i = NOW - 10 if issued_at is None else issued_at
+    body = {"schema": trust_pin.REVOCATIONS_SCHEMA, "repository_id": repository_id, "environment": environment,
+            "revoked": list(revoked), "min_sequence": min_sequence, "issued_at": i,
+            "expires_at": NOW + 3600 if expires_at is None else expires_at, "pin_authority_key_id": authority.key_id}
+    return json.dumps({**body, "signature": authority._key.sign(trust_pin.REVOCATIONS_DOMAIN + canonical_bytes(body))
+                       .hex()})
+
+
+def v2_pin_for(repo_id, anchors):
+    authority = Signer(Ed25519PrivateKey.generate(), "pin-authority")  # throwaway test key
+    r = trust_pin.verify_v2(sign_pin_v2(authority, repository_id=repo_id, anchors_sha256=anchors),
+                            authority_keys={authority.key_id: authority.public_key_hex}, repository_id=repo_id,
+                            environment="eea-production", high_water=MemoryHighWaterMark(),
+                            revocations_raw=sign_revocations(authority, repository_id=repo_id), now=NOW)
+    assert r.status is None, r
+    return r.pin
+
+
 def _prod_ra_ctx(vctx, tmp_path, monkeypatch):
     """Production verifier context built from the fixture repository: a test pin naming eea-production,
     a verifier-computed baseline, a throwaway infrastructure key. None of it is a production credential."""
@@ -499,7 +554,10 @@ def _prod_ra_ctx(vctx, tmp_path, monkeypatch):
     monkeypatch.setattr("core.eea.verify.is_production_custody", lambda c: True)  # stands in for KMS custody only
     monkeypatch.setattr(runner_attestation, "_controllers", lambda root: ["cpu", "memory", "pids"])
     infra = Signer(Ed25519PrivateKey.generate(), "infra")  # throwaway test key, not an infrastructure key
-    pin = tpin(vctx.repo.pin, environment="eea-production")
+    pin = v2_pin_for(vctx.req["repository_id"], vctx.repo.pin)
+    nl = tmp_path / f"pnl-{os.urandom(3).hex()}"
+    nl.mkdir(mode=0o700)
+    vctx.nonces = NonceLedger(str(nl), high_water=MemoryHighWaterMark())  # test double, see class docstring
     anchors = dataclasses.replace(load_trust_anchors(vctx.repo.git_dir, vctx.repo.base, pin=pin),
                                   runner_keys={infra.key_id: infra.public_key_hex})
     base = bl.compute(vctx.repo.git_dir, vctx.repo.base, anchors)

@@ -41,6 +41,7 @@ import re
 import time
 
 from .canonical import CanonicalError, digest
+from .ledger import LedgerError
 from .signer import verify_signature
 
 SCHEMA = "aios.eea.runner_attestation/v3"
@@ -152,8 +153,12 @@ def evaluate(env, runner_keys: dict, cgroup_root: str | None, *, anchors_digest:
     if not failed:
         if nonce_ledger is None:
             failed.append("no nonce ledger: statement freshness cannot be enforced")
-        elif not nonce_ledger.consume("ra-" + body["nonce"]):
-            failed.append("statement nonce already used (replay)")
+        else:
+            try:
+                if not nonce_ledger.consume("ra-" + body["nonce"]):
+                    failed.append("statement nonce already used (replay)")
+            except LedgerError as exc:
+                failed.append(f"statement nonce ledger {exc.status}: {exc}")
     if failed:
         out.update(status="invalid", reasons=failed)
         return out

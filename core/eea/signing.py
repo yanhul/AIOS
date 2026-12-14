@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from . import ATTESTED, PRODUCTION_ENVIRONMENT, SCHEMA, STATUSES, SIGNING_DOMAIN
 from .canonical import CanonicalError, canonical_bytes, digest
 from .evidence import TOP_FIELDS
-from .ledger import safe_name
+from .ledger import LedgerError, safe_name
 from .signer import key_id_for, verify_signature
 
 AUTH_SCHEMA = "aios.eea.run_authorization/v3"
@@ -135,12 +135,15 @@ class SigningAuthority:
             raise SigningRefused("evidence names a Supervisor other than the authorized one")
         if not safe_name(unsigned["nonce"]) or not safe_name(authorization["authorization_id"]):
             raise SigningRefused("nonce or authorization id is not a safe identifier")
-        if self.nonces.consumed(str(unsigned["nonce"])):
-            raise SigningRefused("evidence nonce already used")
-        if not self.auth_ledger.consume(str(authorization["authorization_id"])):
-            raise SigningRefused("run authorization already used")
-        if not self.nonces.consume(str(unsigned["nonce"])):
-            raise SigningRefused("evidence nonce already used")
+        try:
+            if self.nonces.consumed(str(unsigned["nonce"])):
+                raise SigningRefused("evidence nonce already used")
+            if not self.auth_ledger.consume(str(authorization["authorization_id"])):
+                raise SigningRefused("run authorization already used")
+            if not self.nonces.consume(str(unsigned["nonce"])):
+                raise SigningRefused("evidence nonce already used")
+        except LedgerError as exc:  # A3: storage failure refuses; it is never a signature
+            raise SigningRefused(f"signer ledger {exc.status}: {exc}") from None
         return self.backend.sign_message(SIGNING_DOMAIN + canonical_bytes(unsigned))
 
 
