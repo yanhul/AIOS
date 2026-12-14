@@ -264,7 +264,7 @@ def test_minimind_child_environment_uses_the_strict_allowlist():
         "PATH": "/usr/bin",
         "HOME": "/tmp",
         "FUTURE_UNKNOWN_CREDENTIAL": "synthetic-credential",
-        "AIOS_PROVIDER_SIGNING_KEYS": '{"minimind":"synthetic-signing-secret"}',
+        "AIOS_PROVIDER_SIGNING_KEYS": '{"other-provider":"synthetic-signing-secret"}',
         "PYTHONPATH": "/tmp/hijack",
         "LD_PRELOAD": "/tmp/evil.so",
     }
