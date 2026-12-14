@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from adapters.bounded_process import OutputLimitExceeded, output_limit_error, run_bounded, timeout_error
+from core.process_env import child_process_environment
 from core.pcb_eda import (
     PcbEdaRequest,
     validate_kit_receipt,
@@ -247,7 +248,8 @@ def _run_bound(request, dir_fd, identity, kit_root, input_dir, output_dir,
 
     try:
         proc = run_bounded(command, timeout=timeout_seconds,
-                           max_stdout_bytes=max_output_bytes, max_stderr_bytes=max_output_bytes)
+                           max_stdout_bytes=max_output_bytes, max_stderr_bytes=max_output_bytes,
+                           env=child_process_environment())
     except subprocess.TimeoutExpired as exc:
         raise timeout_error(f"Audit Kit timed out after {timeout_seconds}s", exc) from exc
     except OutputLimitExceeded as exc:
