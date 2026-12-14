@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
       - name: EEA tests as the unprivileged runner (sandbox tests skip with reasons)
-        run: python -m pytest -q -rs tests/test_eea_supervisor.py tests/test_eea_sandbox.py tests/test_eea_trust.py tests/test_eea_runtime.py tests/test_eea_aios_in_sandbox.py tests/test_f6_f7_trusted_test_evidence.py tests/test_subprocess_env_call_sites.py
+        run: python -m pytest -q -rs tests/test_eea_supervisor.py tests/test_eea_sandbox.py tests/test_eea_trust.py tests/test_eea_runlock.py tests/test_eea_runtime.py tests/test_eea_aios_in_sandbox.py tests/test_f6_f7_trusted_test_evidence.py tests/test_subprocess_env_call_sites.py
       - name: Toolchain and interpreter identity (measurement; printed, not gating)
         run: PYTHONPATH=. python -m core.eea.toolchain /usr/bin/gcc | tee eea-toolchain.json
       - name: Runtime lock matches PyPI published hashes
@@ -58,7 +58,7 @@ jobs:
       - name: Sandbox and end-to-end tests as root on the delegated subtree (skip = failure)
         run: |
           sudo env "PATH=$PATH" $(env | grep '^AIOS_EEA_') AIOS_REQUIRE_OS_SANDBOX=1 "$(command -v python)" -m pytest -q -rs -p no:cacheprovider \
-            -s tests/test_eea_sandbox.py tests/test_eea_supervisor.py tests/test_eea_trust.py tests/test_eea_runtime.py \
+            -s tests/test_eea_sandbox.py tests/test_eea_supervisor.py tests/test_eea_trust.py tests/test_eea_runlock.py tests/test_eea_runtime.py \
             tests/test_eea_aios_in_sandbox.py
       - name: Rootless feasibility probe (measurement; result recorded, not gating)
         run: |
