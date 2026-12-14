@@ -197,6 +197,12 @@ class GatewayCLITransport:
 
     def request(self, command: str, **fields: object) -> dict[str, object]:
         payload = {"command": command, **fields}
+        child_env = child_process_environment()
+        # Public verification material is not a credential. Forward it only to
+        # the gateway verifier process, never to generic/untrusted workloads.
+        public_retry_keys = os.environ.get("AIOS_GATEWAY_RETRY_PUBLIC_KEYS")
+        if isinstance(public_retry_keys, str) and public_retry_keys.strip():
+            child_env["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"] = public_retry_keys
         try:
             completed = subprocess.run(
                 [self.python, self.cli_path, "--state", self.state_path,
@@ -204,7 +210,7 @@ class GatewayCLITransport:
                  "--governance", json.dumps(self.governance, sort_keys=True)],
                 input=json.dumps(payload, sort_keys=True) + "\n",
                 text=True, capture_output=True, check=False, timeout=30,
-                env=child_process_environment(),
+                env=child_env,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GatewayTransportError(f"Gateway transport unavailable: {exc}") from exc
