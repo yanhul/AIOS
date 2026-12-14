@@ -7,6 +7,11 @@ on:
   pull_request:
     paths:
       - adapters/bounded_process.py
+      - core/process_env.py
+      - core/provider_authority.py
+      - adapters/process.py
+      - adapters/kicad/adapter.py
+      - tests/test_b09_process_env_isolation.py
       - tests/test_audit_f05_f06_closure.py
       - adapters/pcb_eda/adapter.py
       - .github/workflows/windows-process-tree.yml
@@ -27,6 +32,8 @@ jobs:
           python-version: "3.12"
       - name: Install test dependencies
         run: python -m pip install pytest PyYAML
+      - name: B09 subprocess credential isolation tests (Windows)
+        run: python -m pytest -q tests/test_b09_process_env_isolation.py
       - name: Process-tree / bounded subprocess tests (Windows)
         # F-05 process-tree tests + F-06 native fail-closed check. Tests that
         # persist policy files are excluded because policy filenames contain ':'
