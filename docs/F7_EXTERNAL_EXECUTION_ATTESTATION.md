@@ -1,6 +1,6 @@
 # F7 External Execution Attestation (EEA): threat model and Supervisor contract
 
-Status: DESIGN, revision 3 (review of revision 2 applied, 2026-12-14). No code in this change.
+Status: DESIGN, revision 4 (review of revision 3 applied, 2026-12-14). No code in this change.
 Autonomous repair stays disabled. Nothing in this design produces `PASS`.
 
 ## 1. What EEA is, and is not
@@ -81,7 +81,8 @@ For every execution unit the Supervisor must build, in order:
    its mount point.
 5. Only stdin (`/dev/null`), stdout and stderr pipes owned by the Supervisor are
    inherited. No control socket inside the sandbox.
-6. Process-tree containment (section 5.2).
+6. Process-tree containment and resource limits (section 5.2), with a trusted
+   namespace init as PID 1 (section 5.3).
 
 If any step fails, the candidate is not run and the unit is `UNKNOWN` (cannot
 enforce). Today's `scripts/ci_repair_run_trusted_tests.py` has no mount namespace and
@@ -97,18 +98,22 @@ work directory, key file and ledger directory, the host mount IDs from
 mount set the policy expects inside the sandbox (mount point, filesystem type,
 source, read-only flag).
 
-Before candidate code runs, a Supervisor-owned probe (not candidate code) runs as the
-sandbox's first process and reports, over its stdout pipe:
+Before candidate code runs, the trusted namespace init (section 5.3) starts a
+Supervisor-owned probe (not candidate code) as a child running with the candidate's
+UID, so it sees exactly what the candidate would see. The probe reports to the init,
+which forwards the report to the Supervisor:
 
 - The full `/proc/self/mountinfo`. It must equal the expected mount set exactly: no
   extra mount, no host mount ID, no unexpected filesystem type, read-only flags as
   declared.
 - `stat("/")`: device/inode equal the new tmpfs root and differ from the host root.
 - `/proc`: a procfs whose `/proc/self/ns/pid` inode differs from the Supervisor's
-  PID namespace, and whose PID 1 is the sandbox init.
+  PID namespace, and whose PID 1 is the trusted init (executable device/inode and
+  digest match the pinned init).
 - Magic links: `/proc/*/root`, `/proc/*/cwd` and `/proc/*/fd/*` of every process in
   the namespace resolve (by device/inode) inside the expected mounts only.
-- Open file descriptors of the probe: exactly 0, 1, 2 with the expected targets.
+- Open file descriptors of the probe: exactly 0, 1, 2 with the expected targets (the
+  init's control pipe is close-on-exec and never visible to children).
 - No recorded host device/inode is reachable from any path the probe can stat.
 - Network: only a down loopback interface.
 
@@ -118,26 +123,89 @@ missing, malformed or cannot decide a check (for example `mountinfo` unreadable 
 an unclassifiable filesystem): `UNKNOWN`. The sandbox is never assumed safe by
 default. The probe report digest and the mount table digest are part of evidence.
 
-### 5.2 Process-tree containment
+### 5.2 Process-tree containment and resource limits
 
 `RLIMIT_CPU` and `RLIMIT_AS` apply per process, so they are not a budget for a tree.
-Every unit therefore runs with all of:
+Limits come from a pinned resource policy file read from `base_commit`
+(`eea/resource_policy.json`, a protected path); its digest is in evidence. Proposed
+defaults, finite for every unit:
 
-- A PID namespace whose PID 1 is the unit init; when it exits or is killed, the
+| Limit | File unit | Test-node unit |
+| --- | --- | --- |
+| `pids.max` | 256 | 128 |
+| `memory.max` / `memory.swap.max` | 2 GiB / 0 | 1 GiB / 0 |
+| `cpu.max` | `200000 100000` (2 CPUs) | `100000 100000` (1 CPU) |
+| Wall-clock timeout | 600 s | 120 s |
+| `RLIMIT_FSIZE` / `RLIMIT_NOFILE` / `RLIMIT_NPROC` / `RLIMIT_CORE` | 256 MiB / 1024 / 256 / 0 | 256 MiB / 1024 / 128 / 0 |
+| tmpfs for `HOME` and `TMPDIR` | 512 MiB | 256 MiB |
+| Captured stdout and stderr | 16 MiB each | 16 MiB each |
+
+Placement without a window: the Supervisor creates the unit cgroup, writes every
+limit, then starts the namespace init with `clone3(CLONE_INTO_CGROUP)` so the first
+instruction already runs inside the cgroup and every descendant inherits it. Where
+that is unavailable, the init is started blocked on a pipe, its PID is written to
+`cgroup.procs`, `/proc/<pid>/cgroup` is read back, and only then is it released;
+nothing candidate-controlled exists before release.
+
+Controller checks before any candidate code: cgroup v2 is mounted; the delegated
+parent's `cgroup.subtree_control` contains `pids`, `memory` and `cpu`; every written
+limit reads back exactly; the init's `/proc/<pid>/cgroup` is the unit path. After the
+unit, `pids.events` and `memory.events` (`max`, `oom_kill`) are recorded in evidence.
+
+Every unit also runs with:
+
+- A PID namespace whose PID 1 is the trusted init (section 5.3); when it exits, the
   kernel kills every process left in the namespace.
-- A per-unit cgroup v2 leaf with `pids.max`, `memory.max`, `memory.swap.max=0` and
-  `cpu.max`.
-- `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_NPROC` and `RLIMIT_CORE=0` as defence in
-  depth.
 - A wall-clock timeout enforced by the Supervisor.
 - Termination of the whole unit on any limit or timeout: `cgroup.kill`, then wait
   until `cgroup.procs` is empty and the PID namespace is gone.
 - After every unit, a check that no process remains in the unit cgroup or PID
   namespace before the next unit starts.
+- Output beyond the capture cap sets `output_truncated`; the run is then `UNKNOWN`,
+  because the evidence is incomplete.
+
+If any controller check, limit write, read-back or placement step fails, the
+candidate is not run and the result is `UNKNOWN`.
 
 A process left after termination: the run stops, `UNKNOWN`. Evidence that a unit
 process left its cgroup or PID namespace: `BLOCKED`. If the runner lacks cgroup v2
 delegation or any required namespace, the candidate is not run (`UNKNOWN`).
+
+### 5.3 Trusted namespace init (PID 1) lifecycle
+
+The candidate never becomes PID 1. Each unit's PID 1 is `eea-init`, a small trusted
+program from the Supervisor code at `base_commit`, mounted read-only, whose digest is
+in evidence.
+
+1. The Supervisor starts `eea-init` inside the unit cgroup (section 5.2) in the new
+   namespaces. The user namespace maps two IDs only: namespace UID 0 for the init
+   to an unprivileged, dedicated host ID, and the candidate UID 65534 to host 65534.
+   The init builds the root (section 5), `pivot_root`s, detaches the old root,
+   sets itself non-dumpable, and keeps one control pipe to the Supervisor,
+   close-on-exec.
+2. Probe: the init forks the probe as UID 65534 with `no_new_privs`, waits for it,
+   and forwards its report and exit status to the Supervisor. The probe exits; the
+   init stays alive, so the namespace persists.
+3. The init waits for the Supervisor's verdict on the probe. On anything but an
+   explicit go, it kills the namespace and exits: no candidate code runs.
+4. On go, the init forks the unit command as UID 65534 with `no_new_privs`, the
+   rlimits, a new session, and no inherited descriptors except 0, 1, 2. The init
+   `waitpid`s that child, records its exit status or signal, and reaps every orphan.
+5. When the unit's main process ends (or the Supervisor signals a timeout), the
+   init records how many processes remain, sends `SIGKILL` to all of them, reaps
+   them, reports `{exit_status, signal, survivors_killed, reaped}` to the Supervisor,
+   and exits.
+6. The Supervisor `waitpid`s the init, confirms the cgroup is empty and the PID
+   namespace is gone, and cross-checks the timeout and the cgroup events with its own
+   observations.
+
+The candidate cannot affect the init: different UID, non-dumpable (no `ptrace`, no
+`/proc/1/mem`), no access to the control pipe, and signals from inside the namespace
+to PID 1 are ignored unless the init installs a handler, which it does not. If the
+init dies early, fails the probe, or its report is missing or inconsistent with the
+Supervisor's own observations, the unit cannot be `ATTESTED`: it is `UNKNOWN`, or
+`BLOCKED` when the inconsistency is itself evidence of tampering (for example a
+report that contradicts `cgroup.events`).
 
 ## 6. Runtime and environment lock
 
@@ -145,6 +213,7 @@ The Supervisor fixes, digests and records all inputs that decide how a test runs
 The candidate cannot change any of them:
 
 - Interpreter path and binary digest; dependency lock digest; pytest version.
+- Runtime: built from the lock and verified before use (section 6.2).
 - Interpreter flags: `-I -B` (isolated mode implies `-E -s -P`; `-B` writes no
   bytecode). Because `-I` includes `-E`, every `PYTHON*` variable is ignored. No
   `PYTHON*` variable is set or relied on, and the contract does **not** promise a
@@ -181,10 +250,36 @@ these is `BLOCKED`:
 | Existing F7 runner and evidence | `core/trusted_test_evidence.py`, `scripts/ci_repair_run_trusted_tests.py` |
 | Trust-anchor configuration | `docs/TRUST_ANCHORS.md`, the pinned key-id file the verifier reads (new) |
 | Workflows that start the Supervisor | `.github/**` (all workflows, actions and CODEOWNERS) |
-| Test bundle and bootstrap | `tests/**`, any `conftest.py`, `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, the dependency lock file (new), `sitecustomize.py`, `usercustomize.py`, any `*.pth` |
+| Test bundle and bootstrap | `tests/**`, any `conftest.py`, `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `sitecustomize.py`, `usercustomize.py`, any `*.pth` |
+| Runtime and policy | `eea/requirements.lock` (new), `eea/resource_policy.json` (new), `eea/trust_anchors.json` (new) |
+| Dependency shadowing | Any new top-level module or package whose import name matches a distribution in the lock (for example `pytest.py`) |
 
 `is_protected_test_path` is extended to include this list, and a unit test asserts
 that every listed pattern is rejected.
+
+### 6.2 Runtime built from the lock, then verified
+
+A digest of the lock file proves only that the file is unchanged. The Supervisor
+therefore builds and verifies the runtime itself, outside any sandbox and before any
+candidate code:
+
+1. Create a fresh virtual environment from the pinned interpreter (binary digest
+   recorded).
+2. Install with `pip install --require-hashes --no-deps --only-binary=:all:
+   --no-index --find-links <pinned wheel cache> -r eea/requirements.lock` (or pull a
+   pinned image by digest and skip the build; the image digest is then recorded).
+3. Runtime inventory: list every installed distribution from the environment's own
+   metadata (name, version, `RECORD` file hashes). The set must equal the lock
+   exactly: no extra distribution, none missing, versions equal. `pytest` and every
+   `-p` plugin on the allowlist must be present at the locked versions.
+4. Re-hash every file listed in each `RECORD` and compute `runtime_tree_digest`
+   over all files in the environment (path and SHA-256). Record
+   `runtime_inventory_digest` and `runtime_tree_digest`.
+5. Mount the environment read-only into every sandbox. At seal, re-hash the tree.
+
+A build or inventory mismatch before any candidate code is infrastructure, not
+tampering: `UNKNOWN`, and no candidate runs. A tree digest change at seal, after
+candidate code ran: `BLOCKED`.
 
 ## 7. Status model
 
@@ -251,14 +346,17 @@ candidate_commit (equals pr_head_sha when the candidate is a PR), patch_digest,
 hash_seed ("random"),
 base_inventory_digest, inventory_count, plan_digest,
 test_bundle_digest, runtime_digest, env_digest, config_digest,
-sandbox_policy_digest, probe_result, probe_mount_table_digest,
+sandbox_policy_digest, resource_policy_digest, probe_result, probe_mount_table_digest,
+init_digest, runtime_inventory_digest, runtime_tree_digest, trust_anchors_digest,
 execution_units: [{
     unit_id,
     granularity,          # "file" | "test_node"
     requested_nodes,      # nodes assigned to this unit; NOT proof that each ran
     process_identity,
     observed_end, exit_status, signal, timed_out, wall_ns,
-    stdout_digest, stderr_digest, untrusted_claim_digest
+    stdout_digest, stderr_digest, untrusted_claim_digest,
+    output_truncated, cgroup_events {pids_max, memory_max, oom_kill},
+    init_report {exit_status, signal, survivors_killed, reaped}
 }],
 started_at, finished_at, expires_at,
 status, reasons,
@@ -295,6 +393,21 @@ runner, 0600, runner UID, never inside a sandbox root; evidence records
 or a separate signer service is a later, independently verified step and is not
 claimed here.
 
+### 10.1 Where the verifier gets its trust anchors
+
+A key file is not a trust anchor just because it is in the repo. The verifier
+accepts a `key_id` only when both hold:
+
+1. The anchor file `eea/trust_anchors.json` is read from the trusted base commit as a
+   git object (`<base_commit>:eea/trust_anchors.json`) in a verifier-owned clone,
+   never from the candidate workspace or any checkout the candidate can write.
+2. Its SHA-256 equals a digest pinned in configuration managed independently of the
+   repository (a protected deployment environment setting for CI, or the
+   verifier's own deployment config), which changes only through a separate review.
+
+Pin missing: `UNKNOWN` (missing trust anchor). Digest mismatch, or anchors supplied
+from the candidate workspace: `BLOCKED`. The anchors digest is in evidence.
+
 ## 11. Attack regression suite (each row needs a reproducer)
 
 | Group | Reproducer | Expected |
@@ -319,6 +432,17 @@ claimed here.
 | Process-tree escape | Candidate spawns a daemonised child that outlives the unit's main process | Whole unit killed via PID namespace and `cgroup.kill`; no survivor before the next unit, else run stops `UNKNOWN` |
 | Environment injection | Candidate changes `PATH`, `sys.path`, `os.environ` or pytest config after the unit starts | Launch configuration and digests unchanged; next unit starts from the locked runtime |
 | Plan tampering | Evidence with a duplicated, missing or extra node, or a repeated `unit_id` | Verifier rejects; signed-plan mismatch `BLOCKED`, missing data `UNKNOWN` |
+| Init tampering | Candidate tries `kill(1)`, `ptrace(1)`, reading `/proc/1/mem`, finding the control pipe | All denied; init report intact; if the init dies, `UNKNOWN` |
+| Candidate as PID 1 | Launch path where the unit command would be PID 1, or an init with a wrong digest | Rejected before any candidate code; `UNKNOWN` |
+| Probe-to-candidate gap | Mount change attempted between probe and go | No candidate-controlled code exists before go; mounts unchanged at seal |
+| Fork bomb | Unbounded `fork` | `pids.max` stops it; unit killed; `pids.events` recorded |
+| Memory exhaustion | Allocate past `memory.max` | OOM kill inside the unit only; `memory.events` recorded |
+| Controller missing | `pids`, `memory` or `cpu` not delegated, or a limit reads back differently | Candidate not run; `UNKNOWN` |
+| Cgroup placement window | Init released before placement is confirmed | Not possible by construction; test asserts `/proc/<pid>/cgroup` before release |
+| Output flood | Write past the capture cap | `output_truncated`; run `UNKNOWN` |
+| Runtime drift | Extra or missing package, wrong version, modified file in the environment | Before candidate: `UNKNOWN`, no run; after candidate (seal): `BLOCKED` |
+| Dependency shadowing | Patch adds `pytest.py` or a package named like a locked distribution | Protected path `BLOCKED` |
+| Trust anchor substitution | PR edits the anchors file; verifier pointed at the candidate workspace; pin missing; pin mismatch | `BLOCKED`, `BLOCKED`, `UNKNOWN`, `BLOCKED` |
 
 Sandbox-dependent tests run only where the OS sandbox is available. With
 `AIOS_REQUIRE_OS_SANDBOX=1` (set in CI), a skip becomes a failure, so a skipped attack
@@ -335,8 +459,11 @@ test is never counted as passed.
 ## 13. Closure criteria for the implementation PR
 
 Supervisor isolated by a verified OS boundary including `pivot_root` with the old root
-detached, checked by mount identity; the whole process tree of each unit contained
-and confirmed gone; candidate cannot read the key, write evidence, alter the runtime or
+detached, checked by mount identity; a trusted init as PID 1 for every unit; finite
+limits from the pinned policy applied before any candidate code; the whole process
+tree of each unit contained and confirmed gone; runtime built from the lock and
+verified; trust anchors read from the base commit and checked against an
+independent pin; candidate cannot read the key, write evidence, alter the runtime or
 influence observed facts; every attack row has a reproducer with the expected result;
 loss of Supervisor, evidence, timeout or verification fails closed (`UNKNOWN`), and
 only reliable violation evidence yields `BLOCKED`; evidence binds base SHA, patch,
@@ -345,10 +472,12 @@ bundle, runtime, environment and plan with explicit unit granularity; no path yi
 
 ## 14. Open items for implementation
 
-- The repo has no dependency lock file and no pytest config file today; the
-  implementation adds both, and both become protected paths.
-- The current trust-anchor keyring is supplied by environment variable; the verifier
-  needs a pinned key-id file in the repo, added as a protected path.
-- Sandbox tests need a runner with user namespaces and cgroup v2 delegation. GitHub
-  hosted Ubuntu runners are expected to qualify; this is verified in the
-  implementation PR, and a runner that does not qualify fails closed.
+- The implementation adds `eea/requirements.lock`, `eea/resource_policy.json` and
+  `eea/trust_anchors.json`, all protected paths. The resource limits in section 5.2
+  are proposed defaults to confirm.
+- The independent pin for the trust-anchor digest needs a protected deployment
+  environment setting in GitHub, which only the repository owner can create.
+- Runner capability is unverified: user namespaces with a two-ID map, cgroup v2
+  delegation with `pids`, `memory` and `cpu`, and `clone3(CLONE_INTO_CGROUP)`. The
+  implementation PR verifies this on the CI runner; a runner that does not qualify
+  fails closed.
