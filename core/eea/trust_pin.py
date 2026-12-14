@@ -23,6 +23,7 @@ import os
 import re
 import stat
 import time
+import weakref
 from dataclasses import dataclass
 
 from . import BLOCKED, UNKNOWN
@@ -40,9 +41,33 @@ CLOCK_SKEW_S = 300
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _ENV_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 FIELDS = ("schema", "repository_id", "environment", "anchors_sha256", "issued_at", "expires_at")
+# Signature input (pin and revocation list alike): DOMAIN || canonical_bytes(body), where body is the
+# document without "signature" and canonical_bytes is core.eea.canonical (sorted keys, no whitespace,
+# UTF-8, integers only). The pin digest is digest(document including "signature").
 FIELDS_V2_BODY = ("schema", "repository_id", "environment", "anchors_sha256", "sequence",
-                  "revoked_anchors", "issued_at", "expires_at", "authority_key_id")
+                  "previous_pin_digest", "revoked_anchors", "issued_at", "expires_at", "authority_key_id")
 FIELDS_V2 = FIELDS_V2_BODY + ("signature",)
+REVOCATIONS_SCHEMA = "aios.eea.trust_pin_revocations/v1"
+REVOCATIONS_DOMAIN = b"aios.eea.trust_pin_revocations/v1\x00"
+REVOCATIONS_BODY = ("schema", "repository_id", "environment", "revoked_pin_digests", "min_sequence",
+                    "issued_at", "expires_at", "authority_key_id")
+MAX_REVOCATIONS_TTL_S = 86400
+# Pins produced by parse_v2 in this process. The production verifier accepts only these objects, so a
+# TrustPin constructed or copied by a caller (dataclasses.replace) cannot claim v2 verification.
+# Keyed by object identity: TrustPin is a frozen dataclass whose equality is by value, so a value-based
+# set would also accept an equal copy that never went through parse_v2.
+_VERIFIED_V2: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+
+
+def production_pin_ok(pin) -> bool:
+    """Production requirement (verifier and Supervisor): verified by parse_v2 in this process, schema v2,
+    independent high-water mark, fresh signed revocation list."""
+    return is_verified_v2(pin) and getattr(pin, "schema", None) == SCHEMA_V2 \
+        and getattr(pin, "hwm_independent", False) is True and getattr(pin, "revocation_checked", False) is True
+
+
+def is_verified_v2(pin) -> bool:
+    return pin is not None and _VERIFIED_V2.get(id(pin)) is pin
 
 
 @dataclass(frozen=True)
@@ -61,6 +86,8 @@ class TrustPin:
     # True only when parse_v2 checked the sequence against a high-water mark that declares itself
     # independent of the verifier host (R1). Code cannot prove independence: it is deployment evidence.
     hwm_independent: bool = False
+    previous_pin_digest: str | None = None
+    revocation_checked: bool = False  # a fresh, authority-signed revocation list was checked
 
 
 @dataclass(frozen=True)
@@ -84,7 +111,7 @@ class FileHighWaterMark:
     def __init__(self, path: str):
         self.path = path
 
-    def check_and_advance(self, sequence: int, pin_digest: str) -> None:
+    def check_and_advance(self, sequence: int, pin_digest: str, previous_pin_digest: str | None = None) -> None:
         try:
             if os.path.exists(self.path):
                 with open(self.path, "r", encoding="utf-8") as fh:
@@ -99,6 +126,10 @@ class FileHighWaterMark:
                     raise HwmError(BLOCKED, f"trust pin equivocation at sequence {sequence}")
                 if sequence == prev_seq:
                     return
+                if sequence > prev_seq + 1:
+                    raise HwmError(UNKNOWN, f"trust pin rotation gap ({prev_seq} -> {sequence}): chain unverifiable")
+                if previous_pin_digest != prev_dig:
+                    raise HwmError(BLOCKED, "trust pin rotation does not chain to the recorded pin")
             parent = os.path.dirname(self.path) or "."
             os.makedirs(parent, mode=0o700, exist_ok=True)
             tmp = f"{self.path}.tmp-{os.getpid()}"
@@ -127,8 +158,44 @@ def parse(raw: bytes | str, source: str) -> TrustPin:
     return TrustPin(rid, env, a, i, e, source, digest(doc))
 
 
+def _check_revocations(raw, authority_keys, *, repository_id, environment, now_s, pin_digest, sequence):
+    """Separately signed revocation list. Returns None (ok) or a PinResult."""
+    try:
+        doc = json.loads(raw)
+    except (ValueError, TypeError):
+        return PinResult(UNKNOWN, ("trust pin revocation list malformed",))
+    if not isinstance(doc, dict) or set(doc) != set(REVOCATIONS_BODY) | {"signature"} \
+            or doc.get("schema") != REVOCATIONS_SCHEMA:
+        return PinResult(UNKNOWN, ("trust pin revocation list fields/schema invalid",))
+    body = {k: doc[k] for k in REVOCATIONS_BODY}
+    revd, mins, i, e, kid = (body[k] for k in REVOCATIONS_BODY[3:])
+    if not isinstance(revd, list) or not all(isinstance(x, str) and _HEX64.match(x) for x in revd) \
+            or type(mins) is not int or mins < 0 or type(i) is not int or type(e) is not int \
+            or not 0 < e - i <= MAX_REVOCATIONS_TTL_S or not isinstance(kid, str) \
+            or not isinstance(doc["signature"], str):
+        return PinResult(UNKNOWN, ("trust pin revocation list values malformed",))
+    pub = authority_keys.get(kid)
+    if pub is None:
+        return PinResult(UNKNOWN, (f"revocation list authority key {kid} is not trusted",))
+    try:
+        if not verify_signature(pub, body, doc["signature"], domain=REVOCATIONS_DOMAIN):
+            return PinResult(BLOCKED, ("trust pin revocation list signature invalid",))
+    except CanonicalError:
+        return PinResult(BLOCKED, ("trust pin revocation list canonicalization error",))
+    if body["repository_id"] != repository_id or (environment is not None and body["environment"] != environment):
+        return PinResult(BLOCKED, ("trust pin revocation list is for another repository/environment",))
+    if not i - CLOCK_SKEW_S <= now_s < e:
+        return PinResult(UNKNOWN, ("trust pin revocation list stale or not yet valid",))
+    if pin_digest in revd:
+        return PinResult(BLOCKED, ("trust pin revoked by the revocation list",))
+    if sequence < mins:
+        return PinResult(BLOCKED, (f"trust pin sequence {sequence} below revocation minimum {mins}",))
+    return None
+
+
 def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
-             now: int | None = None, repository_id: int | None = None) -> PinResult:
+             now: int | None = None, repository_id: int | None = None, environment: str | None = None,
+             revocations_raw=None) -> PinResult:
     """Verify a signed ``aios.eea.trust_pin/v2`` pin against an independent authority keyring + HWM."""
     if not isinstance(authority_keys, dict) or not authority_keys:
         return PinResult(UNKNOWN, ("independent pin authority keys not configured",))
@@ -138,13 +205,14 @@ def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
         return PinResult(UNKNOWN, ("trust pin v2 malformed",))
     if not isinstance(doc, dict) or set(doc) != set(FIELDS_V2) or doc.get("schema") != SCHEMA_V2:
         return PinResult(UNKNOWN, ("trust pin v2 fields/schema invalid",))
-    rid, env, a, seq, rev, i, e, kid = (doc[k] for k in FIELDS_V2_BODY[1:])
+    rid, env, a, seq, prev, rev, i, e, kid = (doc[k] for k in FIELDS_V2_BODY[1:])
     sig = doc["signature"]
     if type(rid) is not int or rid <= 0 or not isinstance(env, str) or not _ENV_NAME.match(env) \
             or not isinstance(a, str) or not _HEX64.match(a) or type(seq) is not int or seq < 1 \
             or not isinstance(rev, list) or not all(isinstance(x, str) and _HEX64.match(x) for x in rev) \
             or type(i) is not int or type(e) is not int or not 0 < e - i <= MAX_VALIDITY_S \
-            or not isinstance(kid, str) or not isinstance(sig, str):
+            or not isinstance(kid, str) or not isinstance(sig, str) \
+            or (seq == 1) != (prev is None) or not (prev is None or (isinstance(prev, str) and _HEX64.match(prev))):
         return PinResult(UNKNOWN, ("trust pin v2 values malformed",))
     pub = authority_keys.get(kid)
     if pub is None:
@@ -157,6 +225,8 @@ def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
         return PinResult(BLOCKED, ("trust pin v2 canonicalization error",))
     if repository_id is not None and rid != repository_id:
         return PinResult(BLOCKED, (f"trust pin bound to repository {rid}, not {repository_id}",))
+    if environment is not None and env != environment:
+        return PinResult(BLOCKED, (f"trust pin bound to environment {env!r}, not {environment!r}",))
     if a in rev:
         return PinResult(BLOCKED, ("trust pin anchors_sha256 is in revoked_anchors",))
     now_s = int(time.time()) if now is None else now
@@ -165,13 +235,20 @@ def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
     if i > now_s + CLOCK_SKEW_S:
         return PinResult(UNKNOWN, ("trust pin issued in the future",))
     pin_dig = digest(doc)
-    if hwm is not None:
+    if revocations_raw is not None:
+        bad = _check_revocations(revocations_raw, authority_keys, repository_id=rid, environment=env, now_s=now_s,
+                                 pin_digest=pin_dig, sequence=seq)
+        if bad is not None:
+            return bad
+    if hwm is not None:  # after every other check: a refused pin never advances the mark
         try:
-            hwm.check_and_advance(seq, pin_dig)
+            hwm.check_and_advance(seq, pin_dig, prev)
         except HwmError as exc:
             return PinResult(exc.status, (str(exc),))
-    return PinResult(None, (), TrustPin(rid, env, a, i, e, source, pin_dig, seq, tuple(rev), kid, SCHEMA_V2,
-                                        hwm is not None and getattr(hwm, "independent", False) is True))
+    pin = TrustPin(rid, env, a, i, e, source, pin_dig, seq, tuple(rev), kid, SCHEMA_V2,
+                   hwm is not None and getattr(hwm, "independent", False) is True, prev, revocations_raw is not None)
+    _VERIFIED_V2[id(pin)] = pin
+    return PinResult(None, (), pin)
 
 
 def _inside(path, roots):

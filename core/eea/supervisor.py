@@ -12,7 +12,7 @@ import json
 import os
 from pathlib import Path
 
-from . import BLOCKED, UNKNOWN
+from . import BLOCKED, PRODUCTION_ENVIRONMENT, UNKNOWN
 from . import capability, gitread, runlock, selftest
 from .execute import ExecConfig, execute
 from .ledger import EvidenceLedger, LedgerError, NonceLedger
@@ -125,6 +125,12 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
     bind["trust_pin_digest"] = pres.pin.digest if pres.pin else None
     # R4: the environment comes only from the independent pin, never from an environment variable
     bind["environment"] = pres.pin.environment if pres.pin else None
+    # R2: a production environment pin without v2 verification (authority keys, independent mark, signed
+    # revocation list) cannot be trusted here: refuse execution instead of producing unverifiable evidence.
+    if pres.pin is not None and pres.pin.environment == PRODUCTION_ENVIRONMENT \
+            and not trust_pin.production_pin_ok(pres.pin):
+        unknown.append("eea-production requires a v2 trust pin verified against an independent high-water mark "
+                       "and a signed revocation list: execution refused")
     if pres.status == BLOCKED:
         blocked += list(pres.reasons)
     elif pres.status == UNKNOWN:

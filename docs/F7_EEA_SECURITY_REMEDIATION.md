@@ -144,3 +144,67 @@ restore) are asserted at the production verifier (R1). Status: **CLOSED** (local
 | A5 trust pin v2 integration | NOT_INTEGRATED (verifier gate enforced; Supervisor `load()` is called without authority keys, so a v2 pin yields UNKNOWN there; no production verifier entrypoint passes authority keys + independent HWM) |
 
 Production: **UNKNOWN**.
+
+---
+
+## Follow-up at `88d7e94` (pin v2 gaps, provenance, Supervisor refusal)
+
+### R1 audit (commit `88d7e94`)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Production rejects pin v1 | yes | `test_r1_production_refuses_v1_pin` |
+| Requires v2 + independent mark + rollback-protected ledger | yes, but by **declared flags** | `hwm_independent`, `rollback_protected` are declarations; code cannot prove independence |
+| Missing dependency → UNKNOWN | yes | `test_r1_*`, `test_a3_*` |
+| Original replay reproducer re-run | first verify `UNKNOWN` ("nonce ledger is not rollback-protected"); nothing consumed, so the deletion step has no entry to delete (script stops there) | `ev5/orig_replay_repro_new.txt` |
+| Test double reachable from `core/` | no | `test_r1_no_test_double_reachable_from_core` |
+| **Gap R3** | a caller-built `TrustPin(schema=v2, hwm_independent=True)` or an equal copy passed the gate without `parse_v2` | `test_r3_constructed_or_copied_pin_is_not_verified` → `ATTESTED` on `88d7e94` |
+| **Gap R2** | Supervisor accepted a v1 pin naming `eea-production` and would proceed to execution | `test_r2_supervisor_refuses_production_environment_without_verified_v2_pin` fails on `88d7e94` |
+
+### Fixes
+
+* **R3:** `parse_v2` registers each pin it returns by object identity (`WeakValueDictionary`; value equality
+  would accept copies). `trust_pin.production_pin_ok(pin)` = registered ∧ schema v2 ∧ `hwm_independent` ∧
+  `revocation_checked`. Used by the verifier and the Supervisor. Limit: in-process code can still call
+  `parse_v2` with a double; the real boundary is the verifier service (A2).
+* **R2:** Supervisor appends an UNKNOWN reason and refuses execution when the pin names `eea-production`
+  and `production_pin_ok` is false. The Supervisor has no authority keys, so production execution is
+  always refused today — intended.
+* **P2 schema (pin v2, no deployed pins existed, field added in place):**
+  * Body fields: `schema, repository_id, environment, anchors_sha256, sequence, previous_pin_digest,
+    revoked_anchors, issued_at, expires_at, authority_key_id`; `previous_pin_digest` is `null` iff
+    `sequence == 1`, else 64 hex.
+  * Signature input: `b"aios.eea.trust_pin/v2\0" || canonical_bytes(body)` (`core.eea.canonical`: sorted
+    keys, compact, UTF-8, integers only); pin digest = `digest(document incl. signature)`.
+  * Revocation list `aios.eea.trust_pin_revocations/v1`, separately signed by an authority key:
+    `repository_id, environment, revoked_pin_digests, min_sequence, issued_at, expires_at (≤ 24 h),
+    authority_key_id`; input `b"aios.eea.trust_pin_revocations/v1\0" || canonical_bytes(body)`.
+    Untrusted key → UNKNOWN; bad signature, other scope, revoked digest, sequence below minimum →
+    BLOCKED; stale → UNKNOWN. Production requires it (`revocation_checked`).
+  * Mark rules (`check_and_advance(sequence, digest, previous)`): lower → BLOCKED (rollback); equal with
+    other digest → BLOCKED (equivocation); `+1` with wrong previous → BLOCKED; gap > 1 → UNKNOWN; empty mark →
+    first pin accepted (bootstrap: the custodian must seed the mark; an emptied mark is indistinguishable
+    from bootstrap — must be prevented by the mark backend). The mark is advanced only after every other
+    check, so a refused pin never moves it.
+  * `parse_v2(environment=...)` binds the environment (BLOCKED on mismatch).
+  * Recovery: custodian signs a revocation list (revoked digest and/or raised `min_sequence`) and a new pin
+    `sequence+1` chained to the last recorded pin; a lost authority key → no new pins → UNKNOWN until a new
+    key is distributed out of band and the anchors/verifier config are updated by the custodian.
+
+### Tests (all with throwaway keys and test doubles; none proves independence)
+
+Valid rotation, wrong previous digest, gap, rollback, equivocation, revoked (list and `revoked_anchors`),
+below `min_sequence`, invalid list signature, untrusted list key, stale list, wrong repository/environment,
+expired pin, invalid pin signature, missing mark, mark unavailable, restored old `FileHighWaterMark`
+snapshot (accepted locally, refused by production), refused pin does not advance the mark, constructed /
+copied pin, Supervisor refusal. File: `tests/test_eea_ledger_rollback_pin_v2.py` (34 tests).
+Existing assertions unchanged; `make_pin` in `test_p0_2` gained the new field only.
+
+| Finding | Status |
+|---|---|
+| R2 Supervisor executes under eea-production without verified pin | CLOSED (code) |
+| R3 pin provenance | CLOSED (code; in-process limit documented) |
+| P2 previous digest / signed revocation list | CLOSED (code) |
+| A2 | NOT_IMPLEMENTED |
+| A4 | BLOCKED |
+| A5 integration | PARTIAL: verifier and Supervisor enforce v2; no production component supplies authority keys, mark or revocation list → always UNKNOWN |

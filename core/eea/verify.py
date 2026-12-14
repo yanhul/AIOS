@@ -134,8 +134,9 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         if evidence["environment"] != pin.environment:
             return _b("evidence environment differs from the trust pin environment (substitution)")
         # R1 (A5): only a signed v2 pin whose sequence was checked against an independent high-water mark
-        if getattr(pin, "schema", None) != trust_pin.SCHEMA_V2 or getattr(pin, "hwm_independent", False) is not True:
-            return _u("trust pin is not a signed v2 pin checked against an independent high-water mark")
+        if not trust_pin.production_pin_ok(pin):
+            return _u("trust pin is not a parse_v2-verified v2 pin checked against an independent high-water "
+                      "mark and a signed revocation list")
         # R3: every baseline digest is computed by the verifier itself (baseline.compute), never taken from
         # the request; the caller cannot weaken it by omitting or editing request fields.
         if not isinstance(baseline, Baseline):

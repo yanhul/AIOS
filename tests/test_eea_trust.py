@@ -499,15 +499,21 @@ class IndependentHwmDouble:
     def __init__(self):
         self.state, self.fail = None, None
 
-    def check_and_advance(self, sequence, pin_digest):
+    def check_and_advance(self, sequence, pin_digest, previous_pin_digest=None):
         if self.fail:
             raise trust_pin.HwmError(UNKNOWN, f"trust pin HWM unavailable: {self.fail}")
         if self.state is not None:
             seq, dig = self.state
             if sequence < seq:
                 raise trust_pin.HwmError(BLOCKED, f"trust pin rollback detected (sequence {sequence} < {seq})")
-            if sequence == seq and pin_digest != dig:
-                raise trust_pin.HwmError(BLOCKED, f"trust pin equivocation at sequence {sequence}")
+            if sequence == seq:
+                if pin_digest != dig:
+                    raise trust_pin.HwmError(BLOCKED, f"trust pin equivocation at sequence {sequence}")
+                return
+            if sequence > seq + 1:
+                raise trust_pin.HwmError(UNKNOWN, "trust pin rotation gap: chain unverifiable")
+            if previous_pin_digest != dig:
+                raise trust_pin.HwmError(BLOCKED, "trust pin rotation does not chain to the recorded pin")
         self.state = (sequence, pin_digest)
 
 
@@ -518,20 +524,36 @@ class RollbackProtectedLedgerDouble(NonceLedger):
 
 
 def sign_pin_v2(authority, *, repository_id, anchors_sha256, sequence=1, environment="eea-production",
-                revoked=(), issued_at=None, expires_at=None):
+                revoked=(), issued_at=None, expires_at=None, previous_pin_digest=None):
     """Throwaway-authority v2 pin for tests; never a production pin."""
+    if sequence > 1 and previous_pin_digest is None:
+        previous_pin_digest = "0" * 64
     body = {"schema": trust_pin.SCHEMA_V2, "repository_id": repository_id, "environment": environment,
-            "anchors_sha256": anchors_sha256, "sequence": sequence, "revoked_anchors": list(revoked),
+            "anchors_sha256": anchors_sha256, "sequence": sequence, "previous_pin_digest": previous_pin_digest,
+            "revoked_anchors": list(revoked),
             "issued_at": NOW - 10 if issued_at is None else issued_at,
             "expires_at": NOW + 3600 if expires_at is None else expires_at, "authority_key_id": authority.key_id}
     return json.dumps({**body, "signature": authority._key.sign(trust_pin.PIN_DOMAIN_V2 + canonical_bytes(body)).hex()})
 
 
-def v2_pin_for(repository_id, anchors_sha256, hwm=None):
+def sign_revocations(authority, *, repository_id, environment="eea-production", revoked=(), min_sequence=0,
+                     issued_at=None, expires_at=None):
+    """Throwaway-authority revocation list for tests; never a production list."""
+    body = {"schema": trust_pin.REVOCATIONS_SCHEMA, "repository_id": repository_id, "environment": environment,
+            "revoked_pin_digests": list(revoked), "min_sequence": min_sequence,
+            "issued_at": NOW - 10 if issued_at is None else issued_at,
+            "expires_at": NOW + 3600 if expires_at is None else expires_at, "authority_key_id": authority.key_id}
+    sig = authority._key.sign(trust_pin.REVOCATIONS_DOMAIN + canonical_bytes(body)).hex()
+    return json.dumps({**body, "signature": sig})
+
+
+def v2_pin_for(repository_id, anchors_sha256, hwm=None, revocations=True):
     authority = Signer(Ed25519PrivateKey.generate(), "pin-authority")  # throwaway test key
     r = trust_pin.parse_v2(sign_pin_v2(authority, repository_id=repository_id, anchors_sha256=anchors_sha256),
                            "file", authority_keys={authority.key_id: authority.public_key_hex},
-                           hwm=IndependentHwmDouble() if hwm is None else hwm, now=NOW, repository_id=repository_id)
+                           hwm=IndependentHwmDouble() if hwm is None else hwm, now=NOW, repository_id=repository_id,
+                           revocations_raw=sign_revocations(authority, repository_id=repository_id)
+                           if revocations else None)
     assert r.status is None, r
     return r.pin
 

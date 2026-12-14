@@ -227,10 +227,10 @@ def test_a5_valid_rotation_rollback_equivocation(pa):
     r1 = pa.check(_pin(pa))
     assert r1.status is None and r1.pin.hwm_independent is True
     old = _pin(pa)
-    assert pa.check(_pin(pa, sequence=2)).status is None
+    assert pa.check(_pin(pa, sequence=2, previous_pin_digest=r1.pin.digest)).status is None
     r = pa.check(old)
     assert r.status == BLOCKED and "rollback" in r.reasons[0]
-    r = pa.check(_pin(pa, sequence=2, expires_at=NOW + 7200))
+    r = pa.check(_pin(pa, sequence=2, previous_pin_digest=r1.pin.digest, expires_at=NOW + 7200))
     assert r.status == BLOCKED and "equivocation" in r.reasons[0]
 
 
@@ -271,3 +271,104 @@ def test_a4_pin_signed_by_repo_admin_or_candidate_key_not_trusted(pa):
 
 def test_a4_authority_key_lost_or_unconfigured_unknown(pa):
     assert pa.check(_pin(pa), keys={}).status == UNKNOWN
+
+
+# ------------------------------------------------------------------ follow-up: previous digest, signed revocations,
+# provenance of verified pins (R3), Supervisor refusal in eea-production (R2)
+
+from tests.test_eea_trust import sign_revocations
+
+
+def _rev(pa, **kw):
+    return sign_revocations(pa.a, repository_id=REPO, **kw)
+
+
+def test_p2_wrong_previous_digest_blocked_and_gap_unknown(pa):
+    r1 = pa.check(_pin(pa))
+    r = pa.check(_pin(pa, sequence=2, previous_pin_digest="f" * 64))
+    assert r.status == BLOCKED and "chain" in r.reasons[0], r
+    r = pa.check(_pin(pa, sequence=3, previous_pin_digest=r1.pin.digest))
+    assert r.status == UNKNOWN and "gap" in r.reasons[0], r
+    assert pa.check(_pin(pa, sequence=2, previous_pin_digest=r1.pin.digest)).status is None
+
+
+def test_p2_previous_digest_required_iff_not_genesis(pa):
+    doc = json.loads(_pin(pa))
+    assert doc["previous_pin_digest"] is None
+    bad = sign_pin_v2(pa.a, repository_id=REPO, anchors_sha256=ANCH, sequence=1, previous_pin_digest="a" * 64)
+    assert pa.check(bad).status == UNKNOWN
+
+
+def _check_rev(pa, raw, rev, **kw):
+    return trust_pin.parse_v2(raw, "file", authority_keys={pa.a.key_id: pa.a.public_key_hex}, hwm=pa.hw, now=NOW,
+                              repository_id=REPO, environment="eea-production", revocations_raw=rev, **kw)
+
+
+def test_p2_signed_revocation_list(pa):
+    raw = _pin(pa)
+    dig = __import__("core.eea.canonical", fromlist=["digest"]).digest(json.loads(raw))
+    assert _check_rev(pa, raw, _rev(pa, revoked=[dig])).status == BLOCKED              # revoked pin
+    assert _check_rev(pa, raw, _rev(pa, min_sequence=2)).status == BLOCKED              # below minimum
+    forged = sign_revocations(Signer(Ed25519PrivateKey.generate(), "x"), repository_id=REPO)
+    assert _check_rev(pa, raw, forged).status == UNKNOWN                                # untrusted list key
+    doc = json.loads(_rev(pa))
+    doc["min_sequence"] = 0
+    doc["revoked_pin_digests"] = ["e" * 64]
+    assert _check_rev(pa, raw, json.dumps(doc)).status == BLOCKED                       # invalid signature
+    stale = _rev(pa, issued_at=NOW - 7200, expires_at=NOW - 3600)
+    assert _check_rev(pa, raw, stale).status == UNKNOWN
+    assert _check_rev(pa, raw, _rev(pa, environment="eea-staging")).status == BLOCKED   # wrong scope
+    ok = _check_rev(pa, raw, _rev(pa))
+    assert ok.status is None and ok.pin.revocation_checked and trust_pin.production_pin_ok(ok.pin)
+    assert pa.hw.state[0] == 1
+
+
+def test_p2_refused_pin_does_not_advance_mark(pa):
+    raw = _pin(pa)
+    dig = __import__("core.eea.canonical", fromlist=["digest"]).digest(json.loads(raw))
+    assert _check_rev(pa, raw, _rev(pa, revoked=[dig])).status == BLOCKED
+    assert pa.hw.state is None
+
+
+def test_p2_wrong_environment_blocked(pa):
+    assert _check_rev(pa, _pin(pa, environment="eea-staging"), _rev(pa)).status == BLOCKED
+
+
+def test_p2_restored_old_mark_snapshot(pa, tmp_path):
+    """FileHighWaterMark restored from an old snapshot accepts the older pin again: a local mark is not
+    rollback-resistant, which is why it is never `independent` and production refuses it."""
+    hw = trust_pin.FileHighWaterMark(str(tmp_path / "hwm.json"))
+    keys = {pa.a.key_id: pa.a.public_key_hex}
+    r1 = trust_pin.parse_v2(_pin(pa), "file", authority_keys=keys, hwm=hw, now=NOW, repository_id=REPO)
+    snap = (tmp_path / "hwm.json").read_bytes()
+    trust_pin.parse_v2(_pin(pa, sequence=2, previous_pin_digest=r1.pin.digest), "file", authority_keys=keys, hwm=hw,
+                       now=NOW, repository_id=REPO)
+    (tmp_path / "hwm.json").write_bytes(snap)
+    old = trust_pin.parse_v2(_pin(pa), "file", authority_keys=keys, hwm=hw, now=NOW, repository_id=REPO,
+                             revocations_raw=_rev(pa))
+    assert old.status is None and not trust_pin.production_pin_ok(old.pin)
+
+
+def test_r3_constructed_or_copied_pin_is_not_verified(vctx, tmp_path, monkeypatch):
+    """R3 reproducer: at 88d7e94 a caller-constructed TrustPin(schema=v2, hwm_independent=True) passed the
+    production gate without parse_v2 (signature, mark and revocations never checked)."""
+    import dataclasses
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    forged = trust_pin.TrustPin(p.pin.repository_id, "eea-production", p.pin.anchors_sha256, p.pin.issued_at,
+                                p.pin.expires_at, "file", p.pin.digest, 1, (), "k", trust_pin.SCHEMA_V2, True, None,
+                                True)
+    copied = dataclasses.replace(p.pin)
+    for pin in (forged, copied):
+        ev = _prod_ev(vctx, p, p.ra())
+        v = verify(ev, vctx.req, dataclasses.replace(p.anchors, pin=pin), production=True, now_ns=vctx.now,
+                   baseline=p.base, nonce_ledger=vctx.nonces)
+        assert v.status == UNKNOWN and "parse_v2" in v.reasons[0], v
+
+
+def test_r2_supervisor_refuses_production_environment_without_verified_v2_pin(repo, launches):
+    """R2 reproducer: at 88d7e94 the Supervisor accepted a v1 pin naming eea-production and would proceed
+    to execution (given an execution configuration), producing evidence the verifier must reject."""
+    from tests.test_eea_supervisor import _run, pin_env
+    res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin, environment="eea-production"))
+    assert any("eea-production requires a v2 trust pin" in r for r in res["reasons"]), res["reasons"]
+    assert res["status"] == UNKNOWN and launches == []

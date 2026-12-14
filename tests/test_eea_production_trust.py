@@ -467,7 +467,9 @@ def test_p0_2_trust_pin_v2_signed_hwm_and_revocation(tmp_path):
 
     def make_pin(seq, anchors_hex="a" * 64, revoked=()):
         body = {"schema": trust_pin.SCHEMA_V2, "repository_id": 42, "environment": "eea-production",
-                "anchors_sha256": anchors_hex, "sequence": seq, "revoked_anchors": list(revoked),
+                "anchors_sha256": anchors_hex, "sequence": seq,
+                "previous_pin_digest": None if seq == 1 else "0" * 64,  # field added in the follow-up schema
+                "revoked_anchors": list(revoked),
                 "issued_at": now - 10, "expires_at": now + 3600, "authority_key_id": auth.key_id}
         sig = auth._key.sign(trust_pin.PIN_DOMAIN_V2 + canonical_bytes(body)).hex()
         return json.dumps({**body, "signature": sig})

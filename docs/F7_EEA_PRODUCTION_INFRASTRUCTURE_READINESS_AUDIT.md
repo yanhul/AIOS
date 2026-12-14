@@ -274,3 +274,63 @@ re-seed. Code enforces only the cryptographic part (unknown key → UNKNOWN, bad
 | Test double reachable in production | no (`test_r1_no_test_double_reachable_from_core`) |
 
 Overall: **BLOCKED** for production; production **UNKNOWN**.
+
+## J. Status at the follow-up of `88d7e94`
+
+### Production path (traced)
+
+`scripts/eea_supervisor.py → supervisor.run → trust_pin.load(env, repository_id, candidate_roots)` (no
+authority keys, no mark, no revocation list) → v2 pin: `parse_v2` with `{}` → UNKNOWN; v1 pin naming
+`eea-production` → **execution refused (R2)** → no evidence. Verifier: `verify(production=True)` is a
+library with no production caller; it requires `production_pin_ok(pin)` and `nonce_ledger.rollback_protected`.
+No fallback from v2 to v1 exists in `load()` or `verify()`. Result: production always UNKNOWN.
+
+### Matrix
+
+| Item | IMPLEMENTED | TESTED | INTEGRATED | INFRASTRUCTURE_VERIFIED | PRODUCTION_READY |
+|---|---|---|---|---|---|
+| Pin v2 (signature, sequence, previous digest, env) | yes | yes | verifier + Supervisor gate | no | no |
+| Signed revocation list | yes | yes | verifier gate | no | no |
+| Pin provenance (parse_v2 only) | yes | yes | verifier + Supervisor | n/a | no |
+| Pin high-water mark | `FileHighWaterMark` (not independent) | yes | via `parse_v2` | no | no |
+| Nonce ledger | local dir (not rollback-protected) | yes | verifier gate refuses it | no | no |
+| Verifier service | no | no | no | no | no |
+| Trust administrator | no | — | — | no (BLOCKED) | no |
+| KMS/HSM signer | interfaces | test doubles | no | no | no |
+| Runner attestation authority | contract | yes | verifier | no | no |
+| TPM/CVM | no | no | no | NOT_AVAILABLE | no |
+
+### A2 service contract (no vendor chosen)
+
+| Property | Requirement |
+|---|---|
+| Runtime / identity | dedicated verifier service outside CI runners; its own workload identity; no repository or runner identity can write its state |
+| Atomicity | nonce consume = single conditional insert (unique key) in the ledger backend |
+| Durability | ack only after the backend confirms a durable commit; unknown outcome → UNKNOWN, no blind retry |
+| Concurrency | backend uniqueness constraint, not process locks; multiple verifier instances safe |
+| Integrity | entries content-addressed/signed; tamper → BLOCKED |
+| Rollback resistance | ledger head (count, digest) checkpointed into the independent mark; head behind mark → BLOCKED |
+| Independence | mark in a separate trust domain (different account/credentials/operator), so ledger and mark cannot be restored together by one actor |
+| Crash recovery | head exactly one ahead of mark → roll forward; more → BLOCKED |
+| Backup/restore | restore only with custodian-approved mark reconciliation; otherwise verifier BLOCKED by design |
+| Access control | verifier: ledger RW, mark CAS; operators: read; custodian: mark seed/reconcile; no candidate path |
+| Audit / monitoring | every consume, mark change and restore logged append-only; alerts on BLOCKED rollback, CAS loss, UNKNOWN rate |
+| Owner | infrastructure administrator (service, ledger); security custodian (mark, pin authority) |
+
+### A4 (unchanged) — BLOCKED
+
+Single personal account is owner and admin. Required: custodian ≠ repository admin, pin/revocation keys in
+KMS/HSM under that custodian, two-person approval for pin and revocation signing, out-of-band delivery of
+the authority public key to the verifier, append-only audit, documented emergency recovery.
+
+### External owners (not code work)
+
+| Dependency | Owner |
+|---|---|
+| Verifier service, ledger backend | infrastructure administrator |
+| Independent mark, pin authority key, revocation process | security / key custodian (≠ repo admin) |
+| Evidence signing key (KMS/HSM), authorizer key | security custodian + cloud/KMS provider |
+| Runner attestation issuer, TPM/CVM | hardware / attestation provider |
+| `eea-production` environment reviewers | repository administrator + custodian |
+
+Production: **UNKNOWN**. Overall: **BLOCKED** (infrastructure), code-side gaps found in this pass: CLOSED.
