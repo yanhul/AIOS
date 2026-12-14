@@ -1,0 +1,100 @@
+# AIOS F7 EEA — Security Remediation Report
+
+- **Target PR:** `#198` (`claude/exciting-lamport-b77ibt`, Draft)
+- **Authorized Starting HEAD:** `fa2227b35ea81338f6591a0ba0a5f45e355c326c`
+- **Base `main`:** `e0eabdd148012f74e206dbfd948b66304de4d4f1` (untouched)
+- **PR `#197`:** `fa4ba72760f6b2bd968652984c3edec2c4` (untouched)
+- **Reference Review:** `docs/F7_EEA_PRE_PRODUCTION_SECURITY_REVIEW.md`
+
+---
+
+## Status Summary by Finding
+
+| Finding | Severity | Classification | Code / Test Status |
+|---|---|---|---|
+| **P0-1** | P0 | Empty production trust roots, external KMS/HSM/runner/interpreter bootstrap | `EXTERNAL_DEPENDENCY` |
+| **P0-2** | P0 | `trust_pin/v1` unsigned filesystem pin, no revocation/sequence HWM | `FIXED_AND_TESTED` (v2 code + HWM tests; live deployment depends on P0-1) |
+| **P0-3** | P0 | `NonceLedger` deletion/corruption/TOCTOU & silent fail-open on `consumed()` | `FIXED_AND_TESTED` (local FS integrity + `flock`; external snapshot rollback remains an infra dependency) |
+| **P1-1** | P1 | `verify.py` mapped forged/tampered/mismatched `runner_attestation/v3` to `UNKNOWN` instead of `BLOCKED` | `FIXED_AND_TESTED` |
+| **P1-2** | P1 | `trust_anchor.py` accepted duplicate `key_id`s, ignored `key_id != key_id_for(public_key)`, and did not block revoked keys | `FIXED_AND_TESTED` |
+| **P1-3** | P1 | `SigningAuthority` allowed `None` ledgers, `"PASS" in json.dumps(...)` substring bypass, and v3 auth without anchor/pin digest binding | `FIXED_AND_TESTED` (live KMS/authorizer service remains `EXTERNAL_DEPENDENCY`) |
+| **P1-4** | P1 | `toolchain.py` partial measurement (`driver, cc1, as, ld, libc.a`), unpinned Python/stdlib/headers/CRT, and no live GitHub API atomic lock | `FIXED_NOT_FULLY_VERIFIED` (extended measurement & scope metadata added; full hermetic closure & live GitHub API lock require external infra) |
+
+---
+
+## Detailed Remediation Log
+
+### P0-1 — Production Trust Roots & External Bootstrap (`EXTERNAL_DEPENDENCY`)
+- **Finding:** `eea/trust_anchors.json` has `keys: []`, `runner_attestation_keys: []`, `allowed_custody: []`. Production KMS/HSM signer, independent authorizer, and external runner attestation authority are not provisioned.
+- **Action Taken:** Intentionally left `eea/trust_anchors.json` empty. No fake production keys, pins, or KMS endpoints were added.
+- **Closure Criteria:** Out-of-band provisioning of KMS/HSM keys, independent authorizer, signed `trust_pin/v2`, signed toolchain/interpreter provenance, and live external verification.
+
+### P0-2 — `trust_pin/v2` Signed Pin, Key-Rotation & High-Water Mark (`FIXED_AND_TESTED`)
+- **Before (`core/eea/trust_pin.py`):** Only `aios.eea.trust_pin/v1` existed (unsigned JSON relying on host filesystem ownership/mode, no monotonic sequence number, no anchor revocation list).
+- **After (`core/eea/trust_pin.py`):**
+  - Added `SCHEMA_V2 = "aios.eea.trust_pin/v2"`, `PIN_DOMAIN_V2 = b"aios.eea.trust_pin/v2\x00"`, `parse_v2()`, and `FileHighWaterMark`.
+  - `parse_v2()` verifies an Ed25519 signature from pinned `authority_keys`, enforces positive integer `sequence`, checks `revoked_anchors` (`BLOCKED` if active anchor is revoked), and enforces monotonic sequence + anti-equivocation against `FileHighWaterMark` (`BLOCKED` on rollback/equivocation; `UNKNOWN` on storage fault).
+  - Kept `parse()` (`v1`) intact for existing non-v2 CI/test fixtures.
+- **Regression Test:** `tests/test_eea_production_trust.py::test_p0_2_trust_pin_v2_signed_hwm_and_revocation`.
+
+### P0-3 — `NonceLedger` Integrity, Locking & Fail-Closed Error Handling (`FIXED_AND_TESTED`)
+- **Before (`core/eea/ledger.py`, `core/eea/verify.py`):**
+  - Deleting a nonce file allowed `nl.consume(nonce)` to succeed again; removing the ledger directory caused `nl.consumed(nonce)` to return `False` and `nl.consume(nonce)` to raise unhandled `FileNotFoundError`.
+  - Nonce files had fixed `.tmp` names and no `flock` serialization.
+- **After (`core/eea/ledger.py`, `core/eea/verify.py`):**
+  - Added `LedgerError(status, reason)` distinguishing storage unavailability (`UNKNOWN`) from entry corruption/tampering (`BLOCKED`).
+  - Added `_check_dir()`, `O_NOFOLLOW` open/verify (`_verify_existing` validating canonical JSON `{"nonce": ..., "digest": sha256(nonce)}`), `fcntl.flock` serialization across concurrent `consume()` calls, and unique `.tmp-<pid>-<rand>` atomic write/rename.
+  - Updated `verify.py` to catch `(LedgerError, OSError)` on `consumed()` / `consume()` and map `LedgerError.status` (`BLOCKED` or `UNKNOWN`) cleanly instead of crashing or failing open.
+- **Remaining Limitation:** Local POSIX filesystems cannot prevent out-of-band VM snapshot rollback without an external replicated/append-only ledger (tracked under P0-1).
+- **Regression Tests:** `tests/test_eea_production_trust.py::test_p0_3_nonce_ledger_storage_fault_and_corruption`, `test_p0_3_nonce_ledger_concurrent_consume`.
+
+### P1-1 — `runner_attestation/v3` Forgery & Binding Mismatch Semantics (`FIXED_AND_TESTED`)
+- **Before (`core/eea/runner_attestation.py`, `core/eea/verify.py`):** `verify_in_evidence()` returned `(False, reason)` for all failures, and `verify.py` mapped every failure to `UNKNOWN`, masking forged signatures, revoked runner keys, and binding/measurement mismatches as `UNKNOWN` instead of `BLOCKED`.
+- **After (`core/eea/runner_attestation.py`, `core/eea/verify.py`):**
+  - Added `classify_in_evidence()` and `_check_statement_classified()` returning explicit `(status, reason)`:
+    - `UNKNOWN`: missing statement, unattested status, empty/unavailable `authority_keys`, malformed timestamps, expired statement.
+    - `BLOCKED`: invalid signature, unpinned `authority_key_id`, revoked `runner_attestation` key, binding mismatch (`repository`, `environment`, `run_id`, `pr_head_sha`, `merge_base_sha`, `launcher`, `interpreter`, `supervisor`, `toolchain`, `runner_id`), or evidence measurement mismatch.
+  - Updated `verify.py` to propagate `classify_in_evidence()`'s `BLOCKED` vs `UNKNOWN` status.
+  - Updated `tests/test_eea_trust.py` and `tests/test_eea_production_trust.py` assertions where forged/tampered/binding-mismatched statements previously asserted `UNKNOWN` and now assert `BLOCKED`.
+- **Regression Tests:** `tests/test_eea_production_trust.py::test_f3_statement_binding_mismatch_not_attested`, `test_forged_statement_wrong_key_and_tampered`, `test_attestation_authority_unavailable_is_unknown`, and `tests/test_eea_trust.py::test_production_verifier_rechecks_statement_bindings_and_replay`.
+
+### P1-2 — `trust_anchor.py` Key ID Binding, Duplicate Rejection & Revocation (`FIXED_AND_TESTED`)
+- **Before (`core/eea/trust_anchor.py`, `core/eea/verify.py`):**
+  - `load_trust_anchors()` did not verify `key_id == key_id_for(public_key)`.
+  - Duplicate `key_id` entries overwrote earlier entries (e.g., `revoked: True` followed by `revoked: False` with a different public key silently un-revoked the key ID).
+  - Revoked keys were omitted from `keys` without propagating `revoked_keys` so `verify.py` returned `UNKNOWN` instead of `BLOCKED`.
+- **After (`core/eea/trust_anchor.py`, `core/eea/verify.py`):**
+  - Added `_parse_key_list()` enforcing `key_id == key_id_for(public_key)` (`BLOCKED` on mismatch), rejecting duplicate `key_id`s (`BLOCKED`), requiring strict `bool` `revoked`, and recording `revoked_keys` and `revoked_runner_keys` on `AnchorResult`.
+  - Updated `verify.py` so evidence signed by a `revoked_keys` key ID returns `BLOCKED`.
+- **Regression Test:** `tests/test_eea_production_trust.py::test_p1_2_trust_anchor_validation_and_revocation`.
+
+### P1-3 — `SigningAuthority` Ledger Enforcement, Exact `"PASS"` Check & `v4` Auth (`FIXED_AND_TESTED`)
+- **Before (`core/eea/signing.py`):**
+  - `SigningAuthority(..., auth_ledger=None, evidence_nonce_ledger=None, production=True)` could be instantiated without ledgers.
+  - `"PASS" in json.dumps(unsigned)` blocked any evidence containing `"PASS"` anywhere (e.g., repository/PR metadata `"org/BYPASS-repo"`).
+  - `aios.eea.run_authorization/v3` did not bind `trust_anchors_digest` or `trust_pin_digest`.
+- **After (`core/eea/signing.py`):**
+  - Required non-`None` `auth_ledger` and `evidence_nonce_ledger` in `__init__` when `production=True`, and in `sign()` unconditionally.
+  - Replaced `"PASS" in json.dumps(unsigned)` with structural `_contains_pass(unsigned)` checking exact `"PASS"` values/keys/tokens without false-matching substrings like `"BYPASS"`.
+  - Added `AUTH_SCHEMA_V4 = "aios.eea.run_authorization/v4"` (`AUTH_DOMAIN_V4`, `AUTH_FIELDS_V4`) binding `trust_anchors_digest` and `trust_pin_digest`, required when `production=True`.
+  - Wrapped ledger `consumed()` / `consume()` calls in `LedgerError -> SigningRefused`.
+- **Regression Tests:** `tests/test_eea_production_trust.py::test_f2_production_authority_signs_only_eea_production`, `test_p1_3_signing_authority_pass_substring_and_ledgers`.
+
+### P1-4 — Toolchain Measurement Scope & Verifier Timestamp/Lock Hardening (`FIXED_NOT_FULLY_VERIFIED`)
+- **Before (`core/eea/toolchain.py`, `core/eea/verify.py`):**
+  - `toolchain.py` measured only `driver, cc1, as, ld, libc.a` without declaring partial scope or measuring `libgcc.a`, CRT objects (`crt1.o`, `crti.o`, `crtn.o`), `libpython`, or `stdlib`.
+  - `verify.py` did not validate `started_at <= finished_at` or `resolved_at` integer types.
+- **After (`core/eea/toolchain.py`, `core/eea/verify.py`):**
+  - Added `MEASUREMENT_SCOPE = "partial_compiler_and_interpreter_binary"` and `measure_extended()` in `core/eea/toolchain.py` (preserving `eea/toolchain.json` v1 compatibility for CI).
+  - Added `started_at <= finished_at` and `resolved_at` type checks in `core/eea/verify.py`.
+- **Remaining Limitation:** Full hermetic toolchain/interpreter pinning and live GitHub API atomic run-lock verification require external build/runner infrastructure (tracked under P0-1).
+
+---
+
+## Verification & Five-Part Status Separation
+
+1. **Code Remediation Status:** `IMPLEMENTED` on PR `#198` (`core/eea/ledger.py`, `core/eea/trust_anchor.py`, `core/eea/runner_attestation.py`, `core/eea/verify.py`, `core/eea/signing.py`, `core/eea/toolchain.py`, `core/eea/trust_pin.py`, `tests/test_eea_trust.py`, `tests/test_eea_production_trust.py`, `docs/F7_EEA_SECURITY_REMEDIATION.md`).
+2. **Regression Test Status (Local Harness):** `tests/test_eea_trust.py`: 69 passed, 0 failed, 1 skipped (root-only UID test); `tests/test_eea_production_trust.py`: 46 passed, 0 failed, 0 skipped.
+3. **CI Integration Status:** Pending verification against GitHub Actions check runs on the pushed commit.
+4. **External Production Dependency Status:** `UNMET` (P0-1: empty `eea/trust_anchors.json`, no provisioned KMS/HSM signer, no independent authorizer, no external `runner_attestation/v3` authority, no external replicated nonce/HWM store).
+5. **Production Trust Status:** `UNKNOWN` (cannot leave `UNKNOWN` until P0-1 external dependencies are provisioned and verified).

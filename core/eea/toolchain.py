@@ -5,6 +5,13 @@ No PATH lookup: the compiler driver is an absolute path from the base-commit pin
 assembler, linker, libc.a) is resolved by the driver with an empty environment and must match a
 pinned sha256. Every directory on each component's path must be root-owned and not group/world
 writable. The version line must match. There is no fallback compiler.
+
+Measurement completeness note (P1-4):
+``COMPONENTS`` pins ``driver``, ``cc1``, ``as``, ``ld``, and ``libc.a``. Startup objects
+(``crt1.o``, ``crti.o``, ``crtn.o``), ``libgcc.a``, system C headers, and Python shared
+libraries/stdlib are NOT yet pinned in ``eea/toolchain.json``; ``measure_extended()`` inventories
+the additional compiler/interpreter artifacts and records ``measurement_scope`` explicitly so
+partial measurements are never presented as complete closure.
 """
 from __future__ import annotations
 
@@ -14,10 +21,14 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
+import sysconfig
 
 PIN_PATH = "eea/toolchain.json"
 SCHEMA = "aios.eea.toolchain/v1"
 COMPONENTS = ("driver", "cc1", "as", "ld", "libc.a")
+EXTENDED_FILES = ("libgcc.a", "crt1.o", "crti.o", "crtn.o")
+MEASUREMENT_SCOPE = "partial_compiler_and_interpreter_binary"
 _ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
 
 
@@ -56,6 +67,13 @@ def _ask(driver, arg):
     return out
 
 
+def _ask_optional(driver, arg) -> str | None:
+    try:
+        return _ask(driver, arg)
+    except ToolchainError:
+        return None
+
+
 def measure(driver: str) -> dict:
     """Identity of the toolchain behind ``driver`` (absolute path, no PATH search)."""
     if not os.path.isabs(driver):
@@ -72,7 +90,35 @@ def measure(driver: str) -> dict:
         if not stat.S_ISREG(st.st_mode):
             raise ToolchainError(f"{name} is not a regular file")
         comps[name] = {"path": real, "sha256": _sha256(real)}
-    return {"driver_path": driver, "version": version, "components": comps}
+    return {"driver_path": driver, "version": version, "components": comps,
+            "measurement_scope": MEASUREMENT_SCOPE}
+
+
+def measure_extended(driver: str, interpreter: str | None = None) -> dict:
+    """Measure pinned components plus unpinned runtime/startup objects and interpreter shared libs."""
+    base = measure(driver)
+    extra_objects = {}
+    for name in EXTENDED_FILES:
+        p = _ask_optional(driver, f"-print-file-name={name}")
+        if p and os.path.isfile(p):
+            real = os.path.realpath(p)
+            extra_objects[name] = {"path": real, "sha256": _sha256(real)}
+    interp_path = os.path.realpath(interpreter or sys.executable)
+    libpython_dir = sysconfig.get_config_var("LIBDIR")
+    ldlibrary = sysconfig.get_config_var("LDLIBRARY")
+    libpython = None
+    if libpython_dir and ldlibrary:
+        cand = os.path.join(libpython_dir, ldlibrary)
+        if os.path.isfile(cand):
+            real_lp = os.path.realpath(cand)
+            libpython = {"path": real_lp, "sha256": _sha256(real_lp)}
+    return {
+        "toolchain": base,
+        "extended_objects": extra_objects,
+        "interpreter": {"path": interp_path, "sha256": _sha256(interp_path),
+                        "stdlib": sysconfig.get_path("stdlib"), "libpython": libpython},
+        "unpinned_dependencies": ["system_headers", "python_stdlib_tree", "dynamic_shared_libraries"],
+    }
 
 
 def load_pin(raw: bytes | None) -> dict:
@@ -110,7 +156,5 @@ def interpreter_pinned(pin: dict, interpreter_sha256: str) -> bool:
 
 
 if __name__ == "__main__":  # measurement helper (prints facts; never writes a pin)
-    import sys
-    out = {"toolchain": measure(sys.argv[1] if len(sys.argv) > 1 else "/usr/bin/gcc"),
-           "interpreter": {"path": os.path.realpath(sys.executable), "sha256": _sha256(os.path.realpath(sys.executable))}}
-    print(json.dumps(out, indent=1, sort_keys=True))
+    print(json.dumps(measure_extended(sys.argv[1] if len(sys.argv) > 1 else "/usr/bin/gcc"),
+                     indent=1, sort_keys=True))

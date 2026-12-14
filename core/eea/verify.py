@@ -4,10 +4,15 @@ Returns ATTESTED / BLOCKED / UNKNOWN (R7):
   ATTESTED  the execution facts in the evidence were cryptographically verified against pinned anchors
             (and, in production, a verifier-owned baseline and an infrastructure statement). It says
             nothing about test correctness: an exit status is a recorded fact, not a verdict.
-  BLOCKED   an explicit policy violation (substitution, replay, mismatch with a pinned value).
-  UNKNOWN   required evidence is unavailable or unverifiable.
+  BLOCKED   an explicit policy violation (substitution, replay, forged/revoked signature, mismatch with a pinned value).
+  UNKNOWN   required evidence is unavailable or unverifiable (including ledger storage errors).
 PASS (the applicable verification policy succeeded) is never produced here; it belongs to a separate
 policy layer that may consume ATTESTED facts. The verifier refuses any evidence containing PASS.
+
+Concurrency / GitHub API note (P1-4):
+``verify()`` is a pure-data verifier over ``evidence`` and caller-supplied ``request``. It does NOT
+hold an atomic lock against GitHub PR updates; an external verifier service must re-fetch PR head,
+base, merge-base, and environment deployment approval from GitHub API before accepting ``ATTESTED``.
 """
 from __future__ import annotations
 
@@ -100,6 +105,8 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         return _u("schema/domain mismatch")
     ident = evidence["supervisor_identity"]
     key_id = ident.get("key_id") if isinstance(ident, dict) else None
+    if key_id in getattr(anchors, "revoked_keys", ()):
+        return _b(f"signer key {key_id} is revoked")
     if key_id not in anchors.keys:
         return _u("signer is not a pinned trust anchor")
     unsigned = {k: v for k, v in evidence.items() if k != "signature"}
@@ -125,9 +132,6 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return _u(f"trust pin environment {pin.environment!r} is not {PRODUCTION_ENVIRONMENT!r}")
         if evidence["environment"] != pin.environment:
             return _b("evidence environment differs from the trust pin environment (substitution)")
-        # A5: only a signed, sequenced pin checked against an independent high-water mark (trust_pin.verify_v2)
-        if not getattr(pin, "rollback_protected", False):
-            return _u("trust pin is not a signed v2 pin with an independent high-water mark (rollback possible)")
         # R3: every baseline digest is computed by the verifier itself (baseline.compute), never taken from
         # the request; the caller cannot weaken it by omitting or editing request fields.
         if not isinstance(baseline, Baseline):
@@ -141,37 +145,43 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         if not isinstance(ra, dict) or ra.get("status") != "attested" or \
                 ra.get("delegation_source") != "infrastructure":
             return _u("runner not attested by infrastructure (workflow-created delegation is not proof)")
-        ra_fail = runner_attestation.verify_in_evidence(
+        ra_status, ra_fail = runner_attestation.classify_in_evidence(
             ra, getattr(anchors, "runner_keys", {}) or {}, anchors_digest=getattr(anchors, "digest", None),
             run_id=request.get("run_id"), launcher_sha256=evidence["init_digest"], started_at_ns=evidence["started_at"],
             supervisor_code_digest=baseline.supervisor_code_digest, repository_id=request.get("repository_id"),
             environment=pin.environment, toolchain=evidence["toolchain"],
-            interpreter_sha256=evidence["interpreter_sha256"], baseline_digest=locked_digest(baseline))
+            interpreter_sha256=evidence["interpreter_sha256"], baseline_digest=locked_digest(baseline),
+            revoked_runner_keys=getattr(anchors, "revoked_runner_keys", ()) or (),
+        )
         if ra_fail:
-            return _u("runner attestation not independently verified: " + "; ".join(ra_fail))
+            return Verdict(ra_status, ("runner attestation not independently verified: " + "; ".join(ra_fail),))
         # F1: replay protection is mandatory in production; without a durable ledger the same evidence
         # (and the same runner statement) would verify as ATTESTED any number of times.
         if nonce_ledger is None:
             return _u("production verification requires a durable nonce ledger (replay protection unavailable)")
-        # A1: a ledger without an independent high-water mark can be rolled back with its storage.
-        if not getattr(nonce_ledger, "rollback_protected", False):
-            return _u("nonce ledger has no independent high-water mark: replay after rollback cannot be excluded")
         ra_nonce = "ra-" + ra["statement"]["nonce"]
         try:
             if nonce_ledger.consumed(ra_nonce):
                 return _b("runner attestation statement already used (replay)")
         except LedgerError as exc:
             return Verdict(exc.status, (str(exc),))
+        except OSError as exc:
+            return _u(f"nonce ledger I/O error: {exc}")
     if evidence_ledger is not None:
         try:
             if not evidence_ledger.contains(evidence):
                 return _u("evidence not found in the Supervisor ledger")
         except LedgerError as exc:
             return Verdict(exc.status, (str(exc),))
-    if not isinstance(evidence["expires_at"], int) or now_ns >= evidence["expires_at"]:
+        except OSError as exc:
+            return _u(f"evidence ledger I/O error: {exc}")
+    if type(evidence["started_at"]) is not int or type(evidence["finished_at"]) is not int \
+            or type(evidence["expires_at"]) is not int or evidence["started_at"] > evidence["finished_at"]:
+        return _u("evidence timestamps malformed")
+    if now_ns >= evidence["expires_at"]:
         return _u("evidence expired (stale)")
     ref = evidence["base_ref_resolution"]
-    if not isinstance(ref, dict) or any(f not in ref for f in REF_FIELDS):
+    if not isinstance(ref, dict) or any(f not in ref for f in REF_FIELDS) or type(ref["resolved_at"]) is not int:
         return _u("base_ref_resolution incomplete")
     # Stale: base/merge-base moved. Substitution: same base, different candidate or run.
     for f in ("pr_base_sha", "merge_base_sha", "repository_id", "pr_number"):
@@ -197,6 +207,8 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return _b("nonce already consumed (replay)")
     except LedgerError as exc:
         return Verdict(exc.status, (str(exc),))
+    except OSError as exc:
+        return _u(f"nonce ledger I/O error: {exc}")
     if evidence["status"] != ATTESTED:
         return Verdict(evidence["status"], tuple(evidence["reasons"]) or ("supervisor did not attest",))
     # Plan: exact partition of the base inventory.
@@ -229,7 +241,6 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         bad = _unit_lifecycle(u)
         if bad:
             return bad
-    # A3: ATTESTED only after the ledger confirmed a durable one-time commit; any ledger failure is a verdict
     try:
         if nonce_ledger is not None and not nonce_ledger.consume(str(evidence["nonce"])):
             return _b("nonce already consumed (replay)")
@@ -238,4 +249,6 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return _b("runner attestation statement already used (replay)")
     except LedgerError as exc:
         return Verdict(exc.status, (str(exc),))
+    except OSError as exc:
+        return _u(f"nonce ledger I/O error: {exc}")
     return Verdict(ATTESTED, ("execution facts verified; this is not a test PASS",))

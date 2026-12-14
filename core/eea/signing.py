@@ -6,7 +6,8 @@ only evidence that
 
   * carries a valid **run authorization** signed by a pinned authorizer key (issued by whoever decided
     this run may happen, not by the Supervisor or the candidate), unexpired and used once;
-  * binds exactly the authorized repository, PR, head, merge base and run id;
+  * binds exactly the authorized repository, environment, PR, head, merge base, run id,
+    Supervisor code digest, and (in production / v4) trust_anchors_digest and trust_pin_digest;
   * is structurally valid aios.eea/v1 with an EEA status (never PASS) and a fresh nonce;
   * names the service's own key id and custody.
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import ssl
 import time
 import urllib.error
@@ -32,21 +34,38 @@ from .signer import key_id_for, verify_signature
 
 AUTH_SCHEMA = "aios.eea.run_authorization/v3"
 AUTH_DOMAIN = b"aios.eea.run_authorization/v3\x00"
+AUTH_SCHEMA_V4 = "aios.eea.run_authorization/v4"
+AUTH_DOMAIN_V4 = b"aios.eea.run_authorization/v4\x00"
 # supervisor_code_digest (R5): the authorizer computes it from the base commit (baseline.supervisor_code_digest);
 # the signer refuses evidence that names any other Supervisor code.
 # environment (v3, finding F2): the deployment environment the run is authorized for; the signer refuses
 # evidence for any other environment, and a production authority signs only eea-production.
 AUTH_FIELDS = ("schema", "authorization_id", "repository_id", "environment", "pr_number", "pr_head_sha",
                "merge_base_sha", "run_id", "supervisor_code_digest", "issued_at", "expires_at", "authorizer_key_id")
+AUTH_FIELDS_V4 = AUTH_FIELDS + ("trust_anchors_digest", "trust_pin_digest")
 PRODUCTION_CUSTODY_PREFIXES = ("kms:", "hsm:", "signer-service:")
 MAX_AUTH_TTL_S = 6 * 3600
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class SigningRefused(PermissionError):
     pass
 
 
+def _contains_pass(value) -> bool:
+    if isinstance(value, str):
+        return value.upper() == "PASS"
+    if isinstance(value, dict):
+        return any(_contains_pass(k) or _contains_pass(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_contains_pass(v) for v in value)
+    return False
+
+
 def authorization_bytes(auth: dict) -> bytes:
+    schema = auth.get("schema") if isinstance(auth, dict) else None
+    if schema == AUTH_SCHEMA_V4:
+        return AUTH_DOMAIN_V4 + canonical_bytes({k: auth[k] for k in AUTH_FIELDS_V4})
     return AUTH_DOMAIN + canonical_bytes({k: auth[k] for k in AUTH_FIELDS})
 
 
@@ -89,31 +108,42 @@ class SigningAuthority:
                  clock=time.time):
         if production and not is_production_custody(backend.custody):
             raise SigningRefused(f"custody {backend.custody!r} is not production custody")
+        if production and (auth_ledger is None or evidence_nonce_ledger is None):
+            raise SigningRefused("production SigningAuthority requires durable auth_ledger and evidence_nonce_ledger")
         self.backend, self.authorizers, self.production = backend, dict(authorizer_keys), production
         self.auth_ledger, self.nonces, self.clock = auth_ledger, evidence_nonce_ledger, clock
 
     def sign(self, unsigned: dict, authorization: dict) -> str:
+        if self.auth_ledger is None or self.nonces is None:
+            raise SigningRefused("signing authority ledgers are required")
         now = int(self.clock())
-        if not isinstance(authorization, dict) or any(f not in authorization for f in AUTH_FIELDS + ("signature",)):
+        if not isinstance(authorization, dict):
             raise SigningRefused("run authorization missing or incomplete")
-        if authorization["schema"] != AUTH_SCHEMA:
+        schema = authorization.get("schema")
+        if schema not in (AUTH_SCHEMA, AUTH_SCHEMA_V4):
             raise SigningRefused("run authorization schema")
+        fields = AUTH_FIELDS_V4 if schema == AUTH_SCHEMA_V4 else AUTH_FIELDS
+        domain = AUTH_DOMAIN_V4 if schema == AUTH_SCHEMA_V4 else AUTH_DOMAIN
+        if any(f not in authorization for f in fields + ("signature",)):
+            raise SigningRefused("run authorization missing or incomplete")
         pub = self.authorizers.get(authorization["authorizer_key_id"])
         if pub is None:
             raise SigningRefused("authorizer is not pinned")
         try:
-            body = {k: authorization[k] for k in AUTH_FIELDS}
-            ok = verify_signature(pub, body, str(authorization["signature"]), domain=AUTH_DOMAIN)
+            body = {k: authorization[k] for k in fields}
+            ok = verify_signature(pub, body, str(authorization["signature"]), domain=domain)
         except CanonicalError:
             ok = False
         if not ok:
             raise SigningRefused("run authorization signature invalid")
+        if type(authorization["issued_at"]) is not int or type(authorization["expires_at"]) is not int:
+            raise SigningRefused("run authorization timestamps malformed")
         if not (authorization["issued_at"] - 300 <= now < authorization["expires_at"]) or \
                 authorization["expires_at"] - authorization["issued_at"] > MAX_AUTH_TTL_S:
             raise SigningRefused("run authorization expired or not yet valid")
         if not isinstance(unsigned, dict) or set(unsigned) != set(TOP_FIELDS):
             raise SigningRefused("not an aios.eea/v1 evidence body")
-        if unsigned["schema"] != SCHEMA or unsigned["status"] not in STATUSES or "PASS" in json.dumps(unsigned):
+        if unsigned["schema"] != SCHEMA or unsigned["status"] not in STATUSES or _contains_pass(unsigned):
             raise SigningRefused("evidence schema/status not signable")
         if unsigned["status"] == ATTESTED and not unsigned.get("execution_units"):
             raise SigningRefused("ATTESTED evidence without execution units")
@@ -126,8 +156,16 @@ class SigningAuthority:
             raise SigningRefused("evidence does not bind the authorized run")
         if unsigned.get("environment") != authorization["environment"]:
             raise SigningRefused("evidence environment differs from the authorized environment")
+        if schema == AUTH_SCHEMA_V4:
+            for f in ("trust_anchors_digest", "trust_pin_digest"):
+                if not isinstance(authorization[f], str) or not _HEX64.match(authorization[f]):
+                    raise SigningRefused(f"run authorization {f} malformed")
+                if unsigned.get(f) != authorization[f]:
+                    raise SigningRefused(f"evidence {f} differs from the authorized {f}")
         if self.production and authorization["environment"] != PRODUCTION_ENVIRONMENT:
             raise SigningRefused(f"production authority signs only {PRODUCTION_ENVIRONMENT} runs")
+        if self.production and schema != AUTH_SCHEMA_V4:
+            raise SigningRefused("production run authorization must bind trust_anchors_digest and trust_pin_digest (v4)")
         ident = unsigned.get("supervisor_identity") or {}
         if ident.get("key_id") != self.backend.key_id or ident.get("custody") != self.backend.custody:
             raise SigningRefused("evidence names another key or custody")
@@ -142,8 +180,8 @@ class SigningAuthority:
                 raise SigningRefused("run authorization already used")
             if not self.nonces.consume(str(unsigned["nonce"])):
                 raise SigningRefused("evidence nonce already used")
-        except LedgerError as exc:  # A3: storage failure refuses; it is never a signature
-            raise SigningRefused(f"signer ledger {exc.status}: {exc}") from None
+        except LedgerError as exc:
+            raise SigningRefused(f"ledger unavailable: {exc}") from None
         return self.backend.sign_message(SIGNING_DOMAIN + canonical_bytes(unsigned))
 
 
@@ -163,8 +201,13 @@ class RemoteSigner:
     the system store is not used) with hostname checking, TLS >= 1.2, optional client certificate
     (mTLS), environment proxies ignored, redirects refused, bounded timeout and response size.
     ``insecure_loopback_for_tests`` allows plain http to a loopback address only; it is never
-    production custody evidence. Request authentication at the service is the authorizer-signed,
-    single-use run authorization; transport client authentication is the optional mTLS certificate."""
+    production custody evidence.
+
+    Trust boundary note (P1-3):
+    mTLS authenticates the transport channel only; it is NOT proof of key custody or signer
+    authorization. Custody and authorization come solely from ``SigningAuthority``, the pinned
+    ``trust_anchors.json`` keyring, and the authorizer-signed ``run_authorization``.
+    """
 
     def __init__(self, url: str, *, key_id: str, public_key_hex: str, custody: str, authorization: dict,
                  transport=None, timeout=30, ca_file: str | None = None, client_cert: str | None = None,

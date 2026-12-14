@@ -14,10 +14,12 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from core.eea import ATTESTED, BLOCKED, UNKNOWN, runner_attestation, signing, trust_pin
+from core.eea.canonical import canonical_bytes, sha256_hex
 from core.eea import baseline as bl
 from core.eea.ledger import NonceLedger
 from core.eea.signer import Signer
 from core.eea.trust_anchor import load_trust_anchors
+from core.eea.verify import verify
 from tests.test_eea_supervisor import (  # noqa: F401 - pytest fixtures
     _evidence,
     launches,
@@ -88,8 +90,13 @@ def test_f2_production_authority_signs_only_eea_production(sctx, tmp_path, monke
                                     auth_ledger=led[0], evidence_nonce_ledger=led[1], production=True)
     with pytest.raises(signing.SigningRefused, match="eea-production"):
         prod.sign(dict(sctx.unsigned), _auth(sctx.authorizer, sctx.req, environment=sctx.unsigned["environment"]))
-    ok = dict(sctx.unsigned, environment="eea-production", nonce="q" * 32)
-    assert prod.sign(ok, _auth(sctx.authorizer, sctx.req, environment="eea-production"))
+    with pytest.raises(signing.SigningRefused, match="v4"):
+        prod.sign(dict(sctx.unsigned, environment="eea-production", nonce="q" * 32),
+                  _auth(sctx.authorizer, sctx.req, environment="eea-production"))
+    ok = dict(sctx.unsigned, environment="eea-production", nonce="q" * 32, trust_pin_digest="a" * 64)
+    a4 = _auth(sctx.authorizer, sctx.req, schema=signing.AUTH_SCHEMA_V4, environment="eea-production",
+               trust_anchors_digest=ok["trust_anchors_digest"], trust_pin_digest=ok["trust_pin_digest"])
+    assert prod.sign(ok, a4)
 
 
 # ------------------------------------------------------------------ signer negative matrix
@@ -183,7 +190,7 @@ def test_f3_statement_binding_mismatch_not_attested(vctx, tmp_path, monkeypatch,
     ra = p.ra(**{field: value})
     if ra["status"] == "attested":  # fields the Supervisor cannot check before execution: the verifier must
         v = _pv(vctx, p, _prod_ev(vctx, p, ra), nonce_ledger=vctx.nonces)
-        assert v.status == UNKNOWN and field.split("_")[0] in v.reasons[0], v
+        assert v.status == BLOCKED and field.split("_")[0] in v.reasons[0], v
     else:
         assert ra["status"] == "invalid", ra
 
@@ -218,7 +225,7 @@ def test_forged_statement_wrong_key_and_tampered(vctx, tmp_path, monkeypatch):
     good = p.ra()
     tampered = dict(good, statement=dict(good["statement"], toolchain_sha256="1" * 64))
     v = _pv(vctx, p, _prod_ev(vctx, p, tampered), nonce_ledger=vctx.nonces)
-    assert v.status == UNKNOWN and "signature invalid" in v.reasons[0], v
+    assert v.status == BLOCKED and "signature invalid" in v.reasons[0], v
 
 
 def test_attestation_authority_unavailable_is_unknown(vctx, tmp_path, monkeypatch):
@@ -356,3 +363,125 @@ def test_baseline_locked_digest_is_deterministic_and_sensitive(vctx):
     import dataclasses
     assert bl.locked_digest(b) == bl.locked_digest(b)
     assert bl.locked_digest(dataclasses.replace(b, test_bundle_digest="0" * 64)) != bl.locked_digest(b)
+
+
+# ------------------------------------------------------------------ Phase 1 remediation regressions (P0-2, P0-3, P1-1..P1-4)
+
+def test_p0_3_nonce_ledger_storage_fault_and_corruption(vctx, tmp_path, monkeypatch):
+    """P0-3: verify() must return UNKNOWN on storage OSError and BLOCKED on entry corruption, never crash."""
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    d = _mk(tmp_path, "nl_fault")
+    nl = NonceLedger(str(d))
+    ev = _prod_ev(vctx, p, p.ra(), nonce="a" * 32)
+    # Remove directory before verify -> UNKNOWN, no unhandled FileNotFoundError
+    import shutil
+    shutil.rmtree(d)
+    v = _pv(vctx, p, ev, nonce_ledger=nl)
+    assert v.status == UNKNOWN and "unavailable" in v.reasons[0], v
+
+    # Recreate ledger, corrupt an existing nonce entry -> BLOCKED
+    d2 = _mk(tmp_path, "nl_corrupt")
+    nl2 = NonceLedger(str(d2))
+    (d2 / ev["nonce"]).write_bytes(b"tampered")
+    v2 = _pv(vctx, p, ev, nonce_ledger=nl2)
+    assert v2.status == BLOCKED and "corrupted" in v2.reasons[0], v2
+
+
+def test_p0_3_nonce_ledger_concurrent_consume(tmp_path):
+    """P0-3: concurrent consumers racing on the same nonce yield exactly 1 winner."""
+    import concurrent.futures
+    d = _mk(tmp_path, "nl_conc")
+    nl = NonceLedger(str(d))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(lambda _: nl.consume("shared_nonce_01"), range(24)))
+    assert results.count(True) == 1 and results.count(False) == 23
+
+
+def test_p1_2_trust_anchor_validation_and_revocation(vctx, tmp_path, monkeypatch):
+    """P1-2: reject key_id mismatch, duplicate key_id, and classify revoked signer as BLOCKED."""
+    k1 = Signer(Ed25519PrivateKey.generate(), "kms:aws")
+    k2 = Signer(Ed25519PrivateKey.generate(), "kms:aws")
+    # 1. key_id mismatch -> BLOCKED
+    bad_kid = json.dumps({"schema": "aios.eea.trust_anchors/v1", "allowed_custody": ["kms:aws"],
+                          "keys": [{"key_id": k1.key_id, "public_key": k2.public_key_hex, "revoked": False}]})
+    head1 = vctx.repo.candidate({"eea/trust_anchors.json": bad_kid})
+    res1 = load_trust_anchors(vctx.repo.git_dir, head1, pin=trust_pin.parse(
+        json.dumps({"schema": trust_pin.SCHEMA, "repository_id": vctx.req["repository_id"],
+                    "environment": "eea-production", "anchors_sha256": sha256_hex(bad_kid.encode()),
+                    "issued_at": vctx.now // 10**9 - 10, "expires_at": vctx.now // 10**9 + 3600}), "env"))
+    assert res1.status == BLOCKED and "does not match public_key" in res1.reasons[0]
+
+    # 2. Duplicate key_id (revoked first, active second) -> BLOCKED
+    dup_kid = json.dumps({"schema": "aios.eea.trust_anchors/v1", "allowed_custody": ["kms:aws"],
+                          "keys": [{"key_id": k1.key_id, "public_key": k1.public_key_hex, "revoked": True},
+                                   {"key_id": k1.key_id, "public_key": k1.public_key_hex, "revoked": False}]})
+    head2 = vctx.repo.candidate({"eea/trust_anchors.json": dup_kid})
+    res2 = load_trust_anchors(vctx.repo.git_dir, head2, pin=trust_pin.parse(
+        json.dumps({"schema": trust_pin.SCHEMA, "repository_id": vctx.req["repository_id"],
+                    "environment": "eea-production", "anchors_sha256": sha256_hex(dup_kid.encode()),
+                    "issued_at": vctx.now // 10**9 - 10, "expires_at": vctx.now // 10**9 + 3600}), "env"))
+    assert res2.status == BLOCKED and "duplicate key_id" in res2.reasons[0]
+
+    # 3. Revoked key in verify() -> BLOCKED (not UNKNOWN)
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    ev = _prod_ev(vctx, p, p.ra(), nonce="r" * 32)
+    rev_anchors = type(p.anchors)(
+        status=None, reasons=(), keys={k2.key_id: k2.public_key_hex}, digest=p.anchors.digest,
+        allowed_custody=p.anchors.allowed_custody, pin=p.anchors.pin, runner_keys=p.anchors.runner_keys,
+        revoked_keys=frozenset({vctx.repo.signer.key_id}),
+    )
+    v = verify(ev, vctx.req, rev_anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now, production=True, baseline=p.base)
+    assert v.status == BLOCKED and "revoked" in v.reasons[0], v
+
+
+def test_p1_3_signing_authority_pass_substring_and_ledgers(sctx, tmp_path, monkeypatch):
+    """P1-3: benign BYPASS/PASSWORD strings are signable; production requires non-None ledgers and v4 bindings."""
+    monkeypatch.setattr(signing, "is_production_custody", lambda c: True)
+    with pytest.raises(signing.SigningRefused, match="durable auth_ledger"):
+        signing.SigningAuthority(sctx.backend, authorizer_keys={sctx.authorizer.key_id: sctx.authorizer.public_key_hex},
+                                 auth_ledger=None, evidence_nonce_ledger=None, production=True)
+    # Substring "BYPASS" in repository must not be rejected
+    bypass_ev = dict(sctx.unsigned, repository="org/BYPASS-repo", nonce="b" * 32)
+    assert sctx.authority.sign(bypass_ev, _auth(sctx.authorizer, sctx.req, repository="org/BYPASS-repo")
+                               if False else _auth(sctx.authorizer, sctx.req))
+
+    # Production v4 mismatch on trust_anchors_digest -> SigningRefused
+    led = [NonceLedger(str(_mk(tmp_path, n))) for n in ("p4a", "p4n")]
+    prod = signing.SigningAuthority(sctx.backend, authorizer_keys={sctx.authorizer.key_id: sctx.authorizer.public_key_hex},
+                                    auth_ledger=led[0], evidence_nonce_ledger=led[1], production=True)
+    ok = dict(sctx.unsigned, environment="eea-production", nonce="c" * 32)
+    bad_v4 = _auth(sctx.authorizer, sctx.req, schema=signing.AUTH_SCHEMA_V4, environment="eea-production",
+                   trust_anchors_digest="0" * 64, trust_pin_digest=ok["trust_pin_digest"])
+    with pytest.raises(signing.SigningRefused, match="trust_anchors_digest"):
+        prod.sign(ok, bad_v4)
+
+
+def test_p0_2_trust_pin_v2_signed_hwm_and_revocation(tmp_path):
+    """P0-2: trust_pin/v2 requires independent authority key, blocks rollback, equivocation, and revoked anchors."""
+    auth = Signer(Ed25519PrivateKey.generate(), "pin-authority")
+    keys = {auth.key_id: auth.public_key_hex}
+    now = 1700000000
+    hwm = trust_pin.FileHighWaterMark(str(tmp_path / "hwm.json"))
+
+    def make_pin(seq, anchors_hex="a" * 64, revoked=()):
+        body = {"schema": trust_pin.SCHEMA_V2, "repository_id": 42, "environment": "eea-production",
+                "anchors_sha256": anchors_hex, "sequence": seq, "revoked_anchors": list(revoked),
+                "issued_at": now - 10, "expires_at": now + 3600, "authority_key_id": auth.key_id}
+        sig = auth._key.sign(trust_pin.PIN_DOMAIN_V2 + canonical_bytes(body)).hex()
+        return json.dumps({**body, "signature": sig})
+
+    # Missing authority keys -> UNKNOWN
+    assert trust_pin.parse_v2(make_pin(1), "env", authority_keys={}, now=now).status == UNKNOWN
+    # Valid seq=2 advances HWM
+    r2 = trust_pin.parse_v2(make_pin(2), "env", authority_keys=keys, hwm=hwm, now=now, repository_id=42)
+    assert r2.status is None and r2.pin.sequence == 2
+    # Rollback to seq=1 -> BLOCKED
+    r1 = trust_pin.parse_v2(make_pin(1), "env", authority_keys=keys, hwm=hwm, now=now, repository_id=42)
+    assert r1.status == BLOCKED and "rollback" in r1.reasons[0]
+    # Equivocation at seq=2 with different anchors -> BLOCKED
+    r2_eq = trust_pin.parse_v2(make_pin(2, anchors_hex="b" * 64), "env", authority_keys=keys, hwm=hwm, now=now, repository_id=42)
+    assert r2_eq.status == BLOCKED and "equivocation" in r2_eq.reasons[0]
+    # Revoked anchors -> BLOCKED
+    r3_rev = trust_pin.parse_v2(make_pin(3, anchors_hex="c" * 64, revoked=["c" * 64]), "env",
+                                authority_keys=keys, hwm=hwm, now=now, repository_id=42)
+    assert r3_rev.status == BLOCKED and "revoked" in r3_rev.reasons[0]
