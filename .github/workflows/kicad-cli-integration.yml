@@ -2,6 +2,13 @@ name: KiCad CLI Real Integration
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - adapters/kicad/adapter.py
+      - adapters/bounded_process.py
+      - core/process_env.py
+      - tests/test_kicad_adapter.py
+      - .github/workflows/kicad-cli-integration.yml
 
 permissions:
   contents: read
