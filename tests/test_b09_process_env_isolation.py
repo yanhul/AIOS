@@ -103,14 +103,13 @@ def test_real_child_process_cannot_read_parent_credentials(monkeypatch):
 def test_explicit_env_cannot_reintroduce_credentials():
     from adapters.bounded_process import run_bounded
 
-    supplied = {
-        "PATH": "/usr/bin",
-        "HOME": "/tmp",
+    supplied = dict(os.environ)
+    supplied.update({
         "GITHUB_TOKEN": "synthetic-token",
         "FUTURE_UNKNOWN_CREDENTIAL": "synthetic-credential",
         "AIOS_PROVIDER_SIGNING_KEYS": '{"provider-a":"synthetic-secret"}',
         "PYTHONPATH": "/tmp/hijack",
-    }
+    })
     proc = run_bounded(
         [sys.executable, "-c", "import json,os; print(json.dumps(dict(os.environ)))"],
         timeout=10,
