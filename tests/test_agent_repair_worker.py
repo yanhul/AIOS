@@ -125,6 +125,45 @@ def test_worker_reports_test_failure_without_claiming_pass(tmp_path):
     assert result.details["results"][0]["returncode"] != 0
 
 
+def test_worker_git_uses_isolated_environment_and_disables_fsmonitor(tmp_path, monkeypatch):
+    init_repo(tmp_path)
+    for name in (
+        "OPENAI_API_KEY", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+        "AIOS_AUTHORITY_ATTESTATION_SECRET", "AIOS_EVIDENCE_SIGNING_SECRET",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+    ):
+        monkeypatch.setenv(name, "must-not-reach-git")
+
+    captured = {}
+
+    class Result:
+        returncode = 0
+        stdout = "HEAD-SHA\\n"
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["env"] = kwargs["env"]
+        return Result()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    worker = AgentRepairWorker(tmp_path, FakeAuthority())
+    assert worker._git("rev-parse", "HEAD") == "HEAD-SHA"
+
+    assert captured["command"][:3] == ("git", "-c", "core.fsmonitor=false")
+    child_env = captured["env"]
+    assert child_env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert child_env["GIT_CONFIG_GLOBAL"] == __import__("os").devnull
+    assert child_env["GIT_TERMINAL_PROMPT"] == "0"
+    assert child_env["GIT_OPTIONAL_LOCKS"] == "0"
+    for name in (
+        "OPENAI_API_KEY", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+        "AIOS_AUTHORITY_ATTESTATION_SECRET", "AIOS_EVIDENCE_SIGNING_SECRET",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+    ):
+        assert name not in child_env
+
+
 def test_worker_test_subprocess_does_not_inherit_credentials(tmp_path, monkeypatch):
     init_repo(tmp_path)
     monkeypatch.setenv("GITHUB_TOKEN", "must-not-leak")
