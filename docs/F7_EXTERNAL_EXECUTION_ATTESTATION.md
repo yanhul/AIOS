@@ -1,6 +1,6 @@
 # F7 External Execution Attestation (EEA): threat model and Supervisor contract
 
-Status: DESIGN, revision 4 (review of revision 3 applied, 2026-12-14). No code in this change.
+Status: DESIGN, revision 5 (review of revision 4 applied, 2026-12-14). No code in this change.
 Autonomous repair stays disabled. Nothing in this design produces `PASS`.
 
 ## 1. What EEA is, and is not
@@ -127,8 +127,8 @@ default. The probe report digest and the mount table digest are part of evidence
 
 `RLIMIT_CPU` and `RLIMIT_AS` apply per process, so they are not a budget for a tree.
 Limits come from a pinned resource policy file read from `base_commit`
-(`eea/resource_policy.json`, a protected path); its digest is in evidence. Proposed
-defaults, finite for every unit:
+(`eea/resource_policy.json`, a protected path); its digest is in evidence. Resource
+policy v1 (accepted 2026-12-14), finite for every unit:
 
 | Limit | File unit | Test-node unit |
 | --- | --- | --- |
@@ -136,16 +136,27 @@ defaults, finite for every unit:
 | `memory.max` / `memory.swap.max` | 2 GiB / 0 | 1 GiB / 0 |
 | `cpu.max` | `200000 100000` (2 CPUs) | `100000 100000` (1 CPU) |
 | Wall-clock timeout | 600 s | 120 s |
-| `RLIMIT_FSIZE` / `RLIMIT_NOFILE` / `RLIMIT_NPROC` / `RLIMIT_CORE` | 256 MiB / 1024 / 256 / 0 | 256 MiB / 1024 / 128 / 0 |
+| `RLIMIT_FSIZE` / `RLIMIT_NOFILE` / `RLIMIT_CORE` | 256 MiB / 1024 / 0 | 256 MiB / 1024 / 0 |
+| `RLIMIT_NPROC` (defence in depth only, see below) | 256 | 128 |
 | tmpfs for `HOME` and `TMPDIR` | 512 MiB | 256 MiB |
 | Captured stdout and stderr | 16 MiB each | 16 MiB each |
+
+`pids.max` is the process limit of a unit and the only one cited as containment
+evidence. `RLIMIT_NPROC` counts processes per user ID, not per unit, and is not
+enforced for every process creation path, so it is kept only as an extra layer:
+evidence never cites it as proof that a unit was contained, and a unit's process
+count is judged from `pids.max`, `pids.current` and `pids.events` alone.
 
 Placement without a window: the Supervisor creates the unit cgroup, writes every
 limit, then starts the namespace init with `clone3(CLONE_INTO_CGROUP)` so the first
 instruction already runs inside the cgroup and every descendant inherits it. Where
-that is unavailable, the init is started blocked on a pipe, its PID is written to
-`cgroup.procs`, `/proc/<pid>/cgroup` is read back, and only then is it released;
-nothing candidate-controlled exists before release.
+that is unavailable, the pipe-gated fallback applies: the init is started blocked on
+a pipe, its PID is written to `cgroup.procs`, `/proc/<pid>/cgroup` is read back, and
+only then is it released. The fallback is valid only once a capability test on that
+runner has shown that no candidate-controlled code can run before placement is
+written and read back (section 13.1). Until then the fallback is disabled: a runner
+without `clone3(CLONE_INTO_CGROUP)` does not run the candidate, and the result is
+`UNKNOWN`.
 
 Controller checks before any candidate code: cgroup v2 is mounted; the delegated
 parent's `cgroup.subtree_control` contains `pids`, `memory` and `cpu`; every written
@@ -161,8 +172,8 @@ Every unit also runs with:
   until `cgroup.procs` is empty and the PID namespace is gone.
 - After every unit, a check that no process remains in the unit cgroup or PID
   namespace before the next unit starts.
-- Output beyond the capture cap sets `output_truncated`; the run is then `UNKNOWN`,
-  because the evidence is incomplete.
+- Output beyond the capture cap is dropped and sets `output_truncated`; see
+  section 7.1 for what that does and does not change.
 
 If any controller check, limit write, read-back or placement step fails, the
 candidate is not run and the result is `UNKNOWN`.
@@ -301,6 +312,32 @@ succeeded. Per-unit `observed_end` (`exit:N`, `signal:N`, `timeout`) is a fact. 
 pass/fail claim from inside the sandbox is an `UNTRUSTED_CLAIM`. EEA evidence has no
 `PASS` field.
 
+### 7.1 How a unit ended is a separate outcome
+
+Each unit carries `termination_outcome`, one of `exited`, `signaled`, `oom_kill`,
+`pids_max`, `timeout`, `output_cap`, set by the Supervisor from its own
+observations (`waitpid`, the init report, `memory.events`, `pids.events`, its timer,
+its capture counters). A unit that ran out of memory, hit `pids.max` or timed out can
+still be `ATTESTED` when the Supervisor observed the whole execution, the cause of the
+end and the integrity of the evidence. `ATTESTED` with such an outcome is a fact about
+how the unit ended. It is never a test pass, a repair pass or input to one, and
+nothing converts it into one.
+
+Truncated output and lost execution evidence are different:
+
+- Execution evidence is the process identity, `observed_end`, exit status or
+  signal, `termination_outcome`, cgroup events and the init report. If any of it is
+  missing for a unit, the run is `UNKNOWN`.
+- Captured output is stdout and stderr. When it exceeds the cap, the Supervisor keeps
+  the first 16 MiB, records `output_truncated`, the total byte counts it observed and
+  the digest of what it kept. If the execution evidence is complete, truncation alone
+  does not prevent `ATTESTED` of the execution facts.
+- Policy v1 sets `output_required_for_attestation: false`, because EEA verifies no
+  test result. Any consumer that needs complete output to judge a test result,
+  including F7, treats a truncated unit as `UNKNOWN` for that judgement. A policy
+  that sets the field to `true` makes truncation `UNKNOWN` for the run. In no case does
+  truncation lead to `PASS`.
+
 ## 8. Supervisor contract
 
 Inputs: `run_id`, PR merge base resolved to `base_commit` SHA, patch bytes,
@@ -355,7 +392,9 @@ execution_units: [{
     process_identity,
     observed_end, exit_status, signal, timed_out, wall_ns,
     stdout_digest, stderr_digest, untrusted_claim_digest,
-    output_truncated, cgroup_events {pids_max, memory_max, oom_kill},
+    termination_outcome,  # exited | signaled | oom_kill | pids_max | timeout | output_cap
+    output_truncated, stdout_bytes_total, stderr_bytes_total,
+    cgroup_events {pids_max, memory_max, oom_kill},
     init_report {exit_status, signal, survivors_killed, reaped}
 }],
 started_at, finished_at, expires_at,
@@ -435,11 +474,15 @@ from the candidate workspace: `BLOCKED`. The anchors digest is in evidence.
 | Init tampering | Candidate tries `kill(1)`, `ptrace(1)`, reading `/proc/1/mem`, finding the control pipe | All denied; init report intact; if the init dies, `UNKNOWN` |
 | Candidate as PID 1 | Launch path where the unit command would be PID 1, or an init with a wrong digest | Rejected before any candidate code; `UNKNOWN` |
 | Probe-to-candidate gap | Mount change attempted between probe and go | No candidate-controlled code exists before go; mounts unchanged at seal |
-| Fork bomb | Unbounded `fork` | `pids.max` stops it; unit killed; `pids.events` recorded |
-| Memory exhaustion | Allocate past `memory.max` | OOM kill inside the unit only; `memory.events` recorded |
+| Fork bomb | Unbounded `fork` | `pids.max` stops it; unit killed; `pids.events` recorded; `termination_outcome=pids_max`, may be `ATTESTED`, never a pass |
+| Fork bomb past `RLIMIT_NPROC` | Raise or evade the per-UID limit | Containment still holds by `pids.max`; evidence cites only cgroup data |
+| Memory exhaustion | Allocate past `memory.max` | OOM kill inside the unit only; `memory.events` recorded; `termination_outcome=oom_kill`, may be `ATTESTED`, never a pass |
+| Timeout | Sleep or spin past the wall-clock limit | Whole unit killed; `termination_outcome=timeout`, may be `ATTESTED`, never a pass |
 | Controller missing | `pids`, `memory` or `cpu` not delegated, or a limit reads back differently | Candidate not run; `UNKNOWN` |
 | Cgroup placement window | Init released before placement is confirmed | Not possible by construction; test asserts `/proc/<pid>/cgroup` before release |
-| Output flood | Write past the capture cap | `output_truncated`; run `UNKNOWN` |
+| Output flood | Write past the capture cap | `output_truncated` with byte totals; execution facts may still be `ATTESTED`; F7 result judgement `UNKNOWN`; never `PASS` |
+| Output flood hiding the end | Flood output, then die | `observed_end` still comes from `waitpid` and the init report, not from output; if those are missing, `UNKNOWN` |
+| Placement before release | On the pipe-gated fallback, try to run code before placement is confirmed | Fallback used only after the capability test proves this impossible; otherwise no candidate run, `UNKNOWN` |
 | Runtime drift | Extra or missing package, wrong version, modified file in the environment | Before candidate: `UNKNOWN`, no run; after candidate (seal): `BLOCKED` |
 | Dependency shadowing | Patch adds `pytest.py` or a package named like a locked distribution | Protected path `BLOCKED` |
 | Trust anchor substitution | PR edits the anchors file; verifier pointed at the candidate workspace; pin missing; pin mismatch | `BLOCKED`, `BLOCKED`, `UNKNOWN`, `BLOCKED` |
@@ -470,14 +513,26 @@ only reliable violation evidence yields `BLOCKED`; evidence binds base SHA, patc
 bundle, runtime, environment and plan with explicit unit granularity; no path yields
 `PASS`; CI runs the sandbox tests on a runner that supports them and fails on skip.
 
+### 13.1 Preconditions not yet met
+
+None of these is done. None may be assumed done, and the implementation may not
+report `ATTESTED` on a runner until each one holds there:
+
+1. The trust-anchor digest pin is configured by the repository owner in a protected
+   deployment environment. Without it: `UNKNOWN`.
+2. A capability test has run on the actual runner and passed for: a user namespace
+   with the two-ID map, cgroup v2 delegation with `pids`, `memory` and `cpu`, and
+   `clone3(CLONE_INTO_CGROUP)`. Its output is kept as evidence.
+3. The pipe-gated fallback (section 5.2) is used only if a test on that runner shows
+   that no candidate-controlled code can run before placement is written and read
+   back.
+4. If any capability is missing or any of these cannot be verified, the candidate is
+   not run and the result is `UNKNOWN`.
+
 ## 14. Open items for implementation
 
-- The implementation adds `eea/requirements.lock`, `eea/resource_policy.json` and
-  `eea/trust_anchors.json`, all protected paths. The resource limits in section 5.2
-  are proposed defaults to confirm.
-- The independent pin for the trust-anchor digest needs a protected deployment
-  environment setting in GitHub, which only the repository owner can create.
-- Runner capability is unverified: user namespaces with a two-ID map, cgroup v2
-  delegation with `pids`, `memory` and `cpu`, and `clone3(CLONE_INTO_CGROUP)`. The
-  implementation PR verifies this on the CI runner; a runner that does not qualify
-  fails closed.
+- The implementation adds `eea/requirements.lock`, `eea/resource_policy.json`
+  (policy v1 from section 5.2) and `eea/trust_anchors.json`, all protected paths.
+- The preconditions in section 13.1.
+- The implementation goes in a separate PR. Autonomous repair stays disabled, no path
+  yields `PASS`, and green CI is not a reason to merge.
