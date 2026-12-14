@@ -12,6 +12,8 @@
       "core.attestation_signer",
       "core.authority",
       "core.contract",
+      "core.eea",
+      "core.eea.*",
       "core.effect_authority",
       "core.evidence",
       "core.evidence_gate",

@@ -101,6 +101,9 @@ def is_protected_test_path(path: str) -> bool:
     parts = [p for p in str(path).replace("\\", "/").split("/") if p]
     if not parts:
         return True
+    from core.eea.protected import is_eea_protected_path  # EEA section 6.1 list
+    if is_eea_protected_path("/".join(parts)):
+        return True
     name = parts[-1]
     if name in _PROTECTED_NAMES or name.startswith("test_") or name.endswith("_test.py"):
         return True

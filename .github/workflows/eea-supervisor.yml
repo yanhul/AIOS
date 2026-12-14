@@ -1,0 +1,60 @@
+name: EEA supervisor (fail-closed)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  eea:
+    name: eea-tests-and-capability
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
+      - name: EEA adversarial tests
+        run: python -m pytest -q tests/test_eea_supervisor.py tests/test_f6_f7_trusted_test_evidence.py tests/test_subprocess_env_call_sites.py
+      - name: Runner capability probe (evidence only; expected not ready)
+        run: |
+          set +e
+          python scripts/eea_capability_probe.py | tee eea-capability.json
+          rc=${PIPESTATUS[0]}
+          echo "probe exit=$rc"
+          [ "$rc" -ne 0 ] || { echo "::error::probe reports ready but no sandbox launcher exists"; exit 1; }
+      - name: Supervisor reproducer on this PR (must not be 0)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO_ID: ${{ github.repository_id }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set +e
+          MB=$(git merge-base "$BASE" "$HEAD")
+          printf '{"run_id":"ci-%s","repository":"%s","repository_id":%s,"pr_number":%s,"pr_base_sha":"%s","pr_head_sha":"%s","merge_base_sha":"%s"}' \
+            "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" "$REPO_ID" "$PR" "$BASE" "$HEAD" "$MB" > req.json
+          python scripts/eea_supervisor.py --git-dir .git --request req.json | tee eea-preflight.json
+          rc=${PIPESTATUS[0]}
+          echo "supervisor exit=$rc"
+          case "$rc" in 3|4) ;; *) echo "::error::unexpected supervisor exit $rc"; exit 1;; esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eea-evidence
+          path: |
+            eea-capability.json
+            eea-preflight.json
+          if-no-files-found: warn
