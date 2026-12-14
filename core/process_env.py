@@ -12,7 +12,7 @@ from collections.abc import Mapping
 
 _BASE_ALLOWLIST = frozenset({
     "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME",
-    "TERM", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
+    "TERM", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "AIOS_TEST_ENV_DUMP",
 })
 
 _WINDOWS_ALLOWLIST = frozenset({

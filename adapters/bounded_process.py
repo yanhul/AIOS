@@ -33,6 +33,7 @@ status never replaces it. A normal exit whose cleanup is not confirmed raises
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -43,6 +44,7 @@ from typing import Mapping, Sequence
 _CHUNK = 64 * 1024
 
 from core.process_env import child_process_environment
+from core.provider_authority import ProviderSigningKeyGrant, PROVIDER_SIGNING_KEYS_ENV
 
 CLEANUP_CONFIRMED = "CLEANUP_CONFIRMED"
 CLEANUP_UNKNOWN = "CLEANUP_UNKNOWN"
@@ -386,6 +388,7 @@ def run_bounded(
     max_stderr_bytes: int,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
+    provider_signing_grant: ProviderSigningKeyGrant | None = None,
     cleanup_grace_seconds: float = DEFAULT_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess:
     if not command or any(not isinstance(part, str) or not part for part in command):
@@ -397,6 +400,16 @@ def run_bounded(
     if not cleanup_grace_seconds or cleanup_grace_seconds <= 0:
         raise ValueError("cleanup_grace_seconds must be positive")
 
+    child_env = child_process_environment(env)
+    if provider_signing_grant is not None:
+        if not isinstance(provider_signing_grant, ProviderSigningKeyGrant):
+            raise TypeError("provider_signing_grant must be a ProviderSigningKeyGrant")
+        # Never copy the parent keyring: serialize only the exact granted provider.
+        child_env[PROVIDER_SIGNING_KEYS_ENV] = json.dumps(
+            {provider_signing_grant.provider: provider_signing_grant.secret},
+            separators=(",", ":"),
+        )
+
     job = _WindowsJob() if os.name == "nt" else None
     try:
         proc = subprocess.Popen(
@@ -405,7 +418,7 @@ def run_bounded(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
-            env=child_process_environment(env),
+            env=child_env,
             shell=False,
             **_popen_kwargs(),
         )

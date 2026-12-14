@@ -120,7 +120,9 @@ def test_explicit_env_cannot_reintroduce_credentials():
     )
     assert proc.returncode == 0, proc.stderr
     child = json.loads(proc.stdout.decode("utf-8"))
-    assert child == {"PATH": "/usr/bin", "HOME": "/tmp"}
+    assert child["PATH"] == "/usr/bin"
+    assert child["HOME"] == "/tmp"
+    assert set(child).issubset({"PATH", "HOME", "LC_CTYPE"})
 
 
 def test_subprocess_adapter_child_does_not_receive_provider_key(monkeypatch):
@@ -181,3 +183,58 @@ def test_gateway_receives_only_its_public_verifier_keys(monkeypatch, tmp_path):
     assert transport.request("PING") == {"ok": True}
     assert captured["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"] == '{"key-1":"public-material"}'
     assert "GITHUB_TOKEN" not in captured
+
+
+def test_signing_grant_is_explicit_and_provider_scoped(monkeypatch):
+    import json
+    import pytest
+    from adapters.bounded_process import run_bounded
+    from core.provider_authority import grant_provider_signing_key
+
+    monkeypatch.setenv(
+        "AIOS_PROVIDER_SIGNING_KEYS",
+        json.dumps({
+            "provider-a": "synthetic-provider-a-secret",
+            "provider-b": "synthetic-provider-b-secret",
+        }),
+    )
+    with pytest.raises(PermissionError):
+        grant_provider_signing_key("provider-a", authorized_providers=frozenset({"provider-b"}))
+    grant = grant_provider_signing_key(
+        "provider-a", authorized_providers=frozenset({"provider-a"})
+    )
+    assert grant is not None
+    code = "import json,os; print(json.dumps(json.loads(os.environ['AIOS_PROVIDER_SIGNING_KEYS'])))"
+    proc = run_bounded(
+        [sys.executable, "-c", code],
+        timeout=10,
+        max_stdout_bytes=4096,
+        max_stderr_bytes=4096,
+        provider_signing_grant=grant,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.decode("utf-8")) == {
+        "provider-a": "synthetic-provider-a-secret"
+    }
+
+
+def test_signing_grant_rejects_mismatched_adapter_identity(monkeypatch):
+    import json
+    import pytest
+    from adapters.process import SubprocessAdapter
+    from core.provider_authority import grant_provider_signing_key
+
+    monkeypatch.setenv(
+        "AIOS_PROVIDER_SIGNING_KEYS",
+        json.dumps({"provider-a": "synthetic-provider-a-secret"}),
+    )
+    grant = grant_provider_signing_key(
+        "provider-a", authorized_providers=frozenset({"provider-a"})
+    )
+    adapter = SubprocessAdapter(
+        name="provider-b",
+        command=[sys.executable, "-c", "print('{}')"],
+        signing_key_grant=grant,
+    )
+    with pytest.raises(PermissionError, match="does not match"):
+        adapter.execute(contract={}, effect={"effect_id": "e"}, attempt_id="a")

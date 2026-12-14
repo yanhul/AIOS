@@ -29,6 +29,50 @@ PROVIDER_SIGNING_KEYS_ENV = "AIOS_PROVIDER_SIGNING_KEYS"
 DEFAULT_RECEIPT_TTL_SECONDS = 300
 
 
+
+@dataclasses.dataclass(frozen=True)
+class ProviderSigningKeyGrant:
+    """Explicit, provider-scoped permission to expose one signing key to one child.
+
+    The secret is intentionally excluded from repr. Grants are created through
+    grant_provider_signing_key(), which requires an explicit provider allowlist.
+    """
+    provider: str
+    secret: str = dataclasses.field(repr=False)
+
+    def __post_init__(self):
+        if not isinstance(self.provider, str) or not self.provider.strip():
+            raise ValueError("grant provider must be non-empty")
+        if not isinstance(self.secret, str) or len(self.secret.strip()) < 16:
+            raise ValueError("grant signing secret must be at least 16 characters")
+
+
+def grant_provider_signing_key(provider: str, *, authorized_providers, environ=None):
+    """Create a one-provider signing grant only under an explicit caller policy."""
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("provider name must be non-empty")
+    if isinstance(authorized_providers, (str, bytes)) or not isinstance(
+        authorized_providers, (set, frozenset, tuple, list)
+    ):
+        raise ValueError("authorized_providers must be an explicit collection")
+    if provider not in authorized_providers:
+        raise PermissionError(f"provider {provider!r} is not authorized for child signing")
+    source = os.environ if environ is None else environ
+    raw = source.get(PROVIDER_SIGNING_KEYS_ENV)
+    if not raw:
+        return None
+    try:
+        keys = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{PROVIDER_SIGNING_KEYS_ENV} is not valid JSON") from exc
+    if not isinstance(keys, dict):
+        raise ValueError(f"{PROVIDER_SIGNING_KEYS_ENV} must contain a JSON object")
+    secret = keys.get(provider)
+    if secret is None:
+        return None
+    return ProviderSigningKeyGrant(provider, secret)
+
+
 class ProviderReceiptSigner:
     def __init__(self, provider: str, secret: str, ttl_seconds: float = DEFAULT_RECEIPT_TTL_SECONDS):
         if not isinstance(provider, str) or not provider.strip():
@@ -88,4 +132,4 @@ def authenticate_receipt(receipt, effect: dict, signer: ProviderReceiptSigner | 
     return dataclasses.replace(receipt, authentication=auth)
 
 
-__all__ = ["ProviderReceiptSigner", "authenticate_receipt", "PROVIDER_SIGNING_KEYS_ENV"]
+__all__ = ["ProviderReceiptSigner", "ProviderSigningKeyGrant", "grant_provider_signing_key", "authenticate_receipt", "PROVIDER_SIGNING_KEYS_ENV"]
