@@ -185,12 +185,12 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
         exec_config.env, anchors.runner_keys, exec_config.env.get(selftest.CGROUP_ENV),
         anchors_digest=anchors.digest, run_id=request.get("run_id"),
         supervisor_code_digest=bind["supervisor_code_digest"], nonce_ledger=ra_ledger).items()}
-    lock = None  # without a delegated root the selftest fails cgroup2_delegation and nothing runs
+    run_lock = None  # without a delegated root the selftest fails cgroup2_delegation and nothing runs
     if exec_config.env.get(selftest.CGROUP_ENV):
         try:
-            lock = runlock.RunLock(selftest.lock_dir(exec_config.env), exec_config.env[selftest.CGROUP_ENV],
+            run_lock = runlock.RunLock(selftest.lock_dir(exec_config.env), exec_config.env[selftest.CGROUP_ENV],
                                    run_id=str(request["run_id"]))
-            bind["run_lock"] = lock.acquire()
+            bind["run_lock"] = run_lock.acquire()
         except (runlock.RunLockError, OSError) as exc:
             unknown.append(f"exclusive cgroup execution lock not acquired: {exc}")
             return finish()
@@ -224,8 +224,8 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
         return result
     finally:
         try:
-            if lock is not None:
-                lock.release()
+            if run_lock is not None:
+                run_lock.release()
         except runlock.RunLockError as exc:
             result.setdefault("reasons", []).append(str(exc))
             if result.get("status") not in (BLOCKED,):

@@ -559,3 +559,39 @@ def test_end_to_end_module_shadowing_candidate_is_blocked_before_execution(repo,
     assert res["status"] == BLOCKED and res["candidate_executed"] is False, res["reasons"]
     assert any("shadows runtime or stdlib modules" in r for r in res["reasons"])
     assert not repo.sentinel.exists()
+
+
+def test_run_lock_held_during_launch_and_runtime_lock_bytes_passed(repo, tmp_path, monkeypatch):
+    """R1 regression: the cgroup lock is taken before launch, released after, and does not replace the
+    runtime-lock bytes given to the executor."""
+    from core.eea import runlock, selftest
+    from core.eea.execute import ExecConfig
+    seen = {}
+    caps = {k: "PASS" for k in ("launcher_build", "id_pool", "cgroup2_delegation", "clone3_into_cgroup",
+                                "user_namespace_maps", "mount_pid_net_namespaces", "pivot_root_private_root",
+                                "probe_isolation", "trusted_init_lifecycle")}
+    monkeypatch.setattr(selftest, "run", lambda *a, **k: {"capabilities": caps, "facts": {}, "evidence": {}})
+    lock_dir = tmp_path / "locks"
+    domain = str(tmp_path / "domain")
+    os.makedirs(os.path.join(domain, "eea", "units"))
+
+    def fake_launch(**kw):
+        seen["lock_bytes"] = kw["lock_bytes"]
+        other = runlock.RunLock(str(lock_dir), domain, run_id="other", populated=lambda leaf: False)
+        with pytest.raises(runlock.RunLockError, match="in use by another run"):
+            other.acquire()
+        seen["held"] = True
+        raise RuntimeError("stop after launch check")
+    monkeypatch.setattr(supervisor, "launch_candidate", fake_launch)
+    env = {"AIOS_EEA_LOCK_DIR": str(lock_dir), selftest.CGROUP_ENV: domain}
+    try:
+        _run(repo, repo.candidate(repo.benign), pin_env(repo.pin),
+             exec_config=ExecConfig(work_root=str(tmp_path), env=env))
+    except RuntimeError:
+        pass
+    if "lock_bytes" not in seen:
+        pytest.fail("launch not reached; R1 path not exercised")
+    assert isinstance(seen["lock_bytes"], bytes) and seen["held"]
+    after = runlock.RunLock(str(lock_dir), domain, run_id="after", populated=lambda leaf: False)
+    after.acquire()  # released on exit
+    after.release()
