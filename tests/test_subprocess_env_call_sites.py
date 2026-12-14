@@ -139,7 +139,7 @@ def test_scanner_marks_unfiltered_environment_expressions_as_unsafe():
 import os
 import subprocess as sp
 from os import environ as inherited
-subprocess.run(["a"], env=os.environ)
+sp.run(["a"], env=os.environ)
 sp.run(["b"], env=dict(os.environ))
 sp.run(["c"], env=dict(os.environ.items()))
 sp.run(["d"], env=None)
