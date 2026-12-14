@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install pytest PyYAML
+        run: python -m pip install pytest PyYAML cryptography
       - name: B09 subprocess credential isolation tests (Windows)
         run: python -m pytest -q tests/test_b09_process_env_isolation.py
       - name: Process-tree / bounded subprocess tests (Windows)
