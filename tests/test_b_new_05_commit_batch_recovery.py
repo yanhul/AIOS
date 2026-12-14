@@ -241,3 +241,46 @@ def test_b_new_05_commit_batch_cleans_up_lock_when_precondition_rejects_after_re
     assert len(captured_locks) == 1
     assert captured_locks[0].fh is None
     assert captured_locks[0].root_fd is None
+
+
+def test_directory_fsync_failure_aborts_with_durability_error(monkeypatch):
+    def fail_fsync(_fd):
+        raise OSError("injected directory fsync failure")
+
+    monkeypatch.setattr(mutation.os, "fsync", fail_fsync)
+    with pytest.raises(mutation.DurabilityError, match="directory fsync failed"):
+        mutation._fsync_dir_fd(123)
+
+
+def test_file_fsync_failure_aborts_with_durability_error(tmp_path, monkeypatch):
+    staged = tmp_path / "staged.tmp"
+    staged.write_text("payload", encoding="utf-8")
+
+    def fail_fsync(_fd):
+        raise OSError("injected file fsync failure")
+
+    monkeypatch.setattr(mutation.os, "fsync", fail_fsync)
+    with staged.open("rb") as handle:
+        with pytest.raises(mutation.DurabilityError, match="file fsync failed"):
+            mutation._fsync_file(handle)
+
+
+def test_batch_cleanup_does_not_hide_rmdir_failure(tmp_path, monkeypatch):
+    staging = tmp_path / ".staging"
+    batch = staging / "batch-test"
+    batch.mkdir(parents=True)
+    staging_fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+    batch_fd = os.open(batch, os.O_RDONLY | os.O_DIRECTORY)
+
+    def fail_rmdir(_name, *, dir_fd=None):
+        raise PermissionError("injected rmdir failure")
+
+    monkeypatch.setattr(mutation.os, "rmdir", fail_rmdir)
+    try:
+        with pytest.raises(
+            mutation.StateConflictError,
+            match="cannot remove completed staging batch",
+        ):
+            mutation._cleanup_batch_dir(staging_fd, "batch-test", batch_fd)
+    finally:
+        os.close(staging_fd)
