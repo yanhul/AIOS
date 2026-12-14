@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import ATTESTED, BLOCKED, SCHEMA, UNKNOWN
-from . import gitread, runtime, sandbox, selftest
+from . import gitread, runner_attestation, runtime, sandbox, selftest
 from .canonical import digest, sha256_hex
 from .cgroup import CgroupError, Delegation
 from .evidence import sign
@@ -246,7 +246,8 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
             "probe_mount_table_digest": digest(mount_digests), "init_digest": launcher["init_digest"],
             "runtime_inventory_digest": rt["runtime_inventory_digest"], "runtime_tree_digest": rt["runtime_tree_digest"],
             "trust_anchors_digest": anchors_digest, "trust_pin_digest": bind.get("trust_pin_digest"),
-            "runner_attestation": bind.get("runner_attestation") or {"status": "unattested"},
+            "runner_attestation": runner_attestation.confirm_launcher(bind.get("runner_attestation"),
+                                                                  launcher["init_digest"]),
             "capability_report_digest": cap_digest,
             "execution_units": units if status == ATTESTED else [], "started_at": started, "finished_at": now,
             "expires_at": now + cfg.evidence_ttl_ns, "status": status, "reasons": out["reasons"][:50],

@@ -15,7 +15,7 @@ from pathlib import Path
 from . import BLOCKED, UNKNOWN
 from . import capability, gitread, selftest
 from .execute import ExecConfig, execute
-from .ledger import EvidenceLedger, LedgerError
+from .ledger import EvidenceLedger, LedgerError, NonceLedger
 from .signer import Signer
 from .canonical import digest, sha256_hex
 from .protected import locked_import_names, protected_hits
@@ -143,6 +143,9 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
             unknown.append(f"signing key unusable: {exc}")
     elif not hasattr(signer, "sign") or not isinstance(getattr(signer, "custody", None), str):
         unknown.append("external signer client malformed")
+    elif anchors.status is None and (anchors.keys.get(getattr(signer, "key_id", None)) != getattr(signer, "public_key_hex", None)
+                                     or signer.custody not in anchors.allowed_custody):
+        unknown.append("external signer key or custody is not pinned by the trust anchors")
     if not ledger_dir or any(os.path.realpath(ledger_dir).startswith(os.path.realpath(r).rstrip("/") + "/")
                              or os.path.realpath(ledger_dir) == os.path.realpath(r) for r in candidate_roots):
         unknown.append("evidence ledger missing or inside a candidate root")
@@ -168,8 +171,17 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
             blocked.append("Supervisor work root is inside a candidate root")
             return finish()
     from . import runner_attestation
+    ra_ledger = None
+    if exec_config.env.get(runner_attestation.FILE_ENV):
+        try:
+            ra_dir = os.path.realpath(ledger_dir).rstrip("/") + ".runner-attestation-nonces"  # sibling: the evidence ledger holds only its chain
+            os.makedirs(ra_dir, mode=0o700, exist_ok=True)
+            ra_ledger = NonceLedger(ra_dir, forbidden_roots=tuple(candidate_roots))
+        except (OSError, LedgerError):
+            ra_ledger = None  # evaluate() then reports the statement as invalid
     bind["runner_attestation"] = {k: v for k, v in runner_attestation.evaluate(
-        exec_config.env, anchors.runner_keys, exec_config.env.get(selftest.CGROUP_ENV)).items() if k != "reasons"}
+        exec_config.env, anchors.runner_keys, exec_config.env.get(selftest.CGROUP_ENV),
+        anchors_digest=anchors.digest, run_id=request.get("run_id"), nonce_ledger=ra_ledger).items()}
     cap = selftest.run(exec_config.work_root, exec_config.env)
     result["capability"] = cap
     bind["capability_report_digest"] = digest(cap["capabilities"])

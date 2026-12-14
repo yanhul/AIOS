@@ -43,10 +43,18 @@ name, approver, ref) obtained by the verifier from the GitHub API, not from the 
   repository / PR / head / merge base / run id equal the evidence's; schema-valid, EEA status, no PASS,
   ATTESTED only with units, fresh nonce, own key id and custody.
 * Backends: `KmsBackend` (provider Sign call injected; custody `kms:<provider>`), `RemoteSigner`
-  client (holds no key; checks the returned signature against the pinned public key).
+  client. The client holds no key and checks the returned signature against the pinned public key. Its transport rules are enforced and tested against a real loopback TLS server:
+  - `https` only, with a pinned `ca_file` (the system store is not used);
+  - hostname verified, TLS >= 1.2, optional mTLS;
+  - environment proxies ignored, redirects refused;
+  - timeout capped at 60 s, response capped at 4 KiB.
+  
+  Plain http is allowed only with `insecure_loopback_for_tests` to a loopback address.
+* Before any candidate runs, the Supervisor refuses (UNKNOWN) an external signer whose key or custody is not pinned by the anchors.
 * Production custody = `kms:` / `hsm:` / `signer-service:` with a non-`test` provider. `ci-runner-file`
   and any `test*` provider are refused by the production verifier and by a production `SigningAuthority`.
 * No KMS/HSM or signer service exists for this repository: **production custody UNKNOWN**.
+  Procedure: `docs/F7_EEA_PRODUCTION_RUNBOOK.md` section 4.
 
 ## Runner attestation (P1) — `core/eea/runner_attestation.py`
 
@@ -58,12 +66,42 @@ Three different things:
 | Infrastructure-provided delegation | systemd unit with `Delegate=yes` in a reviewed runner image | Only with a signed statement (below). |
 | Independently reviewed runner configuration | image digest + provisioning config reviewed by infra owners | Same statement, key held by infra owners. |
 
-External evidence required: `aios.eea.runner_attestation/v1` statement (`runner_id`, `image_id`,
-`kernel`, `cgroup_delegated_root`, `delegation_source: "infrastructure"`, validity) signed by a key
-listed in the trust anchors' `runner_attestation_keys` (held by the infrastructure owners, not the
-repository). Ideally backed by platform attestation (TPM / confidential-VM quote, runner image
-provenance). None exists: evidence records `runner_attestation.status = "unattested"` and a
-production verifier returns UNKNOWN.
+External evidence required: a per-run `aios.eea.runner_attestation/v2` statement signed by a key in
+the trust anchors' `runner_attestation_keys`, held by the infrastructure owners. It binds:
+- runner id and image digest (claims);
+- kernel; delegated cgroup root and its controllers;
+- launcher binary digest (compared with the binary the Supervisor builds from base);
+- trust-anchor digest; run id;
+- a single-use nonce (sibling ledger `<ledger>.runner-attestation-nonces`);
+- validity <= 1 h.
+
+Field table and procedure: `docs/F7_EEA_PRODUCTION_RUNBOOK.md` section 5. None exists: evidence records
+`runner_attestation.status = "unattested"` and a production verifier returns UNKNOWN.
+
+## Candidate identity inside the sandbox
+
+The candidate runs as namespace id **1000**, not 65534. Host files whose owner is unmapped appear
+with the kernel overflow id (65534). A candidate running as 65534 would therefore see every host file
+as its own, and `stat`-based ownership checks (for example the AIOS signer's "key owned by the signer
+account") would pass for foreign files.
+
+The launcher (`CAND_NS_ID`), the probe identity check and the map read-back use 1000. `verify_probe`
+refuses if the candidate id equals the host overflowuid or overflowgid. Kernel access checks were never
+affected; the isolation guarantees are unchanged.
+
+## Ed25519 test compatibility
+
+`tests/test_authority_ed25519.py::test_signer_rejects_key_owned_by_another_uid` runs
+`os.chown(key, euid + 1)` and handles only `PermissionError`. Inside the sandbox the candidate has no
+`CAP_CHOWN`, and only two ids are mapped. Reproduced by `test_eea_sandbox.py::test_candidate_id_is_not_overflow_id_and_foreign_files_are_not_its_own`:
+- `chown` to the unmapped `euid + 1` gives **EINVAL**, because the kernel rejects an unmapped id before any capability check;
+- `chown` to the mapped id 0 gives **EPERM**.
+
+So the test needs either `CAP_CHOWN` with a wider id map, or an unprivileged host where `chown` fails with EPERM. This is not a sandbox defect. The sandbox is not widened, and the original test is unchanged.
+
+`tests/test_authority_ed25519_sandbox_profile.py` checks the same property without `chown`: the signer refuses an existing regular file owned by another uid. Inside the sandbox that is any host file, which shows as the overflow id. It skips where every candidate file is owned by the process, for example host root; the original test covers that case.
+
+`test_eea_aios_in_sandbox.py::test_ed25519_failure_is_attributed_to_one_node` runs both files node by node in the sandbox and requires that exactly that one node exits non-zero.
 
 ## Preconditions
 

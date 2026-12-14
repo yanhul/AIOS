@@ -27,16 +27,21 @@ from core.eea.verify import verify
 from tests.test_eea_supervisor import ENV, pin_env, tpin
 
 ROOT = Path(__file__).resolve().parents[1]
-# Observed inside the sandbox (reproduced locally): this file's
-# test_signer_rejects_key_owned_by_another_uid calls os.chown(path, euid + 1) and handles only
-# PermissionError; uid 65535 is unmapped in the sandbox's two-entry user namespace, so the kernel
-# returns EINVAL and that test fails. The sandbox is not relaxed for it and the test is not edited here.
+# Observed inside the sandbox: test_authority_ed25519::test_signer_rejects_key_owned_by_another_uid calls
+# os.chown(path, euid + 1) and handles only PermissionError. The candidate (ns id 1000) has no CAP_CHOWN
+# and euid + 1 is unmapped in the two-entry user namespace, so the kernel returns EINVAL (an unmapped id
+# is rejected before the capability check) and that one test fails. The sandbox is not relaxed and the
+# test is not edited; the property it checks is exercised without chown by
+# tests/test_authority_ed25519_sandbox_profile.py. test_ed25519_failure_is_attributed_to_one_node
+# proves the file-level exit:1 comes from that single node.
 EXPECTED_EXIT = {"tests/test_authority_ed25519.py": "exit:1"}
+CHOWN_NODE = "tests/test_authority_ed25519.py::test_signer_rejects_key_owned_by_another_uid"
 F7_TARGETED = ("tests/test_authority_ed25519.py", "tests/test_authority_attestation_persistence.py",
-               "tests/test_durable_wal.py", "tests/test_ci_repair_run_trusted_tests.py")
+               "tests/test_durable_wal.py", "tests/test_ci_repair_run_trusted_tests.py",
+               "tests/test_authority_ed25519_sandbox_profile.py")
 
 
-def test_f7_targeted_aios_tests_run_inside_sandbox(tmp_path):
+def _supervised(tmp_path, granularity, select):
     missing = [m for m, ok in (("root", os.geteuid() == 0), (selftest.CGROUP_ENV, os.environ.get(selftest.CGROUP_ENV)))
                if not ok]
     if missing:
@@ -85,12 +90,17 @@ def test_f7_targeted_aios_tests_run_inside_sandbox(tmp_path):
         res = supervisor.run(req, git_dir=str(src / ".git"), key_path=str(keyd / "k.pem"), ledger_dir=str(ledger),
                              environ={**pin_env(pin), **env},
                              exec_config=ExecConfig(work_root=str(work), env=env, wheel_cache=cache,
-                                                    granularity="file", select=F7_TARGETED))
+                                                    granularity=granularity, select=select))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     elapsed = time.monotonic() - t0
     assert res["status"] == ATTESTED, (res["reasons"], res.get("units"))
     assert res["candidate_executed"] is True
+    return res, elapsed, src, head, req, pin, ledger
+
+
+def test_f7_targeted_aios_tests_run_inside_sandbox(tmp_path):
+    res, elapsed, src, head, req, pin, ledger = _supervised(tmp_path, "file", F7_TARGETED)
     ev = res["evidence"]
     units = ev["execution_units"]
     assert sorted(u["requested_nodes"][0].split("::")[0] for u in units) == sorted(F7_TARGETED)
@@ -111,3 +121,16 @@ def test_f7_targeted_aios_tests_run_inside_sandbox(tmp_path):
                now_ns=time.time_ns(), production=False)
     assert v.status == ATTESTED
     assert verify(ev, full_req, anchors, now_ns=time.time_ns(), production=True).status != ATTESTED
+
+
+def test_ed25519_failure_is_attributed_to_one_node(tmp_path):
+    files = ("tests/test_authority_ed25519.py", "tests/test_authority_ed25519_sandbox_profile.py")
+    res, elapsed, *_ = _supervised(tmp_path, "test_node", files)
+    units = res["evidence"]["execution_units"]
+    assert all(len(u["requested_nodes"]) == 1 for u in units)
+    observed = {u["requested_nodes"][0]: u["observed_end"] for u in units}
+    failing = sorted(n for n, e in observed.items() if e != "exit:0")
+    print(json.dumps({"elapsed_s": round(elapsed, 1), "nodes": len(observed), "non_zero": {n: observed[n] for n in failing}}))
+    assert failing == [CHOWN_NODE], failing
+    assert observed[CHOWN_NODE] == "exit:1"
+    assert observed["tests/test_authority_ed25519_sandbox_profile.py::test_signer_rejects_existing_key_owned_by_another_uid"] == "exit:0"

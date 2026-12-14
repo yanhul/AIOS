@@ -127,10 +127,33 @@ def test_identity_namespaces_and_root(env):
     """)
     _complete(rec)
     lines = _out(rec).splitlines()
-    assert lines[0].startswith("65534 65534 [] ") and lines[0].split()[-1] != "1"  # never PID 1
+    assert lines[0].startswith(f"{sandbox.CAND_NS_ID} {sandbox.CAND_NS_ID} [] ") and lines[0].split()[-1] != "1"  # never PID 1
     assert "home" in lines[1] and "root" not in lines[1] and "var" not in lines[1]
     assert rec["init_report"]["exit_status"] == 0
     assert rec["probe"]["pidns"] != str(os.stat("/proc/self/ns/pid").st_ino)
+
+
+def test_candidate_id_is_not_overflow_id_and_foreign_files_are_not_its_own(env):
+    """Host files with unmapped owners show as the overflow id; the candidate must not run as that id."""
+    rec = _run(env, """
+        import errno, os
+        st = os.stat("/usr/bin")
+        print(os.geteuid(), os.getegid(), st.st_uid, st.st_gid)
+        open("/tmp/k", "w").write("x")
+        for tgt in (os.geteuid() + 1, 0):
+            try:
+                os.chown("/tmp/k", tgt, -1); print("chown", tgt, "OK")
+            except OSError as e:
+                print("chown", tgt, errno.errorcode[e.errno])
+    """)
+    _complete(rec)
+    lines = _out(rec).splitlines()
+    euid, egid, fu, fg = map(int, lines[0].split())
+    ou, og = sandbox.overflow_ids()
+    assert (euid, egid) == (sandbox.CAND_NS_ID, sandbox.CAND_NS_ID) and euid != ou and egid != og
+    assert (fu, fg) == (ou, og) and fu != euid  # foreign host file is not owned by the candidate
+    # unmapped target: kernel rejects the id before any capability check; mapped target: no CAP_CHOWN
+    assert lines[1:] == [f"chown {euid + 1} EINVAL", "chown 0 EPERM"]
 
 
 def test_filesystem_and_host_repo_escape(env, tmp_path):
@@ -501,3 +524,11 @@ def test_delegation_refuses_missing_controllers(tmp_path):
     bogus.mkdir()
     with pytest.raises(CgroupError):
         Delegation(str(bogus))
+
+
+def test_candidate_ns_id_constant_matches_launcher_source():
+    import re
+    src = Path(sandbox.LAUNCHER_SOURCE).read_text()
+    assert re.search(r"#define CAND_NS_ID (\d+)", src).group(1) == str(sandbox.CAND_NS_ID)
+    assert re.search(r'#define CAND_NS_ID_STR "(\d+)"', src).group(1) == str(sandbox.CAND_NS_ID)
+    assert "65534" not in re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)

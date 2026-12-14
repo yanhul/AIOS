@@ -52,6 +52,11 @@
 #endif
 struct eea_mount_attr { uint64_t attr_set, attr_clr, propagation, userns_fd; };
 
+/* Candidate id inside the namespace. It must differ from the kernel overflowuid/overflowgid (65534):
+ * host files whose owner is unmapped are shown as the overflow id, and a candidate running as that id
+ * would see every such file as its own (stat-based ownership checks would pass for foreign files). */
+#define CAND_NS_ID 1000
+#define CAND_NS_ID_STR "1000"
 #define MAXN 64
 static char *newroot, *cgroup_dir, *chdir_to = "/", *probe_exe, *map_helper;
 static unsigned long ui, gi, uc, gc;
@@ -80,8 +85,8 @@ static int setattr(const char *path, uint64_t set, int recursive) {
 
 static int drop_to_candidate(void) {
     if (setgroups(0, NULL)) return -1;
-    if (setresgid(65534, 65534, 65534)) return -1;
-    if (setresuid(65534, 65534, 65534)) return -1;
+    if (setresgid(CAND_NS_ID, CAND_NS_ID, CAND_NS_ID)) return -1;
+    if (setresuid(CAND_NS_ID, CAND_NS_ID, CAND_NS_ID)) return -1;
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return -1;
     return 0;
 }
@@ -189,7 +194,7 @@ static void init_main(int gate, int ctl_in, int out) {
         char *spec = strdup(tmpfss[i]), *dst = strtok(spec, ":"), *size = strtok(NULL, ":"), *mode = strtok(NULL, ":"),
              *own = strtok(NULL, ":"), opts[128];
         if (!dst || !size || !mode || !own) die_report(out, "tmpfs_spec");
-        int id = strcmp(own, "cand") == 0 ? 65534 : 0;
+        int id = strcmp(own, "cand") == 0 ? CAND_NS_ID : 0;
         snprintf(t, sizeof t, "%s%s", newroot, dst); mkdirs(t, 0755);
         snprintf(opts, sizeof opts, "size=%s,mode=%s,uid=%d,gid=%d", size, mode, id, id);
         if (mount("eea-tmp", t, "tmpfs", MS_NOSUID | MS_NODEV, opts)) die_report(out, "tmpfs");
@@ -313,7 +318,7 @@ static int run_map_helper(const char *prog, long pid, unsigned long inner_outer[
     pid_t h = fork();
     if (h < 0) return -1;
     if (h == 0) {
-        char *av[] = {(char *)prog, p, "0", a[0], "1", "65534", a[2], "1", NULL};
+        char *av[] = {(char *)prog, p, "0", a[0], "1", CAND_NS_ID_STR, a[2], "1", NULL};
         char *ev[] = {NULL};
         int dn = open("/dev/null", O_RDWR); dup2(dn, 0); dup2(dn, 1);
         execve(prog, av, ev);
@@ -379,10 +384,10 @@ int main(int argc, char **argv) {
         if (run_map_helper("/usr/bin/newuidmap", pid, u)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "newuidmap"); }
     } else {
         snprintf(p, sizeof p, "/proc/%ld/gid_map", pid);
-        snprintf(m, sizeof m, "0 %lu 1\n65534 %lu 1\n", gi, gc);
+        snprintf(m, sizeof m, "0 %lu 1\n" CAND_NS_ID_STR " %lu 1\n", gi, gc);
         if (write_file(p, m)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "gid_map"); }
         snprintf(p, sizeof p, "/proc/%ld/uid_map", pid);
-        snprintf(m, sizeof m, "0 %lu 1\n65534 %lu 1\n", ui, uc);
+        snprintf(m, sizeof m, "0 %lu 1\n" CAND_NS_ID_STR " %lu 1\n", ui, uc);
         if (write_file(p, m)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "uid_map"); }
     }
     snprintf(p, sizeof p, "/proc/%ld/setgroups", pid);

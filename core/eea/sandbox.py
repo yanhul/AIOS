@@ -21,6 +21,16 @@ from .canonical import digest, sha256_hex
 from .output_drain import _Stream
 
 LAUNCHER_SOURCE = os.path.join(os.path.dirname(__file__), "native", "eea_launch.c")
+# Must equal CAND_NS_ID in eea_launch.c and must not be the kernel overflow id (see the C comment).
+CAND_NS_ID = 1000
+
+
+def overflow_ids() -> tuple[int, int]:
+    out = []
+    for name in ("overflowuid", "overflowgid"):
+        with open(f"/proc/sys/kernel/{name}", encoding="ascii") as fh:
+            out.append(int(fh.read().strip()))
+    return out[0], out[1]
 CC_FLAGS = ("-O2", "-Wall", "-Wextra", "-Werror", "-static")
 
 
@@ -124,7 +134,12 @@ def verify_probe(text: str, status: int, spec: UnitSpec, host_ids: dict, host_ns
         return UNKNOWN, ["probe report malformed"], facts
     facts["mount_table_digest"] = digest(sorted([list(m) for m in mounts]))
     one = lambda k: (kv.get(k) or [None])[0]  # noqa: E731
-    if one("ids") != "65534 65534 65534 65534 65534 65534 groups 0 dumpable_ok 1":
+    try:
+        if CAND_NS_ID in overflow_ids():
+            reasons.append(f"candidate namespace id {CAND_NS_ID} equals the kernel overflow id")
+    except (OSError, ValueError):
+        reasons.append("kernel overflow ids unreadable")
+    if one("ids") != " ".join([str(CAND_NS_ID)] * 6) + " groups 0 dumpable_ok 1":
         reasons.append(f"probe identity wrong: {one('ids')}")
     if one("no_new_privs") != "1":
         reasons.append("no_new_privs not set")
@@ -310,8 +325,8 @@ def run_unit(spec: UnitSpec, launcher: str, *, events=None, host_id_paths=(), cl
                     pass  # read independently below from /proc/<pid>/cgroup
                 elif word == "MAPS_WRITTEN":
                     ui, gi, uc, gc = spec.ids
-                    want = {"UIDMAP": [["0", str(ui), "1"], ["65534", str(uc), "1"]],
-                            "GIDMAP": [["0", str(gi), "1"], ["65534", str(gc), "1"]]}
+                    want = {"UIDMAP": [["0", str(ui), "1"], [str(CAND_NS_ID), str(uc), "1"]],
+                            "GIDMAP": [["0", str(gi), "1"], [str(CAND_NS_ID), str(gc), "1"]]}
                     got = {k: rec.get("maps", {}).get(k, []) for k in want}
                     # first map line arrives on the header line, the second as its own line
                     ok = got == want

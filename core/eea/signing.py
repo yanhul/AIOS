@@ -15,8 +15,12 @@ real KMS/HSM or signer service, production custody stays UNKNOWN.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+import ssl
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
@@ -127,22 +131,72 @@ class SigningAuthority:
         return self.backend.sign_message(SIGNING_DOMAIN + canonical_bytes(unsigned))
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused by EEA signer client", headers, fp)
+
+
+MAX_TIMEOUT_S = 60
+MAX_RESPONSE = 4096
+
+
 class RemoteSigner:
-    """Supervisor-side client. Holds no key. Checks the returned signature against the pinned key."""
+    """Supervisor-side client. Holds no key. Checks the returned signature against the pinned key.
+
+    Transport rules: https only, server certificate verified against ``ca_file`` (a pinned CA bundle;
+    the system store is not used) with hostname checking, TLS >= 1.2, optional client certificate
+    (mTLS), environment proxies ignored, redirects refused, bounded timeout and response size.
+    ``insecure_loopback_for_tests`` allows plain http to a loopback address only; it is never
+    production custody evidence. Request authentication at the service is the authorizer-signed,
+    single-use run authorization; transport client authentication is the optional mTLS certificate."""
 
     def __init__(self, url: str, *, key_id: str, public_key_hex: str, custody: str, authorization: dict,
-                 transport=None, timeout=30):
+                 transport=None, timeout=30, ca_file: str | None = None, client_cert: str | None = None,
+                 client_key: str | None = None, insecure_loopback_for_tests: bool = False):
         if key_id_for(public_key_hex) != key_id:
             raise ValueError("key id does not match public key")
+        if not (isinstance(timeout, (int, float)) and 0 < timeout <= MAX_TIMEOUT_S):
+            raise ValueError(f"timeout must be in (0, {MAX_TIMEOUT_S}] seconds")
+        u = urllib.parse.urlsplit(url)
+        self.insecure = False
+        if transport is None:
+            if u.scheme == "https":
+                if not ca_file:
+                    raise ValueError("https signer requires a pinned CA bundle (ca_file)")
+            elif u.scheme == "http" and insecure_loopback_for_tests:
+                try:
+                    if not ipaddress.ip_address(u.hostname or "").is_loopback:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError("plain http is allowed only to a loopback address in tests") from None
+                self.insecure = True
+            else:
+                raise ValueError("signer URL must be https")
+            if u.username or u.password or u.query or u.fragment:
+                raise ValueError("signer URL must not carry credentials, query or fragment")
         self.url, self.key_id, self.public_key_hex, self.custody = url, key_id, public_key_hex, custody
         self.authorization, self.timeout = authorization, timeout
+        handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]
+        if u.scheme == "https" and transport is None:
+            ctx = ssl.create_default_context(cafile=ca_file)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.check_hostname, ctx.verify_mode = True, ssl.CERT_REQUIRED
+            if client_cert:
+                ctx.load_cert_chain(client_cert, client_key)
+            handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        self._opener = urllib.request.build_opener(*handlers)
         self._transport = transport or self._http
 
     def _http(self, payload: bytes) -> bytes:
         req = urllib.request.Request(self.url, data=payload, method="POST",
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310 - pinned https URL from config
-            return r.read(4096)
+        with self._opener.open(req, timeout=self.timeout) as r:  # noqa: S310 - scheme checked in __init__
+            if r.status != 200:
+                raise OSError(f"signer HTTP status {r.status}")
+            body = r.read(MAX_RESPONSE + 1)
+        if len(body) > MAX_RESPONSE:
+            raise OSError("signer response too large")
+        return body
 
     def sign(self, unsigned: dict) -> str:
         payload = json.dumps({"evidence": unsigned, "authorization": self.authorization,

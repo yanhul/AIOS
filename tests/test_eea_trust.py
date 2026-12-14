@@ -9,6 +9,7 @@ import os
 import platform
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -246,13 +247,15 @@ def test_remote_signer_over_http_and_malicious_service(sctx):
     try:
         url = f"http://127.0.0.1:{srv.server_port}/sign"
         client = signing.RemoteSigner(url, key_id=sctx.backend.key_id, public_key_hex=sctx.backend.public_key_hex,
-                                      custody=sctx.backend.custody, authorization=_auth(sctx.authorizer, sctx.req))
+                                      custody=sctx.backend.custody, authorization=_auth(sctx.authorizer, sctx.req),
+                                      insecure_loopback_for_tests=True)
         assert len(client.sign(dict(sctx.unsigned))) == 128
         with pytest.raises(signing.SigningRefused):  # same authorization again: service refuses (403)
             client.sign(dict(sctx.unsigned, nonce="y" * 32))
         H.evil = True
         client2 = signing.RemoteSigner(url, key_id=sctx.backend.key_id, public_key_hex=sctx.backend.public_key_hex,
-                                       custody=sctx.backend.custody, authorization=_auth(sctx.authorizer, sctx.req))
+                                       custody=sctx.backend.custody, authorization=_auth(sctx.authorizer, sctx.req),
+                                       insecure_loopback_for_tests=True)
         with pytest.raises(signing.SigningRefused):  # forged signature from the service is not accepted
             client2.sign(dict(sctx.unsigned, nonce="w" * 32))
     finally:
@@ -261,10 +264,17 @@ def test_remote_signer_over_http_and_malicious_service(sctx):
 
 # ------------------------------------------------------------------ runner attestation
 
+RA_ROOT = "/sys/fs/cgroup/eea-delegated"
+RA_ANCHORS = "a" * 64
+RA_LAUNCHER = "b" * 64
+
+
 def _statement(tmp_path, key, **over):
-    body = {"schema": runner_attestation.SCHEMA, "runner_id": "r1", "image_id": "img", "kernel": platform.release(),
-            "cgroup_delegated_root": os.path.realpath("/sys/fs/cgroup/eea-delegated"),
-            "delegation_source": "infrastructure", "issued_at": NOW - 10, "expires_at": NOW + 3600,
+    body = {"schema": runner_attestation.SCHEMA, "runner_id": "r1", "image_digest": "sha256:" + "c" * 64,
+            "kernel": platform.release(), "cgroup_delegated_root": os.path.realpath(RA_ROOT),
+            "cgroup_controllers": ["cpu", "memory", "pids"], "launcher_sha256": RA_LAUNCHER,
+            "trust_anchors_sha256": RA_ANCHORS, "run_id": "run-1", "nonce": os.urandom(16).hex(),
+            "delegation_source": "infrastructure", "issued_at": NOW - 10, "expires_at": NOW + 1800,
             "key_id": key.key_id}
     body.update(over)
     sig = key._key.sign(runner_attestation.DOMAIN + canonical_bytes({k: body[k] for k in runner_attestation.FIELDS}))
@@ -273,26 +283,58 @@ def _statement(tmp_path, key, **over):
     return str(f)
 
 
-def test_runner_attestation_rules(tmp_path):
+def test_runner_attestation_rules(tmp_path, monkeypatch):
+    """Statement checks with a throwaway infrastructure key; not evidence of any real runner."""
+    monkeypatch.setattr(runner_attestation, "_controllers", lambda root: ["cpu", "memory", "pids"])
     infra = Signer(Ed25519PrivateKey.generate(), "infra")
     keys = {infra.key_id: infra.public_key_hex}
-    root = "/sys/fs/cgroup/eea-delegated"
-    ev = runner_attestation.evaluate
-    assert ev({}, keys, root)["status"] == "unattested"
-    wf = ev({runner_attestation.SOURCE_ENV: "workflow"}, keys, root)
+    nd = tmp_path / "ra-n"
+    nd.mkdir(mode=0o700)
+    led = NonceLedger(str(nd))
+
+    def ev(env, root=RA_ROOT, **kw):
+        args = dict(anchors_digest=RA_ANCHORS, run_id="run-1", nonce_ledger=led)
+        args.update(kw)
+        return runner_attestation.evaluate(env, keys, root, **args)
+    assert ev({})["status"] == "unattested"
+    wf = ev({runner_attestation.SOURCE_ENV: "workflow"})
     assert wf["status"] == "unattested" and wf["delegation_source"] == "workflow"
-    ok = ev({runner_attestation.FILE_ENV: _statement(tmp_path, infra)}, keys, root)
+    good = _statement(tmp_path, infra)
+    ok = ev({runner_attestation.FILE_ENV: good})
     assert ok["status"] == "attested" and ok["delegation_source"] == "infrastructure"
+    assert ok["launcher_sha256"] == RA_LAUNCHER and ok["image_digest"].startswith("sha256:")
+    replay = ev({runner_attestation.FILE_ENV: good})
+    assert replay["status"] == "invalid" and "statement nonce already used (replay)" in replay["reasons"]
     other = Signer(Ed25519PrivateKey.generate(), "x")
-    for path, expect in ((_statement(tmp_path, other), "attestation key not pinned in trust anchors"),
-                         (_statement(tmp_path, infra, kernel="0.0"), "kernel differs from the attested runner"),
-                         (_statement(tmp_path, infra, delegation_source="workflow"),
-                          "delegation not provided by infrastructure"),
-                         (_statement(tmp_path, infra, expires_at=NOW - 1), "expired or not yet valid")):
-        r = ev({runner_attestation.FILE_ENV: path}, keys, root)
-        assert r["status"] == "invalid" and expect in r["reasons"], r
-    assert ev({runner_attestation.FILE_ENV: _statement(tmp_path, infra)}, keys, "/sys/fs/cgroup/other")["status"] == \
-        "invalid"
+    cases = ((_statement(tmp_path, other), {}, "attestation key not pinned in trust anchors"),
+             (_statement(tmp_path, infra, kernel="0.0"), {}, "kernel differs from the attested runner"),
+             (_statement(tmp_path, infra, delegation_source="workflow"), {}, "delegation not provided by infrastructure"),
+             (_statement(tmp_path, infra, expires_at=NOW - 1), {}, "expired, not yet valid or validity too long"),
+             (_statement(tmp_path, infra, expires_at=NOW + 7200), {}, "expired, not yet valid or validity too long"),
+             (_statement(tmp_path, infra, image_digest="latest"), {}, "image digest malformed"),
+             (_statement(tmp_path, infra, cgroup_controllers=["cpu", "memory"]), {},
+              "cgroup controllers differ from the attested configuration"),
+             (_statement(tmp_path, infra, trust_anchors_sha256="d" * 64), {},
+              "attested trust-anchor digest differs from the pinned anchors"),
+             (_statement(tmp_path, infra, run_id="run-2"), {}, "statement is for another run"),
+             (_statement(tmp_path, infra, nonce="short"), {}, "nonce malformed"),
+             (_statement(tmp_path, infra), {"nonce_ledger": None}, "no nonce ledger: statement freshness cannot be enforced"))
+    for path, kw, expect in cases:
+        r = ev({runner_attestation.FILE_ENV: path}, **kw)
+        assert r["status"] == "invalid" and expect in r["reasons"], (expect, r)
+    assert ev({runner_attestation.FILE_ENV: _statement(tmp_path, infra)}, "/sys/fs/cgroup/other")["status"] == "invalid"
+    # tampering with any signed field after signing
+    doc = json.loads(Path(_statement(tmp_path, infra)).read_text())
+    doc["runner_id"] = "r2"
+    t = tmp_path / "tampered.json"
+    t.write_text(json.dumps(doc))
+    assert "signature invalid" in ev({runner_attestation.FILE_ENV: str(t)})["reasons"]
+    # launcher binding is confirmed after the Supervisor builds the launcher
+    fresh = ev({runner_attestation.FILE_ENV: _statement(tmp_path, infra)})
+    assert runner_attestation.confirm_launcher(fresh, RA_LAUNCHER)["status"] == "attested"
+    bad = runner_attestation.confirm_launcher(fresh, "e" * 64)
+    assert bad["status"] == "invalid" and bad["launcher_mismatch"] is True
+    assert runner_attestation.confirm_launcher(None, RA_LAUNCHER)["status"] == "unattested"
 
 
 def test_production_verifier_rejects_unattested_runner_even_with_production_custody(vctx, monkeypatch):
@@ -301,3 +343,141 @@ def test_production_verifier_rejects_unattested_runner_even_with_production_cust
     monkeypatch.setattr("core.eea.verify.is_production_custody", lambda c: True)
     v = verify(ev, vctx.req, vctx.anchors, now_ns=vctx.now, production=True)
     assert v.status == UNKNOWN and ("trust pin" in v.reasons[0] or "runner" in v.reasons[0])
+
+
+# ------------------------------------------------------------------ RemoteSigner transport rules
+
+def _tls_material(tmp_path, host_ip="127.0.0.1"):
+    """Throwaway loopback CA + server cert for transport tests only (not a production credential)."""
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    def name(cn):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ca_key, srv_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca = (x509.CertificateBuilder().subject_name(name("eea-test-ca")).issuer_name(name("eea-test-ca"))
+          .public_key(ca_key.public_key()).serial_number(1).not_valid_before(now - datetime.timedelta(minutes=5))
+          .not_valid_after(now + datetime.timedelta(hours=1))
+          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+          .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                       data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                       crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+          .sign(ca_key, hashes.SHA256()))
+    srv = (x509.CertificateBuilder().subject_name(name("eea-test-signer")).issuer_name(ca.subject)
+           .public_key(srv_key.public_key()).serial_number(2).not_valid_before(now - datetime.timedelta(minutes=5))
+           .not_valid_after(now + datetime.timedelta(hours=1))
+           .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host_ip))]), critical=False)
+           .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+           .sign(ca_key, hashes.SHA256()))
+    d = tmp_path / f"tls-{os.urandom(3).hex()}"
+    d.mkdir()
+    (d / "ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    (d / "srv.pem").write_bytes(srv.public_bytes(serialization.Encoding.PEM))
+    (d / "srv.key").write_bytes(srv_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                       serialization.NoEncryption()))
+    return d
+
+
+def _https_service(sctx, tls_dir, *, redirect=False):
+    import ssl
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if redirect:
+                self.send_response(307)
+                self.send_header("Location", "https://127.0.0.1:1/elsewhere")
+                self.end_headers()
+                return
+            try:
+                out = signing.serve_request(sctx.authority, body)
+                self.send_response(200)
+            except signing.SigningRefused as exc:
+                out = json.dumps({"error": str(exc)}).encode()
+                self.send_response(403)
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(tls_dir / "srv.pem"), str(tls_dir / "srv.key"))
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _client(sctx, url, **kw):
+    return signing.RemoteSigner(url, key_id=sctx.backend.key_id, public_key_hex=sctx.backend.public_key_hex,
+                                custody=sctx.backend.custody, authorization=_auth(sctx.authorizer, sctx.req), **kw)
+
+
+def test_remote_signer_url_and_timeout_rules(sctx):
+    for url, kw in (("http://127.0.0.1:9/sign", {}),                                   # http without test flag
+                    ("http://10.0.0.1:9/sign", {"insecure_loopback_for_tests": True}),  # http to non-loopback
+                    ("https://signer.example/sign", {}),                               # https without pinned CA
+                    ("ftp://signer.example/x", {"ca_file": "/dev/null"}),
+                    ("https://u:p@signer.example/sign", {"ca_file": __file__}),
+                    ("https://signer.example/sign?x=1", {"ca_file": __file__})):
+        with pytest.raises((ValueError, OSError)):
+            _client(sctx, url, **kw)
+    for t in (0, -1, 61, "5"):
+        with pytest.raises(ValueError):
+            _client(sctx, "http://127.0.0.1:9/sign", insecure_loopback_for_tests=True, timeout=t)
+
+
+def test_remote_signer_tls_pinned_ca_hostname_redirect_proxy_and_timeout(sctx, tmp_path, monkeypatch):
+    good, other = _tls_material(tmp_path), _tls_material(tmp_path)
+    srv = _https_service(sctx, good)
+    try:
+        url = f"https://127.0.0.1:{srv.server_port}/sign"
+        # environment proxies are ignored (a proxy here would make the request fail)
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+        monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+        assert len(_client(sctx, url, ca_file=str(good / "ca.pem")).sign(dict(sctx.unsigned))) == 128
+        with pytest.raises(signing.SigningRefused, match="unavailable"):  # wrong CA: certificate not trusted
+            _client(sctx, url, ca_file=str(other / "ca.pem")).sign(dict(sctx.unsigned, nonce="v" * 32))
+        with pytest.raises(signing.SigningRefused, match="unavailable"):  # hostname does not match the SAN
+            _client(sctx, f"https://localhost:{srv.server_port}/sign",
+                    ca_file=str(good / "ca.pem")).sign(dict(sctx.unsigned, nonce="u" * 32))
+    finally:
+        srv.shutdown()
+    red = _https_service(sctx, good, redirect=True)
+    try:
+        with pytest.raises(signing.SigningRefused, match="unavailable"):
+            _client(sctx, f"https://127.0.0.1:{red.server_port}/sign",
+                    ca_file=str(good / "ca.pem")).sign(dict(sctx.unsigned, nonce="t" * 32))
+    finally:
+        red.shutdown()
+    import socket
+    hang = socket.socket()
+    hang.bind(("127.0.0.1", 0))
+    hang.listen(1)  # accepts the TCP connection, never answers: timeout -> refused, not a hang
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(signing.SigningRefused):
+            _client(sctx, f"https://127.0.0.1:{hang.getsockname()[1]}/sign", ca_file=str(good / "ca.pem"),
+                    timeout=1).sign(dict(sctx.unsigned, nonce="s" * 32))
+        assert time.monotonic() - t0 < 10
+    finally:
+        hang.close()
+
+
+def test_supervisor_refuses_external_signer_not_pinned_by_anchors(repo, launches):
+    other = Signer(Ed25519PrivateKey.generate(), "kms:aws")
+
+    class Client:
+        key_id, public_key_hex, custody = other.key_id, other.public_key_hex, other.custody
+
+        def sign(self, unsigned):
+            raise AssertionError("must not be asked to sign")
+    res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin), signer=Client())
+    assert res["status"] == UNKNOWN and launches == []
+    assert any("not pinned by the trust anchors" in r for r in res["reasons"])

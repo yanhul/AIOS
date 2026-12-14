@@ -73,6 +73,21 @@ jobs:
           bash -c 'echo $$ | sudo tee '"$R"'/supervisor/cgroup.procs >/dev/null; cat /proc/self/cgroup >&2; \
             AIOS_EEA_CGROUP_DELEGATED_ROOT='"$R"' exec python scripts/eea_rootless_probe.py --work-root /var/tmp/eea-rl --mode inside' \
             | tee eea-rootless-inside.json; echo "rootless inside exit=${PIPESTATUS[0]}"
+          # Minimal independent reproducers: one syscall per step, errno printed (diagnostic only).
+          cc -O2 -Wall -Wextra -Werror -o /var/tmp/eea-rl/repro scripts/eea_rootless_repro.c
+          SU=$(awk -F: '$1=="runner"{print $2}' /etc/subuid); SG=$(awk -F: '$1=="runner"{print $2}' /etc/subgid)
+          sudo mkdir -p "$R/repro-leaf" && sudo chown -R runner:runner "$R"
+          { echo "== delegation facts"; ls -ld /sys/fs/cgroup "$R" "$R/repro-leaf" /sys/fs/cgroup/cgroup.procs "$R/cgroup.procs"
+            echo "root controllers: $(cat /sys/fs/cgroup/cgroup.controllers)"
+            echo "root subtree_control: $(cat /sys/fs/cgroup/cgroup.subtree_control)"
+            echo "R controllers: $(cat $R/cgroup.controllers)"; echo "R subtree_control: $(cat $R/cgroup.subtree_control)"
+            ls -l /usr/bin/newuidmap /usr/bin/newgidmap; grep '^runner:' /etc/subuid /etc/subgid
+            sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces 2>&1
+            echo "== outside (runner shell cgroup: $(cat /proc/self/cgroup))"
+            /var/tmp/eea-rl/repro "$R/repro-leaf" "$SU" "$((SU+1))" "$SG" "$((SG+1))"
+            echo "== inside (shell moved into $R/supervisor)"
+            bash -c 'echo $$ | sudo tee '"$R"'/supervisor/cgroup.procs >/dev/null; exec /var/tmp/eea-rl/repro '"$R/repro-leaf $SU $((SU+1)) $SG $((SG+1))"
+          } 2>&1 | tee eea-rootless-repro.txt
       - name: Supervisor reproducer on this PR (must not be 0)
         if: github.event_name == 'pull_request'
         env:
@@ -98,4 +113,5 @@ jobs:
             eea-preflight.json
             eea-rootless-outside.json
             eea-rootless-inside.json
+            eea-rootless-repro.txt
           if-no-files-found: warn
