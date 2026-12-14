@@ -163,7 +163,7 @@ def test_gateway_receives_only_its_public_verifier_keys(monkeypatch, tmp_path):
 
     def fake_run(*args, **kwargs):
         captured.update(kwargs["env"])
-        return SimpleNamespace(returncode=0, stdout='{"ok":true}\\n', stderr="")
+        return SimpleNamespace(returncode=0, stdout='{"ok":true}\n', stderr="")
 
     monkeypatch.setattr(gateway.subprocess, "run", fake_run)
     transport = gateway.GatewayCLITransport(
