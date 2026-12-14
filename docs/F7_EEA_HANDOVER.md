@@ -16,6 +16,7 @@ attestation authority exists. Nothing was deployed or executed in production.
 | `33b93d5` | R2 Supervisor refusal, R3 pin provenance, pin v2 `previous_pin_digest`, signed revocation list, docs |
 | G-series commit (after `33b93d5`) | G1 mark genesis/recovery ceremony, G2 revocation `min_sequence` witness, G3 mark locking/durability, G4/G5 backend-fault and request checks, G6 `verifier_service` entrypoint (NOT_AVAILABLE), broken reference removed |
 | G1–G3 audit commit (after `cd52d97`) | F1: revocation-list rollback (older still-valid list undid a newer revocation) fixed via list watermark in the mark; adversarial audit `docs/F7_EEA_G1_G3_ADVERSARIAL_AUDIT.md` |
+| F1 review commit (after `9d395bd`) | D1: a revoking list that could not be recorded at the mark is reported ("revocation not recorded"); witness contract `docs/F7_EEA_F1_INDEPENDENT_REVIEW.md` §6 |
 
 ## Where to read
 

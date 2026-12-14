@@ -18,7 +18,6 @@ Schemas:
 """
 from __future__ import annotations
 
-import contextlib
 import fcntl
 import json
 import os
@@ -394,10 +393,26 @@ def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
         if isinstance(checked, PinResult):
             return checked
         if isinstance(checked[0], PinResult):  # authentic, fresh list that refuses this pin: record it (F1)
-            if hwm is not None and callable(getattr(hwm, "advance_revocations", None)):
-                with contextlib.suppress(Exception):  # the verdict is BLOCKED whether or not it is recorded
+            refused = checked[0]
+            if hwm is None:
+                return refused
+            # D1: the verdict stays BLOCKED, but a refusal that could not be recorded is reported as such:
+            # until it is recorded, an older still-valid list can be accepted again (same class as a
+            # withheld list) and the operator must know.
+            why = None
+            if not callable(getattr(hwm, "advance_revocations", None)):
+                why = "mark backend cannot record revocation lists"
+            else:
+                try:
                     hwm.advance_revocations(checked[1])
-            return checked[0]
+                except HwmError as exc:
+                    if exc.status != BLOCKED:  # BLOCKED here = an even newer list is already recorded
+                        why = str(exc)
+                except Exception as exc:  # noqa: BLE001 - reported, verdict unchanged
+                    why = f"mark backend error: {type(exc).__name__}"
+            if why is None:
+                return refused
+            return PinResult(BLOCKED, refused.reasons + (f"revocation not recorded at the mark: {why}",))
         min_seq, rev_state = checked[0], checked[1:]
     if hwm is not None:  # after every other check: a refused pin never advances the mark
         try:
