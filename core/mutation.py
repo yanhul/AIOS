@@ -55,6 +55,7 @@ __all__ = [
     "ContractError",
     "TransitionError",
     "StateConflictError",
+    "DurabilityError",
     "validate_entity",
     "canonical_json",
     "event_identity",
@@ -84,6 +85,14 @@ class TransitionError(MutationError):
 
 class StateConflictError(MutationError):
     """Raised when on-disk state contradicts the mutation being applied."""
+
+
+class DurabilityError(StateConflictError):
+    """A required file or directory durability operation failed.
+
+    This is fail-closed: callers must not treat a failed fsync as a committed
+    mutation or continue to a success result.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -237,14 +246,17 @@ _replace = os.replace
 
 def _fsync_file(fh):
     fh.flush()
-    os.fsync(fh.fileno())
+    try:
+        os.fsync(fh.fileno())
+    except OSError as exc:
+        raise DurabilityError(f"file fsync failed: {exc}") from exc
 
 
 def _fsync_dir_fd(dir_fd):
     try:
         os.fsync(dir_fd)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise DurabilityError(f"directory fsync failed: {exc}") from exc
 
 
 def _open_parent_and_root_fds(aios_dir, *, create=False):
@@ -572,8 +584,13 @@ def _cleanup_batch_dir(staging_fd, batch_name, batch_fd):
         os.close(batch_fd)
     try:
         os.rmdir(batch_name, dir_fd=staging_fd)
-    except OSError:
-        pass
+    except FileNotFoundError:
+        # Another idempotent cleanup attempt already removed this batch.
+        return
+    except OSError as exc:
+        raise StateConflictError(
+            f"cannot remove completed staging batch {batch_name!r}: {exc}"
+        ) from exc
 
 
 def _digest_bytes(payload_bytes):
