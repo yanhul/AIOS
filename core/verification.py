@@ -252,8 +252,21 @@ def _require_committed_event(aios_dir, record, *, root_fd=None, root_real=None):
                     if (
                         len(name_parts) != 3
                         or name_parts[0] != "EVT"
+                        or len(name_parts[1]) != 16
+                        or name_parts[1][8] != "T"
+                        or name_parts[1][15] != "Z"
+                        or not (name_parts[1][:8] + name_parts[1][9:15]).isdigit()
                         or name_parts[2] != f"{expected_event_id}.json"
                     ):
+                        continue
+                    timestamp_utc = ev.get("timestamp_utc")
+                    try:
+                        parsed_timestamp = datetime.datetime.strptime(
+                            timestamp_utc, "%Y-%m-%dT%H:%M:%SZ"
+                        )
+                    except (TypeError, ValueError):
+                        continue
+                    if parsed_timestamp.strftime("%Y%m%dT%H%M%SZ") != name_parts[1]:
                         continue
                     return
             finally:
