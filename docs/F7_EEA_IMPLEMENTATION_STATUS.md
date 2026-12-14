@@ -110,5 +110,33 @@ So the test needs either `CAP_CHOWN` with a wider id map, or an unprivileged hos
 | Independent trust-anchor pin (protected environment) | Not configured. Repository anchors pin no key: the Supervisor refuses to run in production. |
 | Production key custody (HSM/KMS/signer service) | None. Only `ci-runner-file`. |
 | cgroup v2 delegation + `clone3(CLONE_INTO_CGROUP)` | Proven only on the CI runner where the workflow delegates a subtree as root (see CI artifact `eea-evidence`). Not available in the development container (cgroup v1 hybrid). |
-| Unprivileged launcher | Not feasible on the measured runner (CI @61a04c1, kernel 7.0.0-azure). Outside mode: newuidmap/newgidmap/subid/delegation PASS, `clone3` as `runner` fails EACCES (13), so no namespace. Inside mode (Supervisor moved into the delegated subtree, a deviation from the design rule that the Supervisor stays outside D): clone3 and two-entry maps PASS, `setgroups`=allow, init fails at `ns_ids` with EPERM. Isolation is not weakened; the Supervisor keeps the root launcher. |
+| Unprivileged launcher | **Not feasible; root-only operation retained.** Measured by `scripts/eea_rootless_repro.c` (one syscall per step) on CI @9ad3285. See "Rootless syscall findings". |
 | AIOS tests inside the sandbox | Lock v2 pins the closure of pytest, PyYAML, cryptography (9 dists, CPython 3.12/3.13 manylinux x86_64, hashes re-checked by `scripts/eea_lock_check.py`). F7 targeted files run via `tests/test_eea_aios_in_sandbox.py`. Measured: 4 files and 57 tests; 3 files exit 0. `test_authority_ed25519.py` exits 1 because `os.chown` to an unmapped uid returns EINVAL under the two-entry map. That is an environment incompatibility, recorded as the expected exit; neither the test nor the sandbox was changed. |
+
+## Rootless syscall findings (CI @9ad3285)
+
+Runner `runner` (uid 1001):
+- subuid/subgid `165536:65536`;
+- `newuidmap`/`newgidmap` setuid root;
+- kernel `7.0.0-azure`;
+- `kernel.apparmor_restrict_unprivileged_userns = 1`;
+- the workflow delegates `/sys/fs/cgroup/eea-rootless` (owner runner; controllers `cpuset cpu io memory pids`; subtree_control `cpu memory pids`). Root `cgroup.procs` is `root:root 0644`.
+
+| Step | Outside the delegated subtree (shell in `/system.slice/hosted-compute-agent.service`) | Inside (shell moved into `<D>/supervisor`) |
+| --- | --- | --- |
+| `clone3(CLONE_INTO_CGROUP)` without any namespace | **EACCES (13)** | OK |
+| `clone3(CLONE_NEWUSER)` | OK | OK |
+| `newgidmap` / `newuidmap` (0→165536, 1000→165537) | OK, maps read back | OK |
+| child `CapEff` after maps | `000001ffffffffff` | same |
+| child AppArmor label | `unprivileged_userns (enforce)` | same |
+| child `setgroups(0)` / `setresgid(0)` / `setresuid(0)` / `unshare(CLONE_NEWNS)` | **EPERM (1)** each | **EPERM (1)** each |
+| `clone3(CLONE_NEWUSER\|CLONE_INTO_CGROUP)` | **EACCES (13)** | OK |
+
+Attribution:
+
+* **`clone3` EACCES** is cgroup v2 migration permission. Moving a process into `D` requires write access to `cgroup.procs` of the common ancestor of source and destination. Here that is the root cgroup, owned by root, so unprivileged access is refused. The refusal is independent of namespaces. The only rootless way out is to start the Supervisor inside `D`. That breaks the design rule that the Supervisor stays outside the subtree the candidate's units live in.
+* **`ns_ids` EPERM** comes from Ubuntu's AppArmor user-namespace restriction. An unconfined process that creates a user namespace is moved to the `unprivileged_userns` profile, which denies capability use inside the namespace although `CapEff` is full. That is why `setgroups`, `setresgid`, `setresuid` and `unshare` all fail. The same binary passes every step in a container without that restriction, which confirms the cause. Allowing it needs an AppArmor profile for the launcher installed by the host administrator, which is infrastructure policy. This work does not attempt it and does not bypass it.
+
+Decision: rootless cannot meet the existing invariants on this runner. **Root-only operation is formally retained.** A rootless path would need two infrastructure-provided pieces, both attested per runbook section 5:
+1. a delegated subtree that already contains the Supervisor's own cgroup, while keeping the Supervisor outside the unit leaves;
+2. an AppArmor profile for `eea-launch`.
