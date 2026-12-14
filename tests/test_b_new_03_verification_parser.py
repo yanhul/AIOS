@@ -76,6 +76,9 @@ def test_b_new_03_malformed_event_filenames_alone_fail_closed(tmp_path: Path):
     (events_dir / f"EVT-20261399T999999Z-{event_id}.json").write_text(
         valid_event_text, encoding="utf-8"
     )
+    (events_dir / f"EVT-20000101T000000Z-{event_id}.json").write_text(
+        valid_event_text, encoding="utf-8"
+    )
     (events_dir / "orphan.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "single-hyphen.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "NOTEVT-20260101T000000Z-abc.json").write_text(valid_event_text, encoding="utf-8")
