@@ -2,18 +2,21 @@
 
 Runs outside any candidate sandbox, reads only git objects of the locked ``base_commit`` in a
 Supervisor-owned repository, and refuses to launch candidate code unless every precondition holds.
-In this code the sandbox launcher does not exist, so the result is always UNKNOWN or BLOCKED and
-``candidate_executed`` is always False.
+Candidate code runs only through execute.execute, after every precondition (trust-anchor pin, key
+custody, ledger, resource policy, runtime lock, and an executable capability selftest with every
+capability PASS) has held. Otherwise the result is UNKNOWN or BLOCKED and nothing is executed.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
 
 from . import BLOCKED, UNKNOWN
-from . import capability, gitread
+from . import capability, gitread, selftest
+from .execute import ExecConfig, execute
+from .ledger import EvidenceLedger, LedgerError
+from .signer import Signer
 from .canonical import digest, sha256_hex
 from .protected import locked_import_names, protected_hits
 from .signer import CustodyError, check_key_custody
@@ -21,7 +24,7 @@ from .trust_anchor import PIN_ENV, load_trust_anchors
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 SELF_PATHS = tuple(sorted(f"core/eea/{p.name}" for p in Path(__file__).parent.glob("*.py"))) + (
-    "scripts/eea_supervisor.py",)
+    "scripts/eea_supervisor.py", "core/eea/native/eea_launch.c")
 BUNDLE_PREFIXES = ("tests/",)
 BUNDLE_FILES = ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "conftest.py")
 RESOURCE_POLICY_PATH = "eea/resource_policy.json"
@@ -42,35 +45,30 @@ REQUEST_FIELDS = ("run_id", "repository", "repository_id", "pr_number", "pr_base
                   "merge_base_sha")
 
 
-class CandidateLaunchRefused(RuntimeError):
-    pass
-
-
-def git_blob_id(data: bytes) -> str:
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-
-
-def launch_candidate(*_a, **_k):
-    """The OS sandbox launcher (section 5) is not implemented. Never runs candidate code."""
-    raise CandidateLaunchRefused("sandbox launcher not implemented; candidate code is never executed")
+def launch_candidate(**kw):
+    """The only path to candidate execution. Called after every precondition held."""
+    return execute(**kw)
 
 
 def _self_integrity(git_dir, base, root: Path):
-    reasons = []
-    entries = {p: oid for p, _m, oid in gitread.tree_entries(git_dir, base)}
+    """Byte-compare every Supervisor file with its blob at base_commit (no hash shortcut)."""
+    reasons, digests = [], {}
     for rel in SELF_PATHS:
+        want = gitread.blob(git_dir, base, rel)
+        digests[rel] = sha256_hex(want) if want is not None else None
         try:
-            local = git_blob_id((root / rel).read_bytes())
+            local = (root / rel).read_bytes()
         except OSError:
             reasons.append(f"supervisor file missing locally: {rel}")
             continue
-        if entries.get(rel) != local:
+        if want is None or local != want:
             reasons.append(f"supervisor code {rel} is not the locked base_commit version")
-    return reasons, digest({rel: entries.get(rel) for rel in SELF_PATHS})
+    return reasons, digest(digests)
 
 
 def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | None,
-        candidate_roots=(), environ=None, supervisor_root: Path = PACKAGE_ROOT) -> dict:
+        candidate_roots=(), environ=None, supervisor_root: Path = PACKAGE_ROOT,
+        exec_config: ExecConfig | None = None) -> dict:
     env = os.environ if environ is None else environ
     unknown, blocked, bind = [], [], {}
     result = {"schema": "aios.eea.preflight/v1", "candidate_executed": False, "bindings": bind}
@@ -147,16 +145,37 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
         unknown.append("runtime lock eea/requirements.lock absent at base_commit; runtime cannot be built/verified")
     bind["runtime_lock_digest"] = sha256_hex(lock) if lock else None
 
-    cap = capability.probe(env)
-    bind["capability_report_digest"] = cap["digest"]
+    result["capability_static"] = capability.probe(env)
+    if exec_config is None:
+        unknown.append("no execution configuration (work root, delegated cgroup, id pool): candidate not run")
+        return finish()
+    for root in candidate_roots:
+        if os.path.realpath(exec_config.work_root).startswith(os.path.realpath(root).rstrip("/") + "/"):
+            blocked.append("Supervisor work root is inside a candidate root")
+            return finish()
+    cap = selftest.run(exec_config.work_root, exec_config.env)
     result["capability"] = cap
-    for name in capability.missing(cap):
-        unknown.append(f"runner capability missing: {name}")
-
+    bind["capability_report_digest"] = digest(cap["capabilities"])
+    for name, state in sorted(cap["capabilities"].items()):
+        if state != "PASS":
+            unknown.append(f"runner capability {name}: {state}")
     if unknown or blocked:
         return finish()
-    try:  # unreachable while SANDBOX_LAUNCHER_IMPLEMENTED is False; kept as a second barrier
-        launch_candidate()
-    except CandidateLaunchRefused as exc:
-        unknown.append(str(exc))
-    return finish()
+    try:
+        signer = Signer.from_runner_file(key_path, forbidden_roots=tuple(candidate_roots) + (git_dir,))
+        ledger = EvidenceLedger(ledger_dir, forbidden_roots=tuple(candidate_roots))
+    except (CustodyError, LedgerError) as exc:
+        unknown.append(f"signer/ledger unusable: {exc}")
+        return finish()
+    forbid = tuple(p for p in (key_path, ledger_dir, os.path.dirname(os.path.realpath(git_dir)), *candidate_roots)
+                   if p)
+    cfg = ExecConfig(**{**exec_config.__dict__, "forbid": tuple(exec_config.forbid) + forbid})
+    ex = launch_candidate(request=request, git_dir=git_dir, bind=bind, policy=RESOURCE_POLICY_V1, lock_bytes=lock,
+                          anchors_digest=anchors.digest, cap_digest=bind["capability_report_digest"], signer=signer,
+                          ledger=ledger, cfg=cfg, self_digest=bind["supervisor_code_digest"])
+    result["candidate_executed"] = ex["candidate_executed"]
+    result["units"] = ex["units"]
+    result["evidence"] = ex["evidence"]
+    result["status"] = ex["status"]
+    result["reasons"] = ex["reasons"]
+    return result

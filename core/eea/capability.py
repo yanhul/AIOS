@@ -1,8 +1,8 @@
 """Runner capability probe (design sections 5, 5.2, 5.3, 13.1 item 2).
 
 Read-only: inspects the runner, never creates namespaces or cgroups and never runs candidate code.
-A check that cannot be decided is ``False``. The candidate may run only if every check is True;
-``sandbox_launcher_implemented`` is False in this code, so that never happens.
+A check that cannot be decided is ``False``. This static report is informational only: the
+Supervisor gates on the executable selftest (selftest.run), never on this report.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .canonical import digest
 
 REQUIRED_CONTROLLERS = ("cpu", "memory", "pids")
 CGROUP_ROOT_ENV = "AIOS_EEA_CGROUP_DELEGATED_ROOT"
-SANDBOX_LAUNCHER_IMPLEMENTED = False  # pivot_root + userns + eea-init + clone3(CLONE_INTO_CGROUP): not built
+SANDBOX_LAUNCHER_IMPLEMENTED = True  # native/eea_launch.c; real capability is decided by selftest.run
 
 
 def _read(path):
@@ -75,8 +75,6 @@ def probe(environ=None, root="/") -> dict:
     elif mount:
         facts["root_controllers"] = sorted((_read(os.path.join(j(mount), "cgroup.controllers")) or "").split())
     checks["cgroup2_delegation_pids_memory_cpu"] = ok_deleg
-    # clone3(CLONE_INTO_CGROUP) needs a launcher to exercise; without one it is not verified.
-    checks["clone3_into_cgroup_verified"] = False
     checks["sandbox_launcher_implemented"] = SANDBOX_LAUNCHER_IMPLEMENTED
     report = {"schema": "aios.eea.capability/v1", "checks": checks, "facts": facts,
               "ready": all(checks.values())}

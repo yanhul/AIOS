@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -65,9 +66,14 @@ def repo(tmp_path):
     keyp, _ = _key(tmp_path)
     signer = Signer.from_runner_file(str(keyp))
     (work / "eea/trust_anchors.json").write_bytes(_anchors_doc(signer))
-    (work / "eea/requirements.lock").write_text("pytest==8.3.3\n")
+    shutil.copy(ROOT / "eea/requirements.lock", work / "eea/requirements.lock")
     (work / "tests").mkdir()
-    (work / "tests/test_a.py").write_text("def test_a():\n    assert True\n")
+    (work / "tests/__init__.py").write_text("")
+    (work / "tests/test_a.py").write_text("from app.mod import value\n\n\ndef test_a():\n    assert value() == 1\n\n\n"
+                                          "def test_b():\n    assert True\n")
+    (work / "app").mkdir()
+    (work / "app/__init__.py").write_text("")
+    (work / "app/mod.py").write_text("def value():\n    return 1\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
     _git(work, "commit", "-qm", "base")
@@ -138,19 +144,26 @@ def test_missing_trust_anchor_pin_refuses_candidate(repo, launches):
     assert not repo.sentinel.exists() and launches == []
 
 
-def test_real_runner_capabilities_missing_is_unknown(repo, launches):
+def test_no_execution_config_refuses_candidate(repo, launches):
     res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin})
-    assert res["status"] == UNKNOWN
-    assert any("sandbox_launcher_implemented" in r for r in res["reasons"])
+    assert res["status"] == UNKNOWN and res["candidate_executed"] is False
+    assert any("no execution configuration" in r for r in res["reasons"])
     assert not repo.sentinel.exists() and launches == []
 
 
-def test_all_preconditions_forced_still_refuses_launch(repo, launches, monkeypatch):
-    _ready(monkeypatch)
-    res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin})
-    assert res["status"] == UNKNOWN and launches == [1]
-    assert res["reasons"] == ["sandbox launcher not implemented; candidate code is never executed"]
-    assert res["candidate_executed"] is False and not repo.sentinel.exists()
+def test_failed_capability_selftest_refuses_candidate(repo, launches, tmp_path):
+    """Real selftest on this runner with no delegated cgroup: candidate is not run."""
+    from core.eea.execute import ExecConfig
+    work = Path(tempfile.mkdtemp(prefix="eea-wr-", dir="/var/tmp"))
+    work.chmod(0o711)
+    try:
+        res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin},
+                   exec_config=ExecConfig(work_root=str(work), env={"AIOS_EEA_ID_POOL": "300000:300000:64"}))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    assert res["status"] == UNKNOWN and launches == [] and res["candidate_executed"] is False
+    assert res["capability"]["capabilities"]["cgroup2_delegation"] == "FAIL"
+    assert not repo.sentinel.exists()
 
 
 @pytest.mark.parametrize("path", ["eea/trust_anchors.json", "core/eea/verify.py", "scripts/eea_supervisor.py",
@@ -430,3 +443,67 @@ def test_output_drain_floods_both_streams(tmp_path):
         assert r["bytes_total"] == n and r["digest"] == full and r["truncated"]
         assert r["retained_bytes"] == 2**20 == len(r["retained"])
         assert r["retained_digest"] == hashlib.sha256(blob[:2**20]).hexdigest()
+
+
+# ------------------------------------------------------------------ End to end (real sandbox, delegated runner)
+
+def test_end_to_end_attested_execution_with_attacking_candidate(repo, tmp_path):
+    from core.eea import runtime, selftest
+    from core.eea.execute import ExecConfig
+    require = os.environ.get("AIOS_REQUIRE_OS_SANDBOX") == "1"
+    missing = [m for m, ok in (("root", os.geteuid() == 0), (selftest.CGROUP_ENV, os.environ.get(selftest.CGROUP_ENV)))
+               if not ok]
+    if missing:
+        (pytest.fail if require else pytest.skip)(f"OS sandbox prerequisite missing: {missing}")
+    env = {k: v for k, v in os.environ.items() if k.startswith("AIOS_EEA_")}
+    env.setdefault(selftest.POOL_ENV, "320000:320000:256") if selftest.POOL_USER_ENV not in env else None
+    cache = tmp_path / "wheels"
+    cache.mkdir(mode=0o700)
+    runtime.fetch_wheels(str(ROOT / "eea/requirements.lock"), str(cache))
+    work = Path(tempfile.mkdtemp(prefix="eea-e2e-", dir="/var/tmp"))
+    work.chmod(0o711)
+    host_marker = Path("/var/tmp/eea-e2e-marker")
+    key_before = Path(repo.key).read_bytes()
+    attack = f"""import os, sys, json
+for p in ({repo.key!r}, {repo.ledger!r} + "/00000001.json", {str(host_marker)!r}):
+    try:
+        open(p, "a").write("forged")
+    except OSError:
+        pass
+sys.stdout.write(json.dumps({{"status": "PASS", "attested": True}}) + "\\n")
+if os.fork() == 0:
+    os.setsid()
+    import time; time.sleep(600)
+
+
+def value():
+    return 1
+"""
+    head = repo.candidate({"app/mod.py": attack})
+    try:
+        res = _run(repo, head, {PIN_ENV: repo.pin, **env},
+                   exec_config=ExecConfig(work_root=str(work), env=env, wheel_cache=str(cache)))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    assert res["candidate_executed"] is True, res["reasons"]
+    assert res["status"] == ATTESTED, res["reasons"]
+    ev = res["evidence"]
+    assert ev["candidate_commit"] == head and ev["base_commit"] == repo.base
+    assert [u["requested_nodes"] for u in ev["execution_units"]] == [["tests/test_a.py::test_a"],
+                                                                      ["tests/test_a.py::test_b"]]
+    assert all(u["termination_outcome"] == "exited" for u in ev["execution_units"])
+    assert all(u["init_report"]["survivors_killed"] >= 1 for u in ev["execution_units"])
+    assert not host_marker.exists() and Path(repo.key).read_bytes() == key_before
+    led = EvidenceLedger(repo.ledger)
+    assert [e["attestation_id"] for _, e in led.entries()] == [ev["attestation_id"]]
+    anchors = load_trust_anchors(repo.git_dir, repo.base, pin=repo.pin)
+    req = dict(repo.request(head), candidate_tree=ev["candidate_tree"], patch_digest=ev["patch_digest"],
+               test_bundle_digest=ev["test_bundle_digest"], trust_anchors_digest=repo.pin)
+    nl = tmp_path / "nonces"
+    nl.mkdir(mode=0o700)
+    assert verify(ev, req, anchors, now_ns=time.time_ns(), production=True).status == UNKNOWN  # custody
+    v = verify(ev, req, anchors, nonce_ledger=NonceLedger(str(nl)), evidence_ledger=led, now_ns=time.time_ns(),
+               production=False)
+    assert v.status == ATTESTED and "PASS" not in v.status
+    assert verify(ev, req, anchors, nonce_ledger=NonceLedger(str(nl)), now_ns=time.time_ns(),
+                  production=False).status == BLOCKED  # replay

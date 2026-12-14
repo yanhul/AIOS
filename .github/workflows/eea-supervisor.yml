@@ -25,15 +25,34 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
-      - name: EEA adversarial tests
-        run: python -m pytest -q tests/test_eea_supervisor.py tests/test_f6_f7_trusted_test_evidence.py tests/test_subprocess_env_call_sites.py
-      - name: Runner capability probe (evidence only; expected not ready)
+      - name: EEA tests as the unprivileged runner (sandbox tests skip with reasons)
+        run: python -m pytest -q -rs tests/test_eea_supervisor.py tests/test_eea_sandbox.py tests/test_f6_f7_trusted_test_evidence.py tests/test_subprocess_env_call_sites.py
+      - name: Delegate a cgroup v2 subtree and an id pool (trusted runner setup)
+        run: |
+          set -eux
+          uname -a
+          cat /sys/fs/cgroup/cgroup.controllers /sys/fs/cgroup/cgroup.subtree_control
+          D=/sys/fs/cgroup/eea-delegated
+          sudo mkdir -p "$D"
+          cat "$D/cgroup.controllers"
+          if grep -q '^runner:' /etc/subuid && grep -q '^runner:' /etc/subgid; then
+            grep '^runner:' /etc/subuid /etc/subgid
+            echo "AIOS_EEA_ID_POOL_USER=runner" >> "$GITHUB_ENV"
+          else
+            echo "no subordinate range for runner; operator-delegated explicit pool"
+            echo "AIOS_EEA_ID_POOL=200000:200000:4096" >> "$GITHUB_ENV"
+          fi
+          echo "AIOS_EEA_CGROUP_DELEGATED_ROOT=$D" >> "$GITHUB_ENV"
+          sudo mkdir -p /var/tmp/eea-ci && sudo chmod 711 /var/tmp/eea-ci
+      - name: Executable capability selftest (PASS/FAIL/UNKNOWN, retained)
         run: |
           set +e
-          python scripts/eea_capability_probe.py | tee eea-capability.json
-          rc=${PIPESTATUS[0]}
-          echo "probe exit=$rc"
-          [ "$rc" -ne 0 ] || { echo "::error::probe reports ready but no sandbox launcher exists"; exit 1; }
+          sudo -E env "PATH=$PATH" "$(command -v python)" scripts/eea_capability_probe.py --work-root /var/tmp/eea-ci | tee eea-capability.json
+          echo "selftest exit=${PIPESTATUS[0]}"
+      - name: Sandbox and end-to-end tests as root on the delegated subtree (skip = failure)
+        run: |
+          sudo -E env "PATH=$PATH" AIOS_REQUIRE_OS_SANDBOX=1 "$(command -v python)" -m pytest -q -rs -p no:cacheprovider \
+            tests/test_eea_sandbox.py tests/test_eea_supervisor.py
       - name: Supervisor reproducer on this PR (must not be 0)
         if: github.event_name == 'pull_request'
         env:
