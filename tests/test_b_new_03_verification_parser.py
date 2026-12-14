@@ -68,6 +68,14 @@ def test_b_new_03_malformed_event_filenames_alone_fail_closed(tmp_path: Path):
 
     # Only malformed/unrelated filenames remain; even with a matching event
     # payload, verification must fail closed and never treat them as valid.
+    valid_event = json.loads(valid_event_text)
+    event_id = valid_event["event_id"]
+    (events_dir / "EVT-not-a-timestamp-" + event_id + ".json").write_text(
+        valid_event_text, encoding="utf-8"
+    )
+    (events_dir / f"EVT-20261399T999999Z-{event_id}.json").write_text(
+        valid_event_text, encoding="utf-8"
+    )
     (events_dir / "orphan.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "single-hyphen.json").write_text(valid_event_text, encoding="utf-8")
     (events_dir / "NOTEVT-20260101T000000Z-abc.json").write_text(valid_event_text, encoding="utf-8")
