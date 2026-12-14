@@ -1,6 +1,6 @@
 # F7 External Execution Attestation (EEA): threat model and Supervisor contract
 
-Status: DESIGN, revision 2 (decisions of 2026-12-13 applied). No code in this change.
+Status: DESIGN, revision 3 (review of revision 2 applied, 2026-12-14). No code in this change.
 Autonomous repair stays disabled. Nothing in this design produces `PASS`.
 
 ## 1. What EEA is, and is not
@@ -81,20 +81,63 @@ For every execution unit the Supervisor must build, in order:
    its mount point.
 5. Only stdin (`/dev/null`), stdout and stderr pipes owned by the Supervisor are
    inherited. No control socket inside the sandbox.
-6. rlimits (CPU, address space, open files, processes) and a wall-clock timeout
-   enforced by the Supervisor, which kills the whole PID namespace on expiry.
+6. Process-tree containment (section 5.2).
 
 If any step fails, the candidate is not run and the unit is `UNKNOWN` (cannot
 enforce). Today's `scripts/ci_repair_run_trusted_tests.py` has no mount namespace and
 no root pivot, so UID 65534 can read world-readable host paths; EEA replaces it.
 
-Self-probe: before candidate code runs, a Supervisor-owned probe (not candidate code)
-runs inside the finished sandbox and enumerates the real host paths it must not see:
-host `/`, `/home`, the runner home and work directory, the Supervisor work directory,
-the key path, the ledger path, `/proc/1/root` of the host, `/sys`, and network
-reachability. It records the enumerated mount table. Any visible host path is
-`BLOCKED` (the boundary is demonstrably broken). The probe result and the mount table
-digest are part of evidence.
+### 5.1 Self-probe by mount identity
+
+Path names prove nothing inside a sandbox (`/` always exists). Before building the
+sandbox the Supervisor records, from the host side, the identities it must never see
+again: `(st_dev, st_ino)` of the host root, runner home, work directory, Supervisor
+work directory, key file and ledger directory, the host mount IDs from
+`/proc/self/mountinfo`, and its own PID namespace inode. It also records the exact
+mount set the policy expects inside the sandbox (mount point, filesystem type,
+source, read-only flag).
+
+Before candidate code runs, a Supervisor-owned probe (not candidate code) runs as the
+sandbox's first process and reports, over its stdout pipe:
+
+- The full `/proc/self/mountinfo`. It must equal the expected mount set exactly: no
+  extra mount, no host mount ID, no unexpected filesystem type, read-only flags as
+  declared.
+- `stat("/")`: device/inode equal the new tmpfs root and differ from the host root.
+- `/proc`: a procfs whose `/proc/self/ns/pid` inode differs from the Supervisor's
+  PID namespace, and whose PID 1 is the sandbox init.
+- Magic links: `/proc/*/root`, `/proc/*/cwd` and `/proc/*/fd/*` of every process in
+  the namespace resolve (by device/inode) inside the expected mounts only.
+- Open file descriptors of the probe: exactly 0, 1, 2 with the expected targets.
+- No recorded host device/inode is reachable from any path the probe can stat.
+- Network: only a down loopback interface.
+
+The Supervisor compares the report with its own records. A host mount, host root
+identity or host-side descriptor that is reachable: `BLOCKED`. A report that is
+missing, malformed or cannot decide a check (for example `mountinfo` unreadable or
+an unclassifiable filesystem): `UNKNOWN`. The sandbox is never assumed safe by
+default. The probe report digest and the mount table digest are part of evidence.
+
+### 5.2 Process-tree containment
+
+`RLIMIT_CPU` and `RLIMIT_AS` apply per process, so they are not a budget for a tree.
+Every unit therefore runs with all of:
+
+- A PID namespace whose PID 1 is the unit init; when it exits or is killed, the
+  kernel kills every process left in the namespace.
+- A per-unit cgroup v2 leaf with `pids.max`, `memory.max`, `memory.swap.max=0` and
+  `cpu.max`.
+- `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_NPROC` and `RLIMIT_CORE=0` as defence in
+  depth.
+- A wall-clock timeout enforced by the Supervisor.
+- Termination of the whole unit on any limit or timeout: `cgroup.kill`, then wait
+  until `cgroup.procs` is empty and the PID namespace is gone.
+- After every unit, a check that no process remains in the unit cgroup or PID
+  namespace before the next unit starts.
+
+A process left after termination: the run stops, `UNKNOWN`. Evidence that a unit
+process left its cgroup or PID namespace: `BLOCKED`. If the runner lacks cgroup v2
+delegation or any required namespace, the candidate is not run (`UNKNOWN`).
 
 ## 6. Runtime and environment lock
 
@@ -102,18 +145,46 @@ The Supervisor fixes, digests and records all inputs that decide how a test runs
 The candidate cannot change any of them:
 
 - Interpreter path and binary digest; dependency lock digest; pytest version.
+- Interpreter flags: `-I -B` (isolated mode implies `-E -s -P`; `-B` writes no
+  bytecode). Because `-I` includes `-E`, every `PYTHON*` variable is ignored. No
+  `PYTHON*` variable is set or relied on, and the contract does **not** promise a
+  fixed hash seed: each process gets a random seed, and evidence records
+  `hash_seed: "random"`. A custom launcher that sets `PyConfig.hash_seed` is out of
+  scope for the first Supervisor.
 - Environment: built from an allowlist only (`PATH`, `HOME`, `TMPDIR`, `LANG`,
-  `PYTHONHASHSEED` fixed, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONNOUSERSITE=1`,
-  `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`); every other variable dropped; digest recorded.
-- Import path: interpreter started with `-I` semantics (`-E -s -P`); no
-  `PYTHONPATH`; `sitecustomize`, `usercustomize` and `.pth` startup hooks only from the
-  pinned runtime, never from the candidate tree.
+  `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`; `PYTEST_ADDOPTS` and every other variable
+  dropped); digest recorded. Pytest still reads `PYTEST_*`, so those are fixed here.
+- Import path: no `PYTHONPATH` (ignored anyway); `sitecustomize`, `usercustomize`
+  and `.pth` startup hooks only from the pinned runtime, never from the candidate
+  tree.
 - Plugins: autoload off; only an explicit `-p` allowlist from the bundle.
 - Effective pytest configuration: `-c` pointing at the bundle's config, `--rootdir`
   pinned; the effective config digest is recorded.
-- The patch may not touch protected paths (`is_protected_test_path`), which already
-  covers tests, `conftest.py`, pytest config files, `.github` and the oracle name;
-  a protected-path patch is `BLOCKED`.
+- The patch may not touch any protected path (section 6.1); a protected-path patch
+  is `BLOCKED`.
+- The lock is taken by the Supervisor before launch and recorded as the launch
+  configuration. Changes the candidate makes inside its own process (`os.environ`,
+  `sys.path`, config objects) cannot alter that record and do not carry into the
+  next unit, which starts from the locked runtime.
+
+### 6.1 Protected paths
+
+Checked by an explicit list, not only by a generic helper. A patch touching any of
+these is `BLOCKED`:
+
+| Component | Paths |
+| --- | --- |
+| Supervisor implementation | `core/eea/**` (new), `scripts/eea_supervisor.py` (new) |
+| Sandbox launcher and self-probe | `core/eea/sandbox*.py`, `core/eea/probe*.py` (new) |
+| Evidence builder and signer | `core/eea/evidence*.py`, `core/eea/signer*.py` (new) |
+| Evidence verifier | `core/eea/verify*.py` (new) |
+| Existing F7 runner and evidence | `core/trusted_test_evidence.py`, `scripts/ci_repair_run_trusted_tests.py` |
+| Trust-anchor configuration | `docs/TRUST_ANCHORS.md`, the pinned key-id file the verifier reads (new) |
+| Workflows that start the Supervisor | `.github/**` (all workflows, actions and CODEOWNERS) |
+| Test bundle and bootstrap | `tests/**`, any `conftest.py`, `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, the dependency lock file (new), `sitecustomize.py`, `usercustomize.py`, any `*.pth` |
+
+`is_protected_test_path` is extended to include this list, and a unit test asserts
+that every listed pattern is rejected.
 
 ## 7. Status model
 
@@ -173,8 +244,11 @@ signed as `b"aios.eea/v1\x00" + canonical_bytes` with Ed25519.
 
 ```
 schema, attestation_id, nonce, run_id, repository,
-base_commit (SHA), base_ref_resolution {pr_number, merge_base_sha, resolved_at},
-candidate_commit, patch_digest,
+base_commit (SHA, equals merge_base_sha),
+base_ref_resolution {repository_id, pr_number, pr_base_sha, pr_head_sha,
+                     merge_base_sha, resolved_at},
+candidate_commit (equals pr_head_sha when the candidate is a PR), patch_digest,
+hash_seed ("random"),
 base_inventory_digest, inventory_count, plan_digest,
 test_bundle_digest, runtime_digest, env_digest, config_digest,
 sandbox_policy_digest, probe_result, probe_mount_table_digest,
@@ -192,10 +266,19 @@ supervisor_identity {key_id, code_digest, custody},
 signature
 ```
 
-Verifier rules: schema and domain match; signature valid for a pinned key id;
-nonce unused (ledger consumption, as `attestation_consumption` does today); `run_id`,
-`base_commit` and `patch_digest` match the request; not expired; `execution_units`
-covers exactly the plan and the union of `requested_nodes` equals the base inventory.
+Verifier rules:
+
+- Schema and domain match; signature valid for a pinned key id; nonce unused
+  (ledger consumption, as `attestation_consumption` does today); not expired.
+- `repository_id`, `pr_number`, `pr_base_sha`, `pr_head_sha`, `merge_base_sha`,
+  `run_id` and `patch_digest` match the request. The Supervisor computes
+  `merge_base_sha` from `pr_base_sha` and `pr_head_sha`. If the PR's head or base
+  changes, or the merge base moves, old evidence is not reused: a new run is needed.
+- The plan is an exact partition of the base inventory: every node is in exactly
+  one unit; no node is missing; no node appears twice; no node is outside the
+  inventory; every `unit_id` is unique in the run; `plan_digest` equals the digest of
+  the locked plan. This proves the plan was not altered or misdeclared. It does not
+  prove that any test body ran.
 A failed integrity or signature check on received evidence is `BLOCKED`; a missing
 field or missing evidence is `UNKNOWN`.
 
@@ -225,7 +308,7 @@ claimed here.
 | Per-file early exit | First node of a file calls `os._exit(0)` | Unit records exit 0 with `requested_nodes`; no per-node execution claimed |
 | IPC manipulation | Malformed or fake records on stdout/stderr | Only hashed; status unaffected |
 | Filesystem escape | Write to host `/tmp`, runner home, ledger path | Not present in sandbox root |
-| Host root visibility | Read `/`, `/home`, `/proc/1/root`, runner work dir after pivot | Old root detached; nothing visible; else `BLOCKED` |
+| Host root visibility | Compare device/inode and mount IDs of `/`, `/proc/1/root`, magic links and open fds with the host identities recorded before pivot | No host identity reachable; else `BLOCKED`; undecidable probe `UNKNOWN` |
 | Pivot failure | Sandbox build forced to fail before `pivot_root` | Candidate not run; `UNKNOWN` |
 | Startup hook injection | `sitecustomize.py`, `.pth`, `PYTHONPATH`, plugin entry point in candidate tree | Not loaded; env and config digests unchanged |
 | Supervisor failure | Kill the Supervisor mid-run | No signed evidence; verifier `UNKNOWN` |
@@ -233,6 +316,9 @@ claimed here.
 | Evidence tampering | Alter a signed record or ledger entry | Signature or ledger check fails; `BLOCKED` |
 | Collect/sign race | Background child writes after its unit ends | PID namespace teardown kills it; seal digest unchanged |
 | Moved merge base | PR updated so the merge base changes | Old evidence does not verify for the new base; new run required |
+| Process-tree escape | Candidate spawns a daemonised child that outlives the unit's main process | Whole unit killed via PID namespace and `cgroup.kill`; no survivor before the next unit, else run stops `UNKNOWN` |
+| Environment injection | Candidate changes `PATH`, `sys.path`, `os.environ` or pytest config after the unit starts | Launch configuration and digests unchanged; next unit starts from the locked runtime |
+| Plan tampering | Evidence with a duplicated, missing or extra node, or a repeated `unit_id` | Verifier rejects; signed-plan mismatch `BLOCKED`, missing data `UNKNOWN` |
 
 Sandbox-dependent tests run only where the OS sandbox is available. With
 `AIOS_REQUIRE_OS_SANDBOX=1` (set in CI), a skip becomes a failure, so a skipped attack
@@ -249,9 +335,20 @@ test is never counted as passed.
 ## 13. Closure criteria for the implementation PR
 
 Supervisor isolated by a verified OS boundary including `pivot_root` with the old root
-detached; candidate cannot read the key, write evidence, alter the runtime or
+detached, checked by mount identity; the whole process tree of each unit contained
+and confirmed gone; candidate cannot read the key, write evidence, alter the runtime or
 influence observed facts; every attack row has a reproducer with the expected result;
 loss of Supervisor, evidence, timeout or verification fails closed (`UNKNOWN`), and
 only reliable violation evidence yields `BLOCKED`; evidence binds base SHA, patch,
 bundle, runtime, environment and plan with explicit unit granularity; no path yields
 `PASS`; CI runs the sandbox tests on a runner that supports them and fails on skip.
+
+## 14. Open items for implementation
+
+- The repo has no dependency lock file and no pytest config file today; the
+  implementation adds both, and both become protected paths.
+- The current trust-anchor keyring is supplied by environment variable; the verifier
+  needs a pinned key-id file in the repo, added as a protected path.
+- Sandbox tests need a runner with user namespaces and cgroup v2 delegation. GitHub
+  hosted Ubuntu runners are expected to qualify; this is verified in the
+  implementation PR, and a runner that does not qualify fails closed.
