@@ -276,7 +276,7 @@ def test_a4_authority_key_lost_or_unconfigured_unknown(pa):
 # ------------------------------------------------------------------ follow-up: previous digest, signed revocations,
 # provenance of verified pins (R3), Supervisor refusal in eea-production (R2)
 
-from tests.test_eea_trust import sign_revocations
+from tests.test_eea_trust import genesis_file_mark, sign_revocations
 
 
 def _rev(pa, **kw):
@@ -319,6 +319,9 @@ def test_p2_signed_revocation_list(pa):
     assert _check_rev(pa, raw, stale).status == UNKNOWN
     assert _check_rev(pa, raw, _rev(pa, environment="eea-staging")).status == BLOCKED   # wrong scope
     ok = _check_rev(pa, raw, _rev(pa))
+    # G2: a list whose min_sequence does not name the current pin is no freshness witness for production
+    assert ok.status is None and ok.pin.revocation_checked and not trust_pin.production_pin_ok(ok.pin)
+    ok = _check_rev(pa, raw, _rev(pa, min_sequence=1))
     assert ok.status is None and ok.pin.revocation_checked and trust_pin.production_pin_ok(ok.pin)
     assert pa.hw.state[0] == 1
 
@@ -339,6 +342,7 @@ def test_p2_restored_old_mark_snapshot(pa, tmp_path):
     rollback-resistant, which is why it is never `independent` and production refuses it."""
     hw = trust_pin.FileHighWaterMark(str(tmp_path / "hwm.json"))
     keys = {pa.a.key_id: pa.a.public_key_hex}
+    genesis_file_mark(hw, _pin(pa), keys, REPO)  # G1: the mark exists only after a genesis ceremony
     r1 = trust_pin.parse_v2(_pin(pa), "file", authority_keys=keys, hwm=hw, now=NOW, repository_id=REPO)
     snap = (tmp_path / "hwm.json").read_bytes()
     trust_pin.parse_v2(_pin(pa, sequence=2, previous_pin_digest=r1.pin.digest), "file", authority_keys=keys, hwm=hw,
@@ -347,6 +351,11 @@ def test_p2_restored_old_mark_snapshot(pa, tmp_path):
     old = trust_pin.parse_v2(_pin(pa), "file", authority_keys=keys, hwm=hw, now=NOW, repository_id=REPO,
                              revocations_raw=_rev(pa))
     assert old.status is None and not trust_pin.production_pin_ok(old.pin)
+    # G2: the authority's fresh list names sequence 2 as current, so the restored mark cannot revive pin 1
+    (tmp_path / "hwm.json").write_bytes(snap)
+    old = trust_pin.parse_v2(_pin(pa), "file", authority_keys=keys, hwm=hw, now=NOW, repository_id=REPO,
+                             revocations_raw=_rev(pa, min_sequence=2))
+    assert old.status == BLOCKED and "minimum" in old.reasons[0], old
 
 
 def test_r3_constructed_or_copied_pin_is_not_verified(vctx, tmp_path, monkeypatch):

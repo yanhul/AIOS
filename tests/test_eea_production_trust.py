@@ -476,7 +476,10 @@ def test_p0_2_trust_pin_v2_signed_hwm_and_revocation(tmp_path):
 
     # Missing authority keys -> UNKNOWN
     assert trust_pin.parse_v2(make_pin(1), "env", authority_keys={}, now=now).status == UNKNOWN
-    # Valid seq=2 advances HWM
+    # G1: the mark is seeded only by a threshold ceremony (here at sequence 2, for exactly this pin)
+    from tests.test_eea_trust import genesis_file_mark
+    genesis_file_mark(hwm, make_pin(2), keys, 42, sequence=2)
+    # Valid seq=2 is accepted at the ceremony-seeded mark
     r2 = trust_pin.parse_v2(make_pin(2), "env", authority_keys=keys, hwm=hwm, now=now, repository_id=42)
     assert r2.status is None and r2.pin.sequence == 2
     # Rollback to seq=1 -> BLOCKED

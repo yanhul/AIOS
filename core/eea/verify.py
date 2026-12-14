@@ -36,6 +36,9 @@ from .ledger import LedgerError
 from .signer import verify_signature
 from .signing import is_production_custody
 
+REQUEST_FIELDS = ("repository_id", "repository", "pr_number", "pr_head_sha", "pr_base_sha", "merge_base_sha",
+                  "patch_digest", "run_id", "candidate_tree")
+
 
 @dataclass(frozen=True)
 class Verdict:
@@ -97,6 +100,9 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
     """``request`` holds the values the verifier expects, computed independently of the evidence."""
     if anchors.status is not None:
         return Verdict(anchors.status, anchors.reasons)
+    # G5: an incomplete request is unverifiable (UNKNOWN), never a KeyError escaping to the caller
+    if not isinstance(request, dict) or any(f not in request for f in REQUEST_FIELDS):
+        return _u("verification request incomplete")
     if not isinstance(evidence, dict):
         return _u("evidence missing")
     missing = [f for f in TOP_FIELDS + ("signature",) if f not in evidence]
@@ -175,6 +181,8 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return Verdict(exc.status, (str(exc),))
         except OSError as exc:
             return _u(f"nonce ledger I/O error: {exc}")
+        except Exception as exc:  # noqa: BLE001 - G4
+            return _u(f"nonce ledger backend error: {type(exc).__name__}")
     if evidence_ledger is not None:
         try:
             if not evidence_ledger.contains(evidence):
@@ -183,6 +191,8 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return Verdict(exc.status, (str(exc),))
         except OSError as exc:
             return _u(f"evidence ledger I/O error: {exc}")
+        except Exception as exc:  # noqa: BLE001 - G4
+            return _u(f"evidence ledger backend error: {type(exc).__name__}")
     if type(evidence["started_at"]) is not int or type(evidence["finished_at"]) is not int \
             or type(evidence["expires_at"]) is not int or evidence["started_at"] > evidence["finished_at"]:
         return _u("evidence timestamps malformed")
@@ -217,6 +227,8 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         return Verdict(exc.status, (str(exc),))
     except OSError as exc:
         return _u(f"nonce ledger I/O error: {exc}")
+    except Exception as exc:  # noqa: BLE001 - G4: a backend fault is UNKNOWN, never an escaping exception
+        return _u(f"nonce ledger backend error: {type(exc).__name__}")
     if evidence["status"] != ATTESTED:
         return Verdict(evidence["status"], tuple(evidence["reasons"]) or ("supervisor did not attest",))
     # Plan: exact partition of the base inventory.
@@ -259,4 +271,6 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         return Verdict(exc.status, (str(exc),))
     except OSError as exc:
         return _u(f"nonce ledger I/O error: {exc}")
+    except Exception as exc:  # noqa: BLE001 - G4: a backend fault is UNKNOWN, never an escaping exception
+        return _u(f"nonce ledger backend error: {type(exc).__name__}")
     return Verdict(ATTESTED, ("execution facts verified; this is not a test PASS",))

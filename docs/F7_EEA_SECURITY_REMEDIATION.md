@@ -4,7 +4,7 @@
 - **Authorized Starting HEAD:** `fa2227b35ea81338f6591a0ba0a5f45e355c326c`
 - **Base `main`:** `e0eabdd148012f74e206dbfd948b66304de4d4f1` (untouched)
 - **PR `#197`:** `fa4ba72760f6b7e365b2bd968652984c3edec2c4` (corrected; the earlier value was not a valid SHA) (untouched)
-- **Reference Review:** `docs/F7_EEA_PRE_PRODUCTION_SECURITY_REVIEW.md` — **broken reference**: this file does not exist in the repository at `b348ab2` or in any commit on this branch (`git log --all -- <path>` is empty; no submodule). Its content is not reconstructed here; the review must be committed by its author or the reference removed.
+- **Reference review:** none in the repository. An earlier version of this line named a pre-production review document that was never committed (no commit in `git log --all` touched it; not found in PR bodies). The reference was removed at the G-series follow-up; no review content is reconstructed here.
 
 ---
 
@@ -208,3 +208,55 @@ Existing assertions unchanged; `make_pin` in `test_p0_2` gained the new field on
 | A2 | NOT_IMPLEMENTED |
 | A4 | BLOCKED |
 | A5 integration | PARTIAL: verifier and Supervisor enforce v2; no production component supplies authority keys, mark or revocation list → always UNKNOWN |
+
+---
+
+## G-series follow-up at `33b93d5` (mark genesis/recovery, rollback witness, backend faults, verifier entrypoint)
+
+Baseline verified before editing: local = `origin/claude/exciting-lamport-b77ibt` = PR #198 head =
+`33b93d5e4b60bde82292bdd0c75a0c7ee07ea856`; PR #198 open/Draft/unmerged; PR #197 `fa4ba72` open/Draft.
+
+| ID | Finding | Root cause | Reproducer (fails at `33b93d5`) | Fix | Close criteria |
+|---|---|---|---|---|---|
+| G1 | First pin trusted; deleted/emptied mark re-initialised by any presented pin (any sequence, any `previous_pin_digest`) | `FileHighWaterMark.check_and_advance` treated an absent file as genesis | `test_g1_first_pin_without_genesis_is_not_trusted`, `test_g1_empty_deleted_and_malformed_mark_unknown` | absent mark → UNKNOWN; mark created only by `initialize()` from a threshold (2) ceremony signed by keys disjoint from the pin-authority keys (`core/eea/trust_mark.py`); recovery must name the sha256 of the current mark (or null when lost); ceremony appended to `<mark>.audit`, replay BLOCKED; mark file must be private, runner-owned, no symlink, one link | tests in `tests/test_eea_genesis_service.py::test_g1_*` |
+| G2 | A restored mark snapshot revived an older, still-valid pin; nothing outside the verifier host witnessed the current sequence | production accepted a revocation list with any `min_sequence` | `test_g2_production_requires_list_naming_current_sequence` | `production_pin_ok` additionally requires the signed revocation list's `min_sequence == pin.sequence` | `test_g2_*` |
+| G3 | Concurrent rotations / crash / uncertain write on the mark | no lock; temp name per PID only; no directory fsync | `test_g3_*` (needs the new mark format) | `flock` on `<mark>.lock`, unique temp, fsync file + rename + fsync directory; any failure → UNKNOWN and the pin is not accepted | `test_g3_concurrent_rotations_one_winner` (24 rivals, 1 accepted, 23 BLOCKED), crash and dir-fsync tests |
+| G4 | A ledger or mark backend raising anything but `LedgerError`/`OSError`/`HwmError` escaped `verify()` / `parse_v2()` as an exception | narrow `except` clauses | `test_g4_ledger_backend_exception_is_unknown_not_raised`, `test_g4_mark_backend_exception_is_unknown` | broad catch at the backend boundary → UNKNOWN | same tests |
+| G5 | Incomplete verification request raised `KeyError` | `request[f]` without presence check | `test_g5_incomplete_request_is_unknown_not_keyerror` | `REQUEST_FIELDS` check → UNKNOWN | same test |
+| G6 | No production verifier entrypoint; independence/rollback protection was a self-declared attribute any caller could set | library-only verifier | `test_a2_*`, `test_a5_*` | `core/eea/verifier_service.production_verify`: takes raw pin and list bytes only, builds the mark and ledger itself from `PRODUCTION_BACKENDS` (exact type, no subclass); the registry is **empty**, so every call is UNKNOWN (NOT_AVAILABLE) | `test_a2_shipped_registry_has_no_backend_and_every_call_is_unknown`, wiring test with in-test registration |
+
+### Rollback detection (how, and its limit)
+
+1. Local mark: detects sequence rollback, equivocation, bad chain and gap **only while its file is intact**.
+   A provider restoring the whole host (mark and audit log together) is not detectable locally; this is
+   why `FileHighWaterMark.independent` stays `False` and production refuses it.
+2. Authority witness (G2): each production verification needs a revocation list signed by the pin
+   authority, valid ≤ 24 h, whose `min_sequence` equals the current pin's sequence. A restored mark plus an
+   older pin is BLOCKED by that list. Residual window: an attacker who also replays an older, still-valid
+   list (≤ 24 h) can present the pin that list names. Closing it needs the independent mark backend
+   (audit §J) or a shorter list TTL — infrastructure, not code.
+3. Missing / emptied / deleted mark → UNKNOWN (cannot be told apart from first use). Only a threshold
+   ceremony re-seeds it. Ceremony replay is refused via the audit log, which is itself local: a restored
+   audit log plus an unexpired ceremony (TTL ≤ 1 h) can re-seed the same (sequence, pin) — bounded by G2.
+
+### What code cannot establish
+
+Ceremony keys and pin-authority keys are checked to be disjoint (ids and public keys) and two distinct
+ceremony keys are required. Code cannot prove those keys are held by different people, or by anyone other
+than the repository owner. That is A4 deployment evidence; A4 stays BLOCKED.
+
+A4 evidence gathered at this follow-up: `GET /repos/yanhul/AIOS` → owner `yanhul`, type `User` (personal
+account, no organization). Collaborator and environment-protection endpoints were not readable from this
+session (HTTP 403 from the session proxy), so no other administrator, custodian, ceremony approver or
+recovery authority could be identified. No independent trust administrator is evidenced. Required external
+action: the repository owner appoints a security custodian who is not a repository administrator, plus a
+second ceremony approver; both hold keys in KMS/HSM; approvals for genesis, rotation, revocation, mark
+reset/recovery and production authorization each leave a signed record (ceremony record / signed pin /
+signed list) plus an append-only audit entry naming the approvers.
+
+| Item | IMPLEMENTED | TESTED | INTEGRATED | INFRASTRUCTURE_VERIFIED | PRODUCTION_READY |
+|---|---|---|---|---|---|
+| Mark genesis/recovery ceremony | yes (`trust_mark`, `FileHighWaterMark.initialize`) | yes | `parse_v2` via mark | no | no |
+| Revocation `min_sequence` witness | yes | yes | `production_pin_ok` | no | no |
+| Verifier entrypoint | interface + NOT_AVAILABLE behaviour | yes | no caller in production | no | no |
+| Production mark / ledger backends | NOT_IMPLEMENTED (registry empty) | — | — | NOT_AVAILABLE | no |

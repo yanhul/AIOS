@@ -18,16 +18,18 @@ Schemas:
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
+import secrets
 import stat
 import time
 import weakref
 from dataclasses import dataclass
 
 from . import BLOCKED, UNKNOWN
-from .canonical import CanonicalError, canonical_bytes, digest
+from .canonical import CanonicalError, canonical_bytes, digest, sha256_hex
 from .signer import verify_signature
 
 SCHEMA = "aios.eea.trust_pin/v1"
@@ -63,7 +65,8 @@ def production_pin_ok(pin) -> bool:
     """Production requirement (verifier and Supervisor): verified by parse_v2 in this process, schema v2,
     independent high-water mark, fresh signed revocation list."""
     return is_verified_v2(pin) and getattr(pin, "schema", None) == SCHEMA_V2 \
-        and getattr(pin, "hwm_independent", False) is True and getattr(pin, "revocation_checked", False) is True
+        and getattr(pin, "hwm_independent", False) is True and getattr(pin, "revocation_checked", False) is True \
+        and getattr(pin, "revocation_min_sequence", None) == getattr(pin, "sequence", 0)
 
 
 def is_verified_v2(pin) -> bool:
@@ -88,6 +91,9 @@ class TrustPin:
     hwm_independent: bool = False
     previous_pin_digest: str | None = None
     revocation_checked: bool = False  # a fresh, authority-signed revocation list was checked
+    # G2: min_sequence of that list. Production requires it to equal ``sequence``: the authority's fresh
+    # signed statement names the current pin, so an older pin is refused even if the mark was restored.
+    revocation_min_sequence: int | None = None
 
 
 @dataclass(frozen=True)
@@ -104,46 +110,151 @@ class HwmError(RuntimeError):
 
 
 class FileHighWaterMark:
-    """Monotonic sequence store. Note: local disk HWM still requires external anti-rollback in production.
-    It lives on the verifier host and is restored together with it, so it is never ``independent``."""
+    """Monotonic sequence store on the verifier host. Restored together with that host, so it is never
+    ``independent`` and production refuses it; it still enforces the genesis and rotation rules.
+
+    G1: a missing mark is UNKNOWN, never first use. The mark is created or re-created only by
+    ``initialize`` from a threshold-signed ceremony (``trust_mark``). Updates are serialized with an
+    exclusive lock, written to a unique temp file, fsynced, renamed and the directory fsynced; any write
+    whose durability is uncertain raises UNKNOWN so the presented pin is not accepted."""
     independent = False
 
     def __init__(self, path: str):
         self.path = path
 
-    def check_and_advance(self, sequence: int, pin_digest: str, previous_pin_digest: str | None = None) -> None:
+    def _read(self):
+        """(raw bytes or None if absent, parsed state or None if unusable)."""
         try:
-            if os.path.exists(self.path):
-                with open(self.path, "r", encoding="utf-8") as fh:
-                    cur = json.load(fh)
-                prev_seq = cur["sequence"]
-                prev_dig = cur["pin_digest"]
-                if type(prev_seq) is not int or prev_seq < 1 or not isinstance(prev_dig, str):
-                    raise HwmError(UNKNOWN, "trust pin HWM state malformed")
-                if sequence < prev_seq:
-                    raise HwmError(BLOCKED, f"trust pin rollback detected (sequence {sequence} < {prev_seq})")
-                if sequence == prev_seq and pin_digest != prev_dig:
-                    raise HwmError(BLOCKED, f"trust pin equivocation at sequence {sequence}")
-                if sequence == prev_seq:
-                    return
-                if sequence > prev_seq + 1:
-                    raise HwmError(UNKNOWN, f"trust pin rotation gap ({prev_seq} -> {sequence}): chain unverifiable")
-                if previous_pin_digest != prev_dig:
-                    raise HwmError(BLOCKED, "trust pin rotation does not chain to the recorded pin")
-            parent = os.path.dirname(self.path) or "."
-            os.makedirs(parent, mode=0o700, exist_ok=True)
-            tmp = f"{self.path}.tmp-{os.getpid()}"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return None, None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+                raise HwmError(UNKNOWN, "trust pin HWM file not a private runner-owned regular file")
+            raw = os.read(fd, 65537)
+        finally:
+            os.close(fd)
+        try:
+            cur = json.loads(raw)
+            ok = isinstance(cur, dict) and set(cur) == {"sequence", "pin_digest", "ceremony_digest"} \
+                and type(cur["sequence"]) is int and cur["sequence"] >= 1 \
+                and isinstance(cur["pin_digest"], str) and _HEX64.match(cur["pin_digest"]) \
+                and isinstance(cur["ceremony_digest"], str) and _HEX64.match(cur["ceremony_digest"]) \
+                and raw == canonical_bytes(cur)
+        except (ValueError, TypeError, CanonicalError):
+            ok = False
+        return raw, (cur if ok else None)
+
+    def _lock(self):
+        parent = os.path.dirname(self.path) or "."
+        lfd = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_EX)
+        except OSError:
+            os.close(lfd)
+            raise
+        return lfd, parent
+
+    def _write(self, parent, state):
+        tmp = f"{self.path}.tmp-{os.getpid()}-{secrets.token_hex(6)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            data = canonical_bytes(state)
+            if os.write(fd, data) != len(data):
+                raise OSError("short write")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self.path)
+        dfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+    def initialize(self, ceremony_raw, *, ceremony_keys: dict, pin_authority_keys: dict, repository_id: int,
+                   environment: str, now: int | None = None) -> dict:
+        """Create (genesis) or re-seed (recovery) the mark from a verified ceremony. The ceremony record is
+        appended to ``<path>.audit`` before the mark is written. Raises HwmError."""
+        from .trust_mark import CeremonyError, verify_ceremony
+        now = int(time.time()) if now is None else now
+        lfd = None
+        try:
+            lfd, parent = self._lock()
+            raw, _ = self._read()
             try:
-                os.write(fd, canonical_bytes({"sequence": sequence, "pin_digest": pin_digest}))
-                os.fsync(fd)
+                c = verify_ceremony(ceremony_raw, ceremony_keys, pin_authority_keys=pin_authority_keys,
+                                    repository_id=repository_id, environment=environment, now=now,
+                                    mark_present=raw is not None,
+                                    current_mark_digest=None if raw is None else sha256_hex(raw))
+            except CeremonyError as exc:
+                raise HwmError(exc.status, str(exc)) from None
+            if self._ceremony_used(c["ceremony_id"], c["ceremony_digest"]):
+                raise HwmError(BLOCKED, f"ceremony {c['ceremony_id']} already applied (replay)")
+            afd = os.open(self.path + ".audit", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+                          | os.O_CLOEXEC, 0o600)
+            try:
+                line = canonical_bytes({"ceremony_id": c["ceremony_id"], "ceremony_digest": c["ceremony_digest"],
+                                        "action": c["action"], "sequence": c["sequence"],
+                                        "pin_digest": c["pin_digest"], "prior_mark_digest": c["prior_mark_digest"],
+                                        "applied_at": now}) + b"\n"
+                os.write(afd, line)
+                os.fsync(afd)
             finally:
-                os.close(fd)
-            os.replace(tmp, self.path)
+                os.close(afd)
+            self._write(parent, {"sequence": c["sequence"], "pin_digest": c["pin_digest"],
+                                 "ceremony_digest": c["ceremony_digest"]})
+            return c
         except HwmError:
             raise
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise HwmError(UNKNOWN, f"trust pin HWM unavailable: {exc}") from None
+        except (OSError, ValueError, TypeError, CanonicalError) as exc:
+            raise HwmError(UNKNOWN, f"trust pin HWM initialization outcome uncertain: {exc}") from None
+        finally:
+            if lfd is not None:
+                os.close(lfd)
+
+    def _ceremony_used(self, cid, cdig) -> bool:
+        try:
+            with open(self.path + ".audit", "rb") as fh:
+                for line in fh:
+                    rec = json.loads(line)
+                    if rec.get("ceremony_id") == cid or rec.get("ceremony_digest") == cdig:
+                        return True
+        except FileNotFoundError:
+            return False
+        return False
+
+    def check_and_advance(self, sequence: int, pin_digest: str, previous_pin_digest: str | None = None) -> None:
+        lfd = None
+        try:
+            lfd, parent = self._lock()
+            raw, cur = self._read()
+            if raw is None:
+                raise HwmError(UNKNOWN, "trust pin HWM missing: an absent mark is not first use; a genesis or "
+                                        "recovery ceremony is required")
+            if cur is None:
+                raise HwmError(UNKNOWN, "trust pin HWM state malformed")
+            prev_seq, prev_dig = cur["sequence"], cur["pin_digest"]
+            if sequence < prev_seq:
+                raise HwmError(BLOCKED, f"trust pin rollback detected (sequence {sequence} < {prev_seq})")
+            if sequence == prev_seq and pin_digest != prev_dig:
+                raise HwmError(BLOCKED, f"trust pin equivocation at sequence {sequence}")
+            if sequence == prev_seq:
+                return
+            if sequence > prev_seq + 1:
+                raise HwmError(UNKNOWN, f"trust pin rotation gap ({prev_seq} -> {sequence}): chain unverifiable")
+            if previous_pin_digest != prev_dig:
+                raise HwmError(BLOCKED, "trust pin rotation does not chain to the recorded pin")
+            self._write(parent, {"sequence": sequence, "pin_digest": pin_digest,
+                                 "ceremony_digest": cur["ceremony_digest"]})
+        except HwmError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, CanonicalError) as exc:
+            raise HwmError(UNKNOWN, f"trust pin HWM unavailable or write outcome uncertain: {exc}") from None
+        finally:
+            if lfd is not None:
+                os.close(lfd)
 
 
 def parse(raw: bytes | str, source: str) -> TrustPin:
@@ -190,7 +301,7 @@ def _check_revocations(raw, authority_keys, *, repository_id, environment, now_s
         return PinResult(BLOCKED, ("trust pin revoked by the revocation list",))
     if sequence < mins:
         return PinResult(BLOCKED, (f"trust pin sequence {sequence} below revocation minimum {mins}",))
-    return None
+    return mins
 
 
 def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
@@ -235,18 +346,22 @@ def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
     if i > now_s + CLOCK_SKEW_S:
         return PinResult(UNKNOWN, ("trust pin issued in the future",))
     pin_dig = digest(doc)
+    min_seq = None
     if revocations_raw is not None:
-        bad = _check_revocations(revocations_raw, authority_keys, repository_id=rid, environment=env, now_s=now_s,
-                                 pin_digest=pin_dig, sequence=seq)
-        if bad is not None:
-            return bad
+        min_seq = _check_revocations(revocations_raw, authority_keys, repository_id=rid, environment=env,
+                                     now_s=now_s, pin_digest=pin_dig, sequence=seq)
+        if isinstance(min_seq, PinResult):
+            return min_seq
     if hwm is not None:  # after every other check: a refused pin never advances the mark
         try:
             hwm.check_and_advance(seq, pin_dig, prev)
         except HwmError as exc:
             return PinResult(exc.status, (str(exc),))
+        except Exception as exc:  # noqa: BLE001 - any backend fault is an unverified mark, never acceptance
+            return PinResult(UNKNOWN, (f"trust pin HWM backend error: {type(exc).__name__}",))
     pin = TrustPin(rid, env, a, i, e, source, pin_dig, seq, tuple(rev), kid, SCHEMA_V2,
-                   hwm is not None and getattr(hwm, "independent", False) is True, prev, revocations_raw is not None)
+                   hwm is not None and getattr(hwm, "independent", False) is True, prev, revocations_raw is not None,
+                   min_seq)
     _VERIFIED_V2[id(pin)] = pin
     return PinResult(None, (), pin)
 

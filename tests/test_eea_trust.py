@@ -15,7 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from core.eea import ATTESTED, BLOCKED, UNKNOWN, runner_attestation, signing, trust_pin
-from core.eea.canonical import canonical_bytes, sha256_hex
+from core.eea.canonical import canonical_bytes, digest, sha256_hex
 from core.eea.ledger import NonceLedger
 from core.eea.signer import Signer, key_id_for
 from tests.test_eea_supervisor import _evidence, _run, pin_doc, pin_env, tpin
@@ -547,12 +547,45 @@ def sign_revocations(authority, *, repository_id, environment="eea-production", 
     return json.dumps({**body, "signature": sig})
 
 
+def sign_ceremony(approvers, *, repository_id, pin_digest, sequence=1, action="genesis",
+                  environment="eea-production", prior_mark_digest=None, ceremony_id=None, issued_at=None,
+                  expires_at=None):
+    """Throwaway-key mark ceremony for tests; never a production ceremony or a real approver."""
+    from core.eea import trust_mark
+    body = {"schema": trust_mark.CEREMONY_SCHEMA, "action": action, "repository_id": repository_id,
+            "environment": environment, "sequence": sequence, "pin_digest": pin_digest,
+            "prior_mark_digest": prior_mark_digest, "ceremony_id": ceremony_id or f"c-{os.urandom(4).hex()}",
+            "issued_at": NOW - 10 if issued_at is None else issued_at,
+            "expires_at": NOW + 1800 if expires_at is None else expires_at}
+    return json.dumps({**body, "approvals": [
+        {"key_id": s.key_id, "signature": s._key.sign(trust_mark.CEREMONY_DOMAIN + canonical_bytes(body)).hex()}
+        for s in approvers]})
+
+
+def ceremony_signers(n=2):
+    return [Signer(Ed25519PrivateKey.generate(), f"custodian-{i}") for i in range(n)]  # throwaway test keys
+
+
+def genesis_file_mark(hwm, pin_raw, authority_keys, repository_id, environment="eea-production", sequence=1):
+    """Seed a FileHighWaterMark through a threshold genesis ceremony (G1) signed by throwaway keys."""
+    signers = ceremony_signers()
+    dig = digest(json.loads(pin_raw))
+    hwm.initialize(sign_ceremony(signers, repository_id=repository_id, pin_digest=dig, sequence=sequence,
+                                 environment=environment),
+                   ceremony_keys={s.key_id: s.public_key_hex for s in signers}, pin_authority_keys=authority_keys,
+                   repository_id=repository_id, environment=environment, now=NOW)
+    return dig
+
+
 def v2_pin_for(repository_id, anchors_sha256, hwm=None, revocations=True):
     authority = Signer(Ed25519PrivateKey.generate(), "pin-authority")  # throwaway test key
-    r = trust_pin.parse_v2(sign_pin_v2(authority, repository_id=repository_id, anchors_sha256=anchors_sha256),
-                           "file", authority_keys={authority.key_id: authority.public_key_hex},
+    keys = {authority.key_id: authority.public_key_hex}
+    raw = sign_pin_v2(authority, repository_id=repository_id, anchors_sha256=anchors_sha256)
+    if isinstance(hwm, trust_pin.FileHighWaterMark):
+        genesis_file_mark(hwm, raw, keys, repository_id)
+    r = trust_pin.parse_v2(raw, "file", authority_keys=keys,
                            hwm=IndependentHwmDouble() if hwm is None else hwm, now=NOW, repository_id=repository_id,
-                           revocations_raw=sign_revocations(authority, repository_id=repository_id)
+                           revocations_raw=sign_revocations(authority, repository_id=repository_id, min_sequence=1)
                            if revocations else None)
     assert r.status is None, r
     return r.pin
