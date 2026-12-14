@@ -58,6 +58,9 @@ class TrustPin:
     revoked_anchors: tuple[str, ...] = ()
     authority_key_id: str | None = None
     schema: str = SCHEMA
+    # True only when parse_v2 checked the sequence against a high-water mark that declares itself
+    # independent of the verifier host (R1). Code cannot prove independence: it is deployment evidence.
+    hwm_independent: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,7 +77,9 @@ class HwmError(RuntimeError):
 
 
 class FileHighWaterMark:
-    """Monotonic sequence store. Note: local disk HWM still requires external anti-rollback in production."""
+    """Monotonic sequence store. Note: local disk HWM still requires external anti-rollback in production.
+    It lives on the verifier host and is restored together with it, so it is never ``independent``."""
+    independent = False
 
     def __init__(self, path: str):
         self.path = path
@@ -165,7 +170,8 @@ def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
             hwm.check_and_advance(seq, pin_dig)
         except HwmError as exc:
             return PinResult(exc.status, (str(exc),))
-    return PinResult(None, (), TrustPin(rid, env, a, i, e, source, pin_dig, seq, tuple(rev), kid, SCHEMA_V2))
+    return PinResult(None, (), TrustPin(rid, env, a, i, e, source, pin_dig, seq, tuple(rev), kid, SCHEMA_V2,
+                                        hwm is not None and getattr(hwm, "independent", False) is True))
 
 
 def _inside(path, roots):

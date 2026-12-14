@@ -371,7 +371,9 @@ def test_p0_3_nonce_ledger_storage_fault_and_corruption(vctx, tmp_path, monkeypa
     """P0-3: verify() must return UNKNOWN on storage OSError and BLOCKED on entry corruption, never crash."""
     p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
     d = _mk(tmp_path, "nl_fault")
-    nl = NonceLedger(str(d))
+    # same storage logic as NonceLedger; declares rollback protection only so the production gate is passed
+    from tests.test_eea_trust import RollbackProtectedLedgerDouble
+    nl = RollbackProtectedLedgerDouble(str(d))
     ev = _prod_ev(vctx, p, p.ra(), nonce="a" * 32)
     # Remove directory before verify -> UNKNOWN, no unhandled FileNotFoundError
     import shutil
@@ -381,7 +383,7 @@ def test_p0_3_nonce_ledger_storage_fault_and_corruption(vctx, tmp_path, monkeypa
 
     # Recreate ledger, corrupt an existing nonce entry -> BLOCKED
     d2 = _mk(tmp_path, "nl_corrupt")
-    nl2 = NonceLedger(str(d2))
+    nl2 = RollbackProtectedLedgerDouble(str(d2))
     (d2 / ev["nonce"]).write_bytes(b"tampered")
     v2 = _pv(vctx, p, ev, nonce_ledger=nl2)
     assert v2.status == BLOCKED and "corrupted" in v2.reasons[0], v2

@@ -213,3 +213,64 @@ See `docs/F7_EEA_NONCE_LEDGER_REMEDIATION.md`.
 | A5 | `trust_pin/v2` + `verify_v2`; production verifier refuses non-v2 pins | code + tests; no pin authority, not wired into `load` → production `UNKNOWN` |
 
 Overall remains **`BLOCKED`** for production; production status **`UNKNOWN`**.
+
+## I. Re-audit at `b348ab2` (A2/A4/A5 against the rewritten code)
+
+`b348ab2` (pushed by the repository owner) replaced the hash-chained ledger with one content-checked file
+per nonce and `trust_pin.verify_v2` with `parse_v2` + `FileHighWaterMark`. Findings below are from the new
+code; details and the CI root cause are in `docs/F7_EEA_SECURITY_REMEDIATION.md` (follow-up section).
+
+### Flow (current)
+
+`Authorization (signer ledgers) → evidence nonce consume (NonceLedger, local dir, flock + O_EXCL link) →
+[no HWM for nonces] → verify(): pin v2 gate, baseline, runner statement, replay checks → consume → Verdict`
+
+| Question | Answer (evidence) |
+|---|---|
+| Where does the verifier run / who owns the ledger? | Nowhere defined: `verify()` is a library; no service or entrypoint constructs the verifier ledger (`grep NonceLedger(` in `core/`, `scripts/`: Supervisor statement ledger only) |
+| Ledger backend | local directory, one file per nonce, content `{"nonce","digest"}` checked → corruption/symlink `BLOCKED`, I/O `UNKNOWN` |
+| Two verifiers, same nonce | one winner (flock + `link()`; `test_a1_concurrent_processes_exactly_one_winner`, 96 consumers) — same host/filesystem only |
+| Ledger rollback / deletion / restore | **undetectable locally** (`test_a1_local_limit_...`); production refuses the ledger because `rollback_protected = False` (R1 fix) |
+| Ledger and HWM rolled back together | no nonce HWM exists; pin HWM is `FileHighWaterMark` on the verifier host → restored together → `independent = False` → production refuses it |
+| HWM unavailable | pin: `HwmError(UNKNOWN)`; nonce: n/a |
+| Uncertain commit | local `link()` is the commit point; storage errors → `UNKNOWN`; no remote backend to be uncertain about |
+
+### Component status
+
+| Component | Status |
+|---|---|
+| Verifier service | NOT_IMPLEMENTED |
+| Durable nonce ledger | IMPLEMENTED (local) / TESTED / not INFRASTRUCTURE_VERIFIED; not rollback-resistant |
+| Independent HWM | NOT_IMPLEMENTED (only `FileHighWaterMark`, not independent; `IndependentHwmDouble` is a test double) |
+| Independent trust administrator | BLOCKED (single personal owner/admin; no separate custodian) |
+| Trust pin v2 integration | NOT_INTEGRATED (verifier refuses non-v2 / non-independent pins; Supervisor `load()` has no authority keys or HWM; no production entrypoint supplies them) |
+| KMS/HSM | NOT_AVAILABLE |
+| Infrastructure attestation authority | NOT_AVAILABLE |
+| TPM/CVM evidence | NOT_AVAILABLE |
+
+### A4 threat model (single account controls repository and trust configuration)
+
+That account can: change `eea/trust_anchors.json` via PR (ruleset requires a PR and checks, but it is the
+only approver), set environment variables/secrets, edit rulesets, and — if it held the pin authority key —
+sign a v2 pin and revocation. Therefore no pin it provides can be an independent trust anchor. Minimum
+model: pin authority key in KMS/HSM under a custodian who is not a repository admin; two-person approval
+for pin signing, rotation and revocation; authority public key delivered to the verifier out of band;
+append-only audit of every pin; recovery = custodian-signed revocation with higher sequence plus HWM
+re-seed. Code enforces only the cryptographic part (unknown key → UNKNOWN, bad signature → BLOCKED;
+`test_a4_*`); independence and approvals cannot be tested in code. **A4 = BLOCKED.**
+
+### A5 checks
+
+| Requirement | Result |
+|---|---|
+| Production refuses v1 | yes (R1 fix; `test_r1_production_refuses_v1_pin`) |
+| v2 cannot be bypassed | verifier gate yes; a caller can still hand `verify()` any `TrustPin` object it constructs (library API; needs the service boundary of A2) |
+| No fallback when v2 fails | `load()` routes v2 schema to `parse_v2`; with no keys → UNKNOWN, no v1 retry; `require_v2` refuses v1 |
+| HWM unavailable → UNKNOWN | yes |
+| Rollback / equivocation → BLOCKED | yes (with a mark) |
+| Bad signature → BLOCKED; unknown authority → UNKNOWN | yes |
+| Previous-pin digest | **not in the b348ab2 schema** (rotation chaining relies on sequence + HWM only) — gap, not exploitable without the authority key |
+| Revocation | `revoked_anchors` inside the new pin only; an old unexpired pin is stopped only by the HWM (no separate signed revocation list) — gap |
+| Test double reachable in production | no (`test_r1_no_test_double_reachable_from_core`) |
+
+Overall: **BLOCKED** for production; production **UNKNOWN**.

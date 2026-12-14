@@ -144,6 +144,10 @@ class NonceLedger:
     corruption or symlink substitution is detected and fails closed with LedgerError.
     """
 
+    # A local directory cannot detect a consistent snapshot/backup restore or entry deletion (R1): never
+    # rollback-protected. A production verifier requires a ledger backend that is; none exists yet.
+    rollback_protected = False
+
     def __init__(self, path, forbidden_roots=()):
         _check_dir(path, forbidden_roots)
         self.path = path

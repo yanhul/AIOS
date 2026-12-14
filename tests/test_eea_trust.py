@@ -491,6 +491,51 @@ def test_supervisor_refuses_external_signer_not_pinned_by_anchors(repo, launches
 
 # ------------------------------------------------------------------ audit regression: runner attestation is re-verified
 
+class IndependentHwmDouble:
+    """TEST DOUBLE ONLY: in-memory sequence mark that *declares* independence so the production path can be
+    exercised. Not durable, not independent of anything; never a production high-water mark."""
+    independent = True
+
+    def __init__(self):
+        self.state, self.fail = None, None
+
+    def check_and_advance(self, sequence, pin_digest):
+        if self.fail:
+            raise trust_pin.HwmError(UNKNOWN, f"trust pin HWM unavailable: {self.fail}")
+        if self.state is not None:
+            seq, dig = self.state
+            if sequence < seq:
+                raise trust_pin.HwmError(BLOCKED, f"trust pin rollback detected (sequence {sequence} < {seq})")
+            if sequence == seq and pin_digest != dig:
+                raise trust_pin.HwmError(BLOCKED, f"trust pin equivocation at sequence {sequence}")
+        self.state = (sequence, pin_digest)
+
+
+class RollbackProtectedLedgerDouble(NonceLedger):
+    """TEST DOUBLE ONLY: a local NonceLedger that *declares* rollback protection so the production path
+    can be exercised. A local directory is not rollback-protected; no production verifier may use it."""
+    rollback_protected = True
+
+
+def sign_pin_v2(authority, *, repository_id, anchors_sha256, sequence=1, environment="eea-production",
+                revoked=(), issued_at=None, expires_at=None):
+    """Throwaway-authority v2 pin for tests; never a production pin."""
+    body = {"schema": trust_pin.SCHEMA_V2, "repository_id": repository_id, "environment": environment,
+            "anchors_sha256": anchors_sha256, "sequence": sequence, "revoked_anchors": list(revoked),
+            "issued_at": NOW - 10 if issued_at is None else issued_at,
+            "expires_at": NOW + 3600 if expires_at is None else expires_at, "authority_key_id": authority.key_id}
+    return json.dumps({**body, "signature": authority._key.sign(trust_pin.PIN_DOMAIN_V2 + canonical_bytes(body)).hex()})
+
+
+def v2_pin_for(repository_id, anchors_sha256, hwm=None):
+    authority = Signer(Ed25519PrivateKey.generate(), "pin-authority")  # throwaway test key
+    r = trust_pin.parse_v2(sign_pin_v2(authority, repository_id=repository_id, anchors_sha256=anchors_sha256),
+                           "file", authority_keys={authority.key_id: authority.public_key_hex},
+                           hwm=IndependentHwmDouble() if hwm is None else hwm, now=NOW, repository_id=repository_id)
+    assert r.status is None, r
+    return r.pin
+
+
 def _prod_ra_ctx(vctx, tmp_path, monkeypatch):
     """Production verifier context built from the fixture repository: a test pin naming eea-production,
     a verifier-computed baseline, a throwaway infrastructure key. None of it is a production credential."""
@@ -499,7 +544,10 @@ def _prod_ra_ctx(vctx, tmp_path, monkeypatch):
     monkeypatch.setattr("core.eea.verify.is_production_custody", lambda c: True)  # stands in for KMS custody only
     monkeypatch.setattr(runner_attestation, "_controllers", lambda root: ["cpu", "memory", "pids"])
     infra = Signer(Ed25519PrivateKey.generate(), "infra")  # throwaway test key, not an infrastructure key
-    pin = tpin(vctx.repo.pin, environment="eea-production")
+    pin = v2_pin_for(vctx.req["repository_id"], vctx.repo.pin)
+    pnl = tmp_path / f"pnl-{os.urandom(3).hex()}"
+    pnl.mkdir(mode=0o700)
+    vctx.nonces = RollbackProtectedLedgerDouble(str(pnl))  # test double, see class docstring
     anchors = dataclasses.replace(load_trust_anchors(vctx.repo.git_dir, vctx.repo.base, pin=pin),
                                   runner_keys={infra.key_id: infra.public_key_hex})
     base = bl.compute(vctx.repo.git_dir, vctx.repo.base, anchors)

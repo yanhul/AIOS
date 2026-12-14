@@ -26,6 +26,7 @@ from . import (
     STATUSES,
     UNKNOWN,
     runner_attestation,
+    trust_pin,
 )
 from .baseline import Baseline, locked_digest
 from .baseline import compare as compare_baseline
@@ -132,6 +133,9 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return _u(f"trust pin environment {pin.environment!r} is not {PRODUCTION_ENVIRONMENT!r}")
         if evidence["environment"] != pin.environment:
             return _b("evidence environment differs from the trust pin environment (substitution)")
+        # R1 (A5): only a signed v2 pin whose sequence was checked against an independent high-water mark
+        if getattr(pin, "schema", None) != trust_pin.SCHEMA_V2 or getattr(pin, "hwm_independent", False) is not True:
+            return _u("trust pin is not a signed v2 pin checked against an independent high-water mark")
         # R3: every baseline digest is computed by the verifier itself (baseline.compute), never taken from
         # the request; the caller cannot weaken it by omitting or editing request fields.
         if not isinstance(baseline, Baseline):
@@ -159,6 +163,9 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         # (and the same runner statement) would verify as ATTESTED any number of times.
         if nonce_ledger is None:
             return _u("production verification requires a durable nonce ledger (replay protection unavailable)")
+        # R1 (A1): a ledger that can be rolled back with its storage cannot exclude replay
+        if getattr(nonce_ledger, "rollback_protected", False) is not True:
+            return _u("nonce ledger is not rollback-protected: replay after storage rollback cannot be excluded")
         ra_nonce = "ra-" + ra["statement"]["nonce"]
         try:
             if nonce_ledger.consumed(ra_nonce):

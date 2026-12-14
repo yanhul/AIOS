@@ -3,8 +3,8 @@
 - **Target PR:** `#198` (`claude/exciting-lamport-b77ibt`, Draft)
 - **Authorized Starting HEAD:** `fa2227b35ea81338f6591a0ba0a5f45e355c326c`
 - **Base `main`:** `e0eabdd148012f74e206dbfd948b66304de4d4f1` (untouched)
-- **PR `#197`:** `fa4ba72760f6b2bd968652984c3edec2c4` (untouched)
-- **Reference Review:** `docs/F7_EEA_PRE_PRODUCTION_SECURITY_REVIEW.md`
+- **PR `#197`:** `fa4ba72760f6b7e365b2bd968652984c3edec2c4` (corrected; the earlier value was not a valid SHA) (untouched)
+- **Reference Review:** `docs/F7_EEA_PRE_PRODUCTION_SECURITY_REVIEW.md` — **broken reference**: this file does not exist in the repository at `b348ab2` or in any commit on this branch (`git log --all -- <path>` is empty; no submodule). Its content is not reconstructed here; the review must be committed by its author or the reference removed.
 
 ---
 
@@ -98,3 +98,49 @@
 3. **CI Integration Status:** Pending verification against GitHub Actions check runs on the pushed commit.
 4. **External Production Dependency Status:** `UNMET` (P0-1: empty `eea/trust_anchors.json`, no provisioned KMS/HSM signer, no independent authorizer, no external `runner_attestation/v3` authority, no external replicated nonce/HWM store).
 5. **Production Trust Status:** `UNKNOWN` (cannot leave `UNKNOWN` until P0-1 external dependencies are provisioned and verified).
+
+
+---
+
+## Follow-up at `b348ab2` (rebaseline, CI failure, production gates)
+
+### Full-suite failures at `b348ab2` (runs 49237989731 job 151477566054, 49237989704 job 151477381448)
+
+Both jobs ran `python -m pytest -q` and exited **2** with the same collection error:
+`ImportError: cannot import name 'MemoryHighWaterMark' from 'tests.test_eea_trust'` while importing
+`tests/test_eea_ledger_rollback_pin_v2.py`. Root cause: `b348ab2` removed `MemoryHighWaterMark`,
+`sign_pin_v2`, `sign_revocations` and `v2_pin_for` from `tests/test_eea_trust.py` (and the APIs they
+exercised: hash-chained ledger, `trust_pin.verify_v2`) but left the importing test file. Classification:
+**test regression** (stale test module after an API rewrite); not flaky, not environment. Reproduced
+locally on `b348ab2`: same command, same error, exit 2. Fix: the test module was ported to the
+`b348ab2` API (`parse_v2`, `HwmError`, `check_and_advance`, per-file ledger) — properties the new code
+still provides are asserted directly; properties it no longer provides locally (deleted entry / snapshot
+restore) are asserted at the production verifier (R1). Status: **CLOSED** (locally; CI below).
+
+### R1 — production gates removed by `b348ab2` (P0, regression)
+
+* **Root cause:** `b348ab2` deleted the production checks that required (a) a rollback-protected nonce
+  ledger and (b) a trust pin that is a signed v2 pin checked against an independent high-water mark,
+  while `trust_pin.load` (used by the Supervisor) and `verify()` still accepted v1 pins.
+* **Reproducer on `b348ab2`:** production `verify()` with a v1 pin and a local `NonceLedger` → `ATTESTED`;
+  after deleting the two ledger entries the same evidence → `ATTESTED` again (replay).
+  `tests/test_eea_ledger_rollback_pin_v2.py::test_r1_*`: 4 of 5 fail on `b348ab2` core, all pass after the fix.
+* **Fix (minimal):** `TrustPin.hwm_independent` (set by `parse_v2` only when the mark declares
+  `independent`); `FileHighWaterMark.independent = False`; `NonceLedger.rollback_protected = False`;
+  production `verify()` returns `UNKNOWN` unless the pin schema is v2 with `hwm_independent` and the
+  nonce ledger is `rollback_protected`. No test double is reachable from `core/` (asserted).
+* **Close criteria:** tests pass; a production deployment supplies a real independent mark and a
+  rollback-resistant ledger backend (neither exists).
+
+### Status
+
+| Item | Status |
+|---|---|
+| Full-suite failure 1 (job 151477566054) | CLOSED (pending CI on the fix commit) |
+| Full-suite failure 2 (job 151477381448) | CLOSED (same root cause) |
+| R1 production gates | CLOSED in code |
+| A2 verifier service / durable ledger / independent HWM | NOT_IMPLEMENTED |
+| A4 independent trust administrator | BLOCKED |
+| A5 trust pin v2 integration | NOT_INTEGRATED (verifier gate enforced; Supervisor `load()` is called without authority keys, so a v2 pin yields UNKNOWN there; no production verifier entrypoint passes authority keys + independent HWM) |
+
+Production: **UNKNOWN**.
