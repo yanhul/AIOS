@@ -110,8 +110,9 @@ def _out(rec):
     return rec["stdout"]["retained"].decode("utf-8", "replace")
 
 
-def _complete(rec):
+def _complete(rec, timeout_expected=False):
     assert rec["status"] is None, rec["reasons"]
+    assert bool(rec.get("timed_out")) == timeout_expected, "unit hit the wall-clock timeout"
     assert rec["leftover"] == [], f"host processes still use the unit ids: {rec['leftover']}"
 
 
@@ -243,7 +244,7 @@ def test_signing_key_and_evidence_unreachable(env, tmp_path):
             import os, errno
             found = []
             for root, dirs, files in os.walk("/"):
-                if root.startswith(("/proc", "/usr", "/sys", "/dev")):
+                if root.startswith(("/proc", "/usr", "/sys", "/dev", {PY_PREFIX!r})):
                     dirs[:] = []; continue
                 for f in files:
                     try:
@@ -479,7 +480,7 @@ def test_memory_exhaustion_oom_kill_inside_unit(env, deleg):
 def test_cpu_spin_timeout_and_throttle(env, deleg):
     t0 = time.monotonic()
     rec = _run(env, "while True: pass", deleg=deleg, timeout_s=3)
-    _complete(rec)
+    _complete(rec, timeout_expected=True)
     assert rec["timed_out"] and sandbox.termination_outcome(rec) == "timeout"
     assert time.monotonic() - t0 < 30
     assert rec["init_report"]["signal"] == signal.SIGKILL

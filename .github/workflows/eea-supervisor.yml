@@ -47,11 +47,11 @@ jobs:
       - name: Executable capability selftest (PASS/FAIL/UNKNOWN, retained)
         run: |
           set +e
-          sudo -E env "PATH=$PATH" "$(command -v python)" scripts/eea_capability_probe.py --work-root /var/tmp/eea-ci | tee eea-capability.json
+          sudo env "PATH=$PATH" $(env | grep '^AIOS_EEA_') "$(command -v python)" scripts/eea_capability_probe.py --work-root /var/tmp/eea-ci | tee eea-capability.json
           echo "selftest exit=${PIPESTATUS[0]}"
       - name: Sandbox and end-to-end tests as root on the delegated subtree (skip = failure)
         run: |
-          sudo -E env "PATH=$PATH" AIOS_REQUIRE_OS_SANDBOX=1 "$(command -v python)" -m pytest -q -rs -p no:cacheprovider \
+          sudo env "PATH=$PATH" $(env | grep '^AIOS_EEA_') AIOS_REQUIRE_OS_SANDBOX=1 "$(command -v python)" -m pytest -q -rs -p no:cacheprovider \
             tests/test_eea_sandbox.py tests/test_eea_supervisor.py
       - name: Supervisor reproducer on this PR (must not be 0)
         if: github.event_name == 'pull_request'
