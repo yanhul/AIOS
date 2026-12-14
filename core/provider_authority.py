@@ -26,6 +26,10 @@ from .effect_authority import (
 )
 
 PROVIDER_SIGNING_KEYS_ENV = "AIOS_PROVIDER_SIGNING_KEYS"
+# F3: names an inherited one-shot pipe (POSIX fd or "handle:<n>" on Windows);
+# never carries key material itself.
+PROVIDER_SIGNING_GRANT_FD_ENV = "AIOS_PROVIDER_SIGNING_GRANT_FD"
+_MAX_GRANT_READ = 65536
 DEFAULT_RECEIPT_TTL_SECONDS = 300
 
 
@@ -73,6 +77,43 @@ def grant_provider_signing_key(provider: str, *, authorized_providers, environ=N
     return ProviderSigningKeyGrant(provider, secret)
 
 
+def consume_inherited_provider_signing_keys():
+    """Read the one-shot grant pipe passed by run_bounded, then close and forget it.
+
+    Call before spawning any descendant: until consumed, a descendant that is
+    explicitly given inherited fds/handles could read it. Returns ``None`` when
+    no grant was delivered.
+    """
+    raw = os.environ.pop(PROVIDER_SIGNING_GRANT_FD_ENV, None)
+    if raw is None:
+        return None
+    if raw.startswith("handle:"):
+        if os.name != "nt":
+            raise ValueError("Windows grant handle on non-Windows platform")
+        import msvcrt
+
+        fd = msvcrt.open_osfhandle(int(raw[len("handle:"):]), os.O_RDONLY)
+    else:
+        fd = int(raw)
+    chunks, total = [], 0
+    with os.fdopen(fd, "rb", closefd=True) as stream:
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_GRANT_READ:
+                raise ValueError("provider signing grant too large")
+            chunks.append(chunk)
+    try:
+        keys = json.loads(b"".join(chunks).decode("utf-8"))
+    except ValueError as exc:
+        raise ValueError("inherited provider signing grant is not valid JSON") from exc
+    if not isinstance(keys, dict) or len(keys) != 1:
+        raise ValueError("inherited provider signing grant must name exactly one provider")
+    return keys
+
+
 class ProviderReceiptSigner:
     def __init__(self, provider: str, secret: str, ttl_seconds: float = DEFAULT_RECEIPT_TTL_SECONDS):
         if not isinstance(provider, str) or not provider.strip():
@@ -89,12 +130,21 @@ class ProviderReceiptSigner:
     def from_env(cls, provider: str, environ=None):
         raw = (os.environ if environ is None else environ).get(PROVIDER_SIGNING_KEYS_ENV)
         if not raw:
-            return None
+            # F3: a provider child spawned by run_bounded receives its grant over
+            # a one-shot pipe instead of the environment.
+            return cls.from_inherited_grant(provider) if environ is None else None
         try:
             keys = json.loads(raw)
         except ValueError as exc:
             raise ValueError(f"{PROVIDER_SIGNING_KEYS_ENV} is not valid JSON") from exc
         if not isinstance(keys, dict) or provider not in keys:
+            return None
+        return cls(provider, keys[provider])
+
+    @classmethod
+    def from_inherited_grant(cls, provider: str):
+        keys = consume_inherited_provider_signing_keys()
+        if not keys or provider not in keys:
             return None
         return cls(provider, keys[provider])
 
@@ -132,4 +182,5 @@ def authenticate_receipt(receipt, effect: dict, signer: ProviderReceiptSigner | 
     return dataclasses.replace(receipt, authentication=auth)
 
 
-__all__ = ["ProviderReceiptSigner", "ProviderSigningKeyGrant", "grant_provider_signing_key", "authenticate_receipt", "PROVIDER_SIGNING_KEYS_ENV"]
+__all__ = ["ProviderReceiptSigner", "ProviderSigningKeyGrant", "grant_provider_signing_key", "authenticate_receipt",
+           "consume_inherited_provider_signing_keys", "PROVIDER_SIGNING_GRANT_FD_ENV", "PROVIDER_SIGNING_KEYS_ENV"]

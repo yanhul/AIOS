@@ -44,7 +44,9 @@ from typing import Mapping, Sequence
 _CHUNK = 64 * 1024
 
 from core.process_env import child_process_environment
-from core.provider_authority import ProviderSigningKeyGrant, PROVIDER_SIGNING_KEYS_ENV
+from core.provider_authority import (
+    PROVIDER_SIGNING_GRANT_FD_ENV, PROVIDER_SIGNING_KEYS_ENV, ProviderSigningKeyGrant,
+)
 
 CLEANUP_CONFIRMED = "CLEANUP_CONFIRMED"
 CLEANUP_UNKNOWN = "CLEANUP_UNKNOWN"
@@ -348,6 +350,37 @@ def _windows_cleanup(proc: subprocess.Popen, job: _WindowsJob, grace: float) -> 
 
 # --- Public API ------------------------------------------------------------
 
+_MAX_GRANT_BYTES = 4096
+
+
+def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
+    """Fill a pipe with the grant and arrange for only its read end to reach the child."""
+    if len(payload) > _MAX_GRANT_BYTES:
+        raise ValueError("provider signing grant too large for one-shot pipe delivery")
+    read_fd, write_fd = os.pipe()
+    try:
+        written = 0
+        while written < len(payload):
+            written += os.write(write_fd, payload[written:])
+    except BaseException:
+        os.close(read_fd)
+        raise
+    finally:
+        os.close(write_fd)
+    if os.name == "nt":
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(read_fd)
+        os.set_handle_inheritable(handle, True)
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.lpAttributeList = {"handle_list": [handle]}
+        popen_extra["startupinfo"] = startupinfo
+        popen_extra["close_fds"] = True
+        return read_fd, f"handle:{handle}"
+    popen_extra["pass_fds"] = (read_fd,)
+    return read_fd, str(read_fd)
+
+
 def _popen_kwargs() -> dict:
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | 0x00000004  # CREATE_SUSPENDED
@@ -405,11 +438,23 @@ def run_bounded(
     if provider_signing_grant is not None:
         if not isinstance(provider_signing_grant, ProviderSigningKeyGrant):
             raise TypeError("provider_signing_grant must be a ProviderSigningKeyGrant")
-        # Never copy the parent keyring: serialize only the exact granted provider.
-        child_env[PROVIDER_SIGNING_KEYS_ENV] = json.dumps(
+        # F3: never put the secret in the child's environment (inherited by every
+        # descendant). Deliver exactly the granted provider over a one-shot pipe;
+        # the child consumes it with consume_inherited_provider_signing_keys().
+        grant_payload = json.dumps(
             {provider_signing_grant.provider: provider_signing_grant.secret},
             separators=(",", ":"),
-        )
+        ).encode("utf-8")
+    else:
+        grant_payload = None
+    child_env.pop(PROVIDER_SIGNING_KEYS_ENV, None)
+    child_env.pop(PROVIDER_SIGNING_GRANT_FD_ENV, None)
+
+    popen_extra = _popen_kwargs()
+    grant_read_fd = None
+    if grant_payload is not None:
+        grant_read_fd, child_env[PROVIDER_SIGNING_GRANT_FD_ENV] = _prepare_grant_pipe(
+            grant_payload, popen_extra)
 
     job = _WindowsJob() if os.name == "nt" else None
     try:
@@ -421,12 +466,15 @@ def run_bounded(
             cwd=cwd,
             env=child_env,
             shell=False,
-            **_popen_kwargs(),
+            **popen_extra,
         )
     except BaseException:
         if job is not None:
             job.close()
         raise
+    finally:
+        if grant_read_fd is not None:
+            os.close(grant_read_fd)
     if job is not None:
         try:
             job.assign_and_resume(proc)
