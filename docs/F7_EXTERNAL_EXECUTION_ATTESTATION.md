@@ -163,8 +163,8 @@ relative to the runner-delegated cgroup-v2 directory `D`):
 D/                         # delegated root; no processes may remain here
 └── eea/                   # Supervisor-created internal node; no processes
     └── units/             # internal node; no processes
-        ├── <unit-id>/     # execution cgroup; eea-init and all descendants
-        └── <unit-id>/     # next isolated execution cgroup
+        ├── <unit-a>/     # execution cgroup; eea-init and all descendants
+        └── <unit-b>/     # next isolated execution cgroup
 ```
 
 The Supervisor itself runs outside `D` (for example, in the runner's parent or a
@@ -193,7 +193,7 @@ After the unit, `pids.events`, `memory.events` (`max`, `oom`, `oom_kill`) and
 `cpu.stat` are recorded as before/after deltas. `memory.oom.group` must read back as
 `0`, so an OOM event does not intentionally kill the trusted init along with the
 candidate. `memory.events:max` alone is not classified as an OOM kill; the
-`oom_kill` counter must increase. When the Supervisor observes an `oom_kill` delta,
+`oom_kill` counter must increase. When the Supervisor observes an `oom_kill` delta during candidate execution,
 it sends the init a bounded stop request so the init terminates the remainder of the
 unit and reports the observed lifecycle. If the init itself is killed or no report
 can be obtained, the unit is `UNKNOWN`.
@@ -203,7 +203,10 @@ Every unit also runs with:
 - A PID namespace whose PID 1 is the trusted init (section 5.3); when it exits, the
   kernel kills every process left in the namespace.
 - A wall-clock timeout enforced by the Supervisor.
-- For timeout, a `pids.events:max` increase, or a `memory.events:oom_kill` increase,
+- Immediately before candidate launch, the Supervisor snapshots the unit's
+  `pids.events` and `memory.events` counters after the trusted probe; only deltas
+  after that snapshot can be attributed to candidate execution. For timeout, a
+  positive `pids.events:max` delta, or a positive `memory.events:oom_kill` delta,
   the Supervisor sends a bounded stop request over the init's private control pipe.
   The init kills every process in its PID namespace except itself, reaps them, reports
   the observed child status and exits. `memory.events:max` alone does not trigger an
