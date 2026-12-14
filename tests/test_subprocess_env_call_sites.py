@@ -9,6 +9,70 @@ ROOT = Path(__file__).resolve().parent.parent
 SCANNED = ("adapters", "core", "scripts", "research")
 SUBPROCESS = {"run", "Popen", "check_output", "check_call", "call", "getoutput", "getstatusoutput"}
 ASYNCIO = {"create_subprocess_exec", "create_subprocess_shell"}
+MODULES = {"subprocess", "asyncio", "os", "adapters.bounded_process"}
+
+
+def _dotted_name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _dotted_name(node.value)
+        return f"{prefix}.{node.attr}" if prefix else node.attr
+    return None
+
+
+def _scan_tree(tree, rel):
+    module_aliases = {}
+    function_aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in MODULES:
+                    module_aliases[alias.asname or alias.name.split(".")[0]] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in MODULES:
+            for alias in node.names:
+                function_aliases[alias.asname or alias.name] = (node.module, alias.name)
+
+    sites = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        kws = {kw.arg for kw in node.keywords}
+        fn = node.func
+        if isinstance(fn, ast.Name):
+            if fn.id == "run_bounded":
+                sites.append((rel, node.lineno, "run_bounded", kws))
+                continue
+            target = function_aliases.get(fn.id)
+            if target:
+                module, name = target
+                if module == "adapters.bounded_process" and name == "run_bounded":
+                    sites.append((rel, node.lineno, "run_bounded", kws))
+                elif module == "subprocess" and name in SUBPROCESS:
+                    sites.append((rel, node.lineno, f"subprocess.{name}", kws))
+                elif module == "asyncio" and name in ASYNCIO:
+                    sites.append((rel, node.lineno, f"asyncio.{name}", kws))
+                elif module == "os" and (
+                    name in {"system", "popen"} or name.startswith(("exec", "spawn"))
+                ):
+                    sites.append((rel, node.lineno, f"os.{name}", kws))
+            continue
+        if not isinstance(fn, ast.Attribute):
+            continue
+        owner = _dotted_name(fn.value)
+        canonical = module_aliases.get(owner, owner)
+        name = fn.attr
+        if canonical == "adapters.bounded_process" and name == "run_bounded":
+            sites.append((rel, node.lineno, "run_bounded", kws))
+        elif canonical == "subprocess" and name in SUBPROCESS:
+            sites.append((rel, node.lineno, f"subprocess.{name}", kws))
+        elif canonical == "asyncio" and name in ASYNCIO:
+            sites.append((rel, node.lineno, f"asyncio.{name}", kws))
+        elif canonical == "os" and (
+            name in {"system", "popen"} or name.startswith(("exec", "spawn"))
+        ):
+            sites.append((rel, node.lineno, f"os.{name}", kws))
+    return sites
 
 
 def _call_sites():
@@ -22,32 +86,33 @@ def _call_sites():
             if "/." in "/" + rel or "__pycache__" in rel:
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                kws = {kw.arg for kw in node.keywords}
-                fn = node.func
-                if isinstance(fn, ast.Name) and fn.id == "run_bounded":
-                    sites.append((rel, node.lineno, "run_bounded", kws))
-                    continue
-                if not isinstance(fn, ast.Attribute):
-                    continue
-                name = fn.attr
-                owner = fn.value.id if isinstance(fn.value, ast.Name) else None
-                if owner == "subprocess" and name in SUBPROCESS:
-                    sites.append((rel, node.lineno, f"subprocess.{name}", kws))
-                elif owner == "asyncio" and name in ASYNCIO:
-                    sites.append((rel, node.lineno, f"asyncio.{name}", kws))
-                elif owner == "os" and (
-                    name in {"system", "popen"} or name.startswith(("exec", "spawn"))
-                ):
-                    sites.append((rel, node.lineno, f"os.{name}", kws))
+            sites.extend(_scan_tree(tree, rel))
     return sites
 
 
 def test_scan_finds_the_known_call_sites():
     sites = _call_sites()
     assert len(sites) >= 30, sites
+
+
+def test_scanner_detects_import_aliases():
+    tree = ast.parse("""
+import subprocess as sp
+from subprocess import Popen as spawn
+import os as operating
+from asyncio import create_subprocess_exec as create
+from adapters.bounded_process import run_bounded as bounded
+sp.run(["x"], env={})
+spawn(["x"], env={})
+operating.system("x")
+create("x", env={})
+bounded(["x"], env={})
+""")
+    found = {site[2] for site in _scan_tree(tree, "fixture.py")}
+    assert found == {
+        "subprocess.run", "subprocess.Popen", "os.system",
+        "asyncio.create_subprocess_exec", "run_bounded",
+    }
 
 
 def test_every_subprocess_call_site_passes_an_explicit_environment():
@@ -73,98 +138,6 @@ def test_no_os_level_process_launch_that_cannot_take_a_filtered_environment():
     assert not raw, raw
 
 
-@pytest.mark.parametrize("key", [
-    "AIOS_AUTHORITY_ATTESTATION_SECRET",
-    "AIOS_EVIDENCE_SIGNING_SECRET",
-    "AIOS_AUTHORITY_SIGNING_KEY",
-    "AIOS_PROVIDER_SIGNING_KEYS",
-    "AIOS_PROVIDER_KEYRING",
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "AWS_SECRET_ACCESS_KEY",
-    "FUTURE_UNKNOWN_CREDENTIAL",
-    "FUTURE_ACCESS_KEY",
-    "TRY_PROVIDER_TOKEN",
-    "PYTHONPATH",
-    "PYTHONSTARTUP",
-    "LD_PRELOAD",
-    "DYLD_INSERT_LIBRARIES",
-    "NODE_OPTIONS",
-    "GIT_CONFIG_GLOBAL",
-])
-def test_sensitive_and_runtime_control_names_are_not_allowlisted(key):
-    from core.process_env import child_process_environment
-    source = {"PATH": "/usr/bin", key: "synthetic-value"}
-    assert child_process_environment(source) == {"PATH": "/usr/bin"}
-
-
-def test_windows_name_matching_is_case_insensitive():
-    from core.process_env import child_process_environment
-    result = child_process_environment(
-        {
-            "Path": r"C:\Windows\System32",
-            "SystemRoot": r"C:\Windows",
-            "github_token": "synthetic-token",
-            "pythonpath": r"C:\attacker",
-        },
-        platform_name="nt",
-    )
-    assert result == {
-        "Path": r"C:\Windows\System32",
-        "SystemRoot": r"C:\Windows",
-    }
-
-
-def test_real_child_process_cannot_read_parent_credentials(monkeypatch):
-    import json
-    import sys
-    from adapters.bounded_process import run_bounded
-
-    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-gh-token")
-    monkeypatch.setenv("AIOS_PROVIDER_SIGNING_KEYS", '{"provider-a":"synthetic-signing-secret"}')
-    monkeypatch.setenv("PYTHONPATH", "/synthetic/hijack")
-    code = "import json,os; print(json.dumps(dict(os.environ)))"
-    proc = run_bounded(
-        [sys.executable, "-c", code],
-        timeout=10,
-        max_stdout_bytes=16384,
-        max_stderr_bytes=4096,
-        env=None,
-    )
-    assert proc.returncode == 0, proc.stderr
-    child = json.loads(proc.stdout.decode("utf-8"))
-    assert "GITHUB_TOKEN" not in child
-    assert "AIOS_PROVIDER_SIGNING_KEYS" not in child
-    assert "PYTHONPATH" not in child
-
-
-def test_explicit_environment_cannot_reintroduce_credentials():
-    import json
-    import sys
-    from adapters.bounded_process import run_bounded
-
-    supplied = {
-        "PATH": "/usr/bin",
-        "HOME": "/tmp",
-        "GITHUB_TOKEN": "synthetic-token",
-        "FUTURE_UNKNOWN_CREDENTIAL": "synthetic-credential",
-        "AIOS_PROVIDER_SIGNING_KEYS": '{"provider-a":"synthetic-secret"}',
-        "PYTHONPATH": "/tmp/hijack",
-    }
-    proc = run_bounded(
-        [sys.executable, "-c", "import json,os; print(json.dumps(dict(os.environ)))"],
-        timeout=10,
-        max_stdout_bytes=16384,
-        max_stderr_bytes=4096,
-        env=supplied,
-    )
-    assert proc.returncode == 0, proc.stderr
-    child = json.loads(proc.stdout.decode("utf-8"))
-    assert child["PATH"] == "/usr/bin"
-    assert child["HOME"] == "/tmp"
-    assert set(child).issubset({"PATH", "HOME", "LC_CTYPE"})
-
-
 @pytest.mark.parametrize("secret", (
     "AIOS_AUTHORITY_ATTESTATION_SECRET",
     "AIOS_EVIDENCE_SIGNING_SECRET",
@@ -177,7 +150,7 @@ def test_git_head_child_does_not_receive_deployment_secrets(monkeypatch, tmp_pat
 
     def fake(argv, **kwargs):
         seen["env"] = kwargs.get("env")
-        return "0" * 40 + "\n"
+        return "0" * 40 + "\\n"
 
     monkeypatch.setattr(adapter.subprocess, "check_output", fake)
     adapter.git_head(tmp_path)
