@@ -89,3 +89,17 @@
 - **R5.** The signer signs what an authorized Supervisor sends. Correct execution facts rest on Supervisor integrity on an attested runner. There is no remote attestation of the Supervisor process itself.
 - **R6.** Trust-pin file checks cover the file and its parent directory only.
 - **R7.** Exit codes of test files that import candidate code are candidate-influenced by design. `ATTESTED` means execution facts only.
+
+## Production boundary hardening (R1–R7)
+
+| Item | Status | Code | Regression tests |
+| --- | --- | --- | --- |
+| R1 exclusive cgroup lock | implemented | `core/eea/runlock.py`, `supervisor.run` | `tests/test_eea_runlock.py`: real two-process contention, SIGKILL crash recovery, unkillable leftover refused, release kept while populated, lock-dir/symlink checks, real cgroup leftover kill (root job) |
+| R2 trusted compiler | implemented; digests measured, not attested | `core/eea/toolchain.py`, `eea/toolchain.json`, `sandbox.build_launcher` | `test_eea_sandbox.py` builds through the pin; toolchain mismatch → baseline `BLOCKED` |
+| R3 verifier-owned baseline | implemented | `core/eea/baseline.py`, `verify.py` | `test_production_baseline_mismatch_blocked` (9 fields), `..._caller_cannot_weaken_or_replace_baseline`, `..._missing_forged_or_for_another_commit_unknown`, `test_baseline_compute_refuses_incomplete_base` |
+| R4 `eea-production` only | implemented | `verify.py`, `supervisor.py` | `test_production_requires_exact_eea_production_environment`, `..._environment_substitution_and_injection`, `test_supervisor_takes_environment_only_from_the_pin` |
+| R5 Supervisor identity | binding implemented; identity **unattested** (no infrastructure statement exists) | AUTH v2 `supervisor_code_digest`, RA v3 `supervisor_code_sha256` | `test_signer_binds_authorized_supervisor_code`, `test_supervisor_code_digest_matches_verifier_baseline`, the RA test where the statement names another Supervisor |
+| R6 pin path integrity | implemented (descriptor walk) | `trust_pin._read_file` | symlinked or writable ancestor, hard link, foreign owner (root), replace during read, untrusted file system |
+| R7 semantics | documented in `verify.py` and the runbook | — | existing status tests |
+
+Production is still `UNKNOWN`. None of these are present: an independently controlled `eea-production` pin, a production signer, an infrastructure-attested Supervisor/launcher/runner, or signed toolchain measurements.

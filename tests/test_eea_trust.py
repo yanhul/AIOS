@@ -132,7 +132,8 @@ class _TestBackend:
 def _auth(authorizer, req, **over):
     a = {"schema": signing.AUTH_SCHEMA, "authorization_id": os.urandom(8).hex(), "repository_id": req["repository_id"],
          "pr_number": req["pr_number"], "pr_head_sha": req["pr_head_sha"], "merge_base_sha": req["merge_base_sha"],
-         "run_id": req["run_id"], "issued_at": NOW - 10, "expires_at": NOW + 3600, "authorizer_key_id": None}
+         "run_id": req["run_id"], "supervisor_code_digest": "x" * 64, "issued_at": NOW - 10, "expires_at": NOW + 3600,
+         "authorizer_key_id": None}
     pubhex = authorizer.public_key_hex
     a["authorizer_key_id"] = key_id_for(pubhex)
     a.update(over)
@@ -267,6 +268,7 @@ def test_remote_signer_over_http_and_malicious_service(sctx):
 RA_ROOT = "/sys/fs/cgroup/eea-delegated"
 RA_ANCHORS = "a" * 64
 RA_LAUNCHER = "b" * 64
+RA_SUPERVISOR = "5" * 64
 
 
 def _statement(tmp_path, key, **over):
@@ -274,6 +276,7 @@ def _statement(tmp_path, key, **over):
             "kernel": platform.release(), "cgroup_delegated_root": os.path.realpath(RA_ROOT),
             "cgroup_controllers": ["cpu", "memory", "pids"], "launcher_sha256": RA_LAUNCHER,
             "trust_anchors_sha256": RA_ANCHORS, "run_id": "run-1", "nonce": os.urandom(16).hex(),
+            "supervisor_code_sha256": RA_SUPERVISOR,
             "delegation_source": "infrastructure", "issued_at": NOW - 10, "expires_at": NOW + 1800,
             "key_id": key.key_id}
     body.update(over)
@@ -293,7 +296,7 @@ def test_runner_attestation_rules(tmp_path, monkeypatch):
     led = NonceLedger(str(nd))
 
     def ev(env, root=RA_ROOT, **kw):
-        args = dict(anchors_digest=RA_ANCHORS, run_id="run-1", nonce_ledger=led)
+        args = dict(anchors_digest=RA_ANCHORS, run_id="run-1", supervisor_code_digest=RA_SUPERVISOR, nonce_ledger=led)
         args.update(kw)
         return runner_attestation.evaluate(env, keys, root, **args)
     assert ev({})["status"] == "unattested"
@@ -486,68 +489,90 @@ def test_supervisor_refuses_external_signer_not_pinned_by_anchors(repo, launches
 # ------------------------------------------------------------------ audit regression: runner attestation is re-verified
 
 def _prod_ra_ctx(vctx, tmp_path, monkeypatch):
+    """Production verifier context built from the fixture repository: a test pin naming eea-production,
+    a verifier-computed baseline, a throwaway infrastructure key. None of it is a production credential."""
     import dataclasses
+    from core.eea import baseline as bl
     monkeypatch.setattr("core.eea.verify.is_production_custody", lambda c: True)  # stands in for KMS custody only
     monkeypatch.setattr(runner_attestation, "_controllers", lambda root: ["cpu", "memory", "pids"])
     infra = Signer(Ed25519PrivateKey.generate(), "infra")  # throwaway test key, not an infrastructure key
-    anchors = dataclasses.replace(vctx.anchors, runner_keys={infra.key_id: infra.public_key_hex})
+    pin = tpin(vctx.repo.pin, environment="eea-production")
+    anchors = dataclasses.replace(load_trust_anchors(vctx.repo.git_dir, vctx.repo.base, pin=pin),
+                                  runner_keys={infra.key_id: infra.public_key_hex})
+    base = bl.compute(vctx.repo.git_dir, vctx.repo.base, anchors)
     nd = tmp_path / f"ran-{os.urandom(3).hex()}"
     nd.mkdir(mode=0o700)
 
     def ra(**over):
         st = _statement(tmp_path, infra, **{"trust_anchors_sha256": anchors.digest, "run_id": vctx.req["run_id"],
-                                            "launcher_sha256": "1" * 64, **over})
+                                            "launcher_sha256": "1" * 64,
+                                            "supervisor_code_sha256": base.supervisor_code_digest, **over})
         return runner_attestation.evaluate({runner_attestation.FILE_ENV: st}, anchors.runner_keys, RA_ROOT,
                                            anchors_digest=anchors.digest, run_id=vctx.req["run_id"],
+                                           supervisor_code_digest=base.supervisor_code_digest,
                                            nonce_ledger=NonceLedger(str(nd)))
-    return anchors, ra
+    ctx = type("P", (), dict(anchors=anchors, base=base, ra=ra, pin=pin))
+    return ctx
 
 
-def _prod_ev(vctx, ra, **over):
-    over.setdefault("init_digest", "1" * 64)
-    return _evidence(vctx.repo.signer, vctx.req, now=vctx.now, trust_pin_digest=vctx.anchors.pin.digest,
-                     runner_attestation=ra, **over)
+def _baseline_fields(b):
+    from core.eea import baseline as bl
+    interp = sorted(b.interpreter_pins)[0]
+    return {"test_bundle_digest": b.test_bundle_digest, "resource_policy_digest": b.resource_policy_digest,
+            "trust_anchors_digest": b.trust_anchors_digest, "launcher_source_digest": b.launcher_source_digest,
+            "sandbox_policy_digest": b.sandbox_policy_digest, "interpreter_sha256": interp,
+            "runtime_digest": bl.runtime_digest(b.runtime_lock_digest, interp),
+            "toolchain": {"version": "pinned", "components": dict(sorted(b.toolchain_pins[0]))}}
+
+
+def _prod_ev(vctx, p, ra, **over):
+    f = {"init_digest": "1" * 64, "trust_pin_digest": p.pin.digest, "environment": "eea-production",
+         "runner_attestation": ra, **_baseline_fields(p.base)}
+    f.update(over)
+    ev = _evidence(vctx.repo.signer, vctx.req, now=vctx.now, **f)
+    if "supervisor_identity" not in over:
+        ident = dict(ev["supervisor_identity"], code_digest=p.base.supervisor_code_digest)
+        ev = _evidence(vctx.repo.signer, vctx.req, now=vctx.now, supervisor_identity=ident, **f)
+    return ev
+
+
+def _pv(vctx, p, ev, **kw):
+    kw.setdefault("now_ns", vctx.now)
+    kw.setdefault("baseline", p.base)
+    return verify(ev, vctx.req, p.anchors, production=True, **kw)
 
 
 def test_production_verifier_rejects_self_declared_runner_attestation(vctx, tmp_path, monkeypatch):
     """Audit finding: a bare {"status": "attested"} written by the runner used to be accepted."""
-    anchors, _ra = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
     for claim in ({"status": "attested", "delegation_source": "infrastructure"},
                   {"status": "attested", "delegation_source": "infrastructure", "statement": {"nonce": "x"}}):
-        v = verify(_prod_ev(vctx, claim), vctx.req, anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now,
-                   production=True)
+        v = _pv(vctx, p, _prod_ev(vctx, p, claim), nonce_ledger=vctx.nonces)
         assert v.status == UNKNOWN and "not independently verified" in v.reasons[0], v
 
 
 def test_production_verifier_rechecks_statement_bindings_and_replay(vctx, tmp_path, monkeypatch):
-    anchors, ra = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
-    good = ra()
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    good = p.ra()
     assert good["status"] == "attested" and "statement" in good, good
-    v = verify(_prod_ev(vctx, good), vctx.req, anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now, production=True)
+    v = _pv(vctx, p, _prod_ev(vctx, p, good), nonce_ledger=vctx.nonces)
     assert v.status == ATTESTED, v
-    # same statement in another evidence (new evidence nonce): replay of the infrastructure statement
-    v2 = verify(_prod_ev(vctx, good, nonce="m" * 32), vctx.req, anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now,
-                production=True)
+    v2 = _pv(vctx, p, _prod_ev(vctx, p, good, nonce="m" * 32), nonce_ledger=vctx.nonces)
     assert v2.status == BLOCKED and "runner attestation statement already used" in v2.reasons[0], v2
-    # launcher recorded in evidence differs from the attested launcher
-    v3 = verify(_prod_ev(vctx, ra(), nonce="k" * 32, init_digest="2" * 64), vctx.req, anchors, now_ns=vctx.now,
-                production=True)
+    v3 = _pv(vctx, p, _prod_ev(vctx, p, p.ra(), nonce="k" * 32, init_digest="2" * 64))
     assert v3.status == UNKNOWN and "attested launcher differs" in v3.reasons[0], v3
-    # runner rewrote a recorded field / statement signed for another run / tampered statement
-    forged = dict(ra(), runner_id="other")
-    assert "evidence runner_id differs" in verify(_prod_ev(vctx, forged, nonce="h" * 32), vctx.req, anchors,
-                                                  now_ns=vctx.now, production=True).reasons[0]
-    tampered = ra()
-    tampered = dict(tampered, statement=dict(tampered["statement"], image_digest="sha256:" + "f" * 64),
-                    image_digest="sha256:" + "f" * 64)
-    assert "signature invalid" in verify(_prod_ev(vctx, tampered, nonce="g" * 32), vctx.req, anchors,
-                                         now_ns=vctx.now, production=True).reasons[0]
-    other_run = ra(run_id="another-run")  # Supervisor already refuses it; verifier refuses it independently
-    assert other_run["status"] == "invalid"
-    smuggled = dict(good, statement=dict(other_run.get("statement") or json.loads(Path(
-        _statement(tmp_path, Signer(Ed25519PrivateKey.generate(), "x"))).read_text())))
-    assert verify(_prod_ev(vctx, smuggled, nonce="f" * 32), vctx.req, anchors, now_ns=vctx.now,
-                  production=True).status == UNKNOWN
+    forged = dict(p.ra(), runner_id="other")
+    assert "evidence runner_id differs" in _pv(vctx, p, _prod_ev(vctx, p, forged, nonce="h" * 32)).reasons[0]
+    t = p.ra()
+    t = dict(t, statement=dict(t["statement"], image_digest="sha256:" + "f" * 64), image_digest="sha256:" + "f" * 64)
+    assert "signature invalid" in _pv(vctx, p, _prod_ev(vctx, p, t, nonce="g" * 32)).reasons[0]
+    assert p.ra(run_id="another-run")["status"] == "invalid"
+    # R5: statement attesting another Supervisor code is refused by the Supervisor and by the verifier
+    other_sup = p.ra(supervisor_code_sha256="6" * 64)
+    assert "attested Supervisor code differs from the base-commit Supervisor" in other_sup["reasons"]
+    smuggled = dict(good, statement=json.loads(Path(_statement(tmp_path, Signer(Ed25519PrivateKey.generate(), "x")))
+                                              .read_text()))
+    assert _pv(vctx, p, _prod_ev(vctx, p, smuggled, nonce="f" * 32)).status == UNKNOWN
 
 
 # ------------------------------------------------------------------ audit regression: untrusted names and encodings
@@ -585,3 +610,167 @@ def test_verifier_lone_surrogate_is_a_verdict_not_a_crash(vctx):
     ev["reasons"] = [bad["x"]]
     assert verify(ev, vctx.req, vctx.anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now, production=False).status \
         == BLOCKED
+
+
+# ------------------------------------------------------------------ R3: verifier-owned baseline
+
+BASELINE_FIELDS = ("test_bundle_digest", "resource_policy_digest", "trust_anchors_digest", "launcher_source_digest",
+                   "sandbox_policy_digest", "runtime_digest", "interpreter_sha256", "toolchain", "code_digest")
+
+
+@pytest.mark.parametrize("field", BASELINE_FIELDS)
+def test_production_baseline_mismatch_blocked(vctx, tmp_path, monkeypatch, field):
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    if field == "code_digest":
+        ev = _prod_ev(vctx, p, p.ra(), supervisor_identity={"key_id": vctx.repo.signer.key_id, "code_digest": "0" * 64,
+                                                             "custody": vctx.repo.signer.custody})
+    elif field == "toolchain":
+        ev = _prod_ev(vctx, p, p.ra(), toolchain={"version": "x", "components": {"driver": "0" * 64}})
+    else:
+        ev = _prod_ev(vctx, p, p.ra(), **{field: "0" * 64})
+    v = _pv(vctx, p, ev)
+    assert v.status == BLOCKED, (field, v)
+
+
+@pytest.mark.parametrize("field", ("test_bundle_digest", "resource_policy_digest", "trust_anchors_digest",
+                                   "runtime_digest", "sandbox_policy_digest"))
+def test_production_caller_cannot_weaken_or_replace_baseline(vctx, tmp_path, monkeypatch, field):
+    """Request digests are ignored in production: removing them or setting them to the evidence's
+    (wrong) value does not make wrong evidence acceptable."""
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    ev = _prod_ev(vctx, p, p.ra(), **{field: "0" * 64})
+    for req in ({k: v for k, v in vctx.req.items() if k != field}, dict(vctx.req, **{field: "0" * 64})):
+        v = verify(ev, req, p.anchors, production=True, now_ns=vctx.now, baseline=p.base)
+        assert v.status == BLOCKED, v
+
+
+def test_production_baseline_missing_forged_or_for_another_commit_unknown(vctx, tmp_path, monkeypatch):
+    import dataclasses
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    ev = _prod_ev(vctx, p, p.ra())
+    assert _pv(vctx, p, ev, baseline=None).status == UNKNOWN
+    assert _pv(vctx, p, ev, baseline=dict(p.base.__dict__)).status == UNKNOWN      # caller-made dict
+    assert _pv(vctx, p, ev, baseline=dataclasses.replace(p.base, base_commit="0" * 40)).status == UNKNOWN
+    assert _pv(vctx, p, ev, baseline=dataclasses.replace(p.base, trust_anchors_digest="0" * 64)).status == UNKNOWN
+
+
+def test_baseline_compute_refuses_incomplete_base(vctx, tmp_path):
+    from core.eea import baseline as bl
+    p_anchors = load_trust_anchors(vctx.repo.git_dir, vctx.repo.base, pin=tpin(vctx.repo.pin))
+    with pytest.raises(bl.BaselineError):
+        bl.compute(vctx.repo.git_dir, "0" * 40, p_anchors)
+    with pytest.raises(bl.BaselineError):
+        bl.compute(vctx.repo.git_dir, vctx.repo.base, type("A", (), {"status": UNKNOWN, "digest": None})())
+
+
+# ------------------------------------------------------------------ R4: strict production environment
+
+@pytest.mark.parametrize("env_name", ["eea-test", "eea-staging", "development", "eea-production-test", "production"])
+def test_production_requires_exact_eea_production_environment(vctx, tmp_path, monkeypatch, env_name):
+    import dataclasses
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    pin = tpin(vctx.repo.pin, environment=env_name)
+    anchors = dataclasses.replace(p.anchors, pin=pin)
+    ev = _prod_ev(vctx, p, p.ra(), trust_pin_digest=pin.digest, environment=env_name)
+    v = verify(ev, vctx.req, anchors, production=True, now_ns=vctx.now, baseline=p.base)
+    assert v.status == UNKNOWN and "is not 'eea-production'" in v.reasons[0], v
+
+
+def test_production_environment_substitution_and_injection(vctx, tmp_path, monkeypatch):
+    p = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    for claimed in ("eea-test", None, ""):  # evidence claims another environment than the pin
+        v = _pv(vctx, p, _prod_ev(vctx, p, p.ra(), environment=claimed))
+        assert v.status == BLOCKED and "environment" in v.reasons[0], v
+
+
+def test_supervisor_takes_environment_only_from_the_pin(repo, launches):
+    """An environment variable naming eea-production does not change the bound environment."""
+    res = _run(repo, repo.candidate(repo.benign), {**pin_env(repo.pin), "AIOS_EEA_ENVIRONMENT": "eea-production"})
+    assert res["bindings"]["environment"] == "eea-test" and launches == []
+
+
+# ------------------------------------------------------------------ R5: Supervisor identity
+
+def test_signer_binds_authorized_supervisor_code(sctx):
+    auth = _auth(sctx.authorizer, sctx.req, supervisor_code_digest="7" * 64)
+    with pytest.raises(signing.SigningRefused, match="Supervisor other than the authorized one"):
+        sctx.authority.sign(dict(sctx.unsigned), auth)
+    assert len(sctx.authority.sign(dict(sctx.unsigned), _auth(sctx.authorizer, sctx.req))) == 128
+
+
+def test_supervisor_code_digest_matches_verifier_baseline(vctx):
+    """The Supervisor's self-integrity digest and the verifier's baseline are the same computation over
+    base-commit blobs, so evidence from an unmodified Supervisor matches and anything else does not."""
+    from core.eea import baseline as bl, supervisor
+    _reasons, d = supervisor._self_integrity(vctx.repo.git_dir, vctx.repo.base, vctx.repo.work)
+    assert d == bl.supervisor_code_digest(vctx.repo.git_dir, vctx.repo.base, supervisor.SELF_PATHS)
+
+
+# ------------------------------------------------------------------ R6: trust pin path integrity (real files)
+
+def _pin_tree(tmp_path):
+    root = tmp_path / f"pt-{os.urandom(3).hex()}"
+    (root / "a" / "b").mkdir(parents=True)
+    for d in (root, root / "a", root / "a" / "b"):
+        d.chmod(0o755)
+    f = root / "a" / "b" / "pin.json"
+    f.write_text(json.dumps(pin_doc("a" * 64)))
+    f.chmod(0o644)
+    return root, f
+
+
+def test_pin_path_symlinked_or_writable_ancestor_rejected(tmp_path):
+    root, f = _pin_tree(tmp_path)
+    assert _load({trust_pin.FILE_ENV: str(f)}).status is None
+    (root / "alias").symlink_to(root / "a")                       # symlink in a parent component
+    assert _load({trust_pin.FILE_ENV: str(root / "alias" / "b" / "pin.json")}).status == UNKNOWN
+    (root / "a").chmod(0o775)                                      # group-writable grandparent (not sticky)
+    assert _load({trust_pin.FILE_ENV: str(f)}).status == UNKNOWN
+    (root / "a").chmod(0o755)
+    for bad in ("relative/pin.json", str(root / "a" / ".." / "a" / "b" / "pin.json"), str(root / "a" / "b") + "/./pin.json"):
+        assert _load({trust_pin.FILE_ENV: bad}).status == UNKNOWN, bad
+
+
+def test_pin_hard_link_and_foreign_owner_rejected(tmp_path):
+    root, f = _pin_tree(tmp_path)
+    os.link(f, root / "a" / "b" / "second-name")
+    assert _load({trust_pin.FILE_ENV: str(f)}).status == UNKNOWN       # nlink 2: someone else may hold a name
+    os.unlink(root / "a" / "b" / "second-name")
+    assert _load({trust_pin.FILE_ENV: str(f)}).status is None
+    if os.geteuid() != 0:
+        pytest.skip("changing ownership to another uid needs root (runs in the root CI job)")
+    os.chown(f, 12345, -1)
+    assert _load({trust_pin.FILE_ENV: str(f)}).status == UNKNOWN
+    os.chown(f, 0, -1)
+    os.chown(root / "a", 12345, -1)                                     # ancestor owned by another user
+    assert _load({trust_pin.FILE_ENV: str(f)}).status == UNKNOWN
+
+
+def test_pin_replaced_after_open_reads_the_verified_descriptor(tmp_path, monkeypatch):
+    """Rotation/race: the file is atomically replaced (rename) between open and read. The result is
+    the content of the verified descriptor, never a mix and never the unverified replacement."""
+    root, f = _pin_tree(tmp_path)
+    original = f.read_bytes()
+    real = trust_pin._mount_fstype
+
+    def swap_then_measure(fd):
+        evil = root / "a" / "b" / "evil.json"
+        evil.write_text(json.dumps(pin_doc("b" * 64)))
+        os.replace(evil, f)  # atomic rotation by another party, after our descriptor was verified
+        return real(fd)
+    monkeypatch.setattr(trust_pin, "_mount_fstype", swap_then_measure)
+    assert trust_pin._read_file(str(f), ()) == original
+    monkeypatch.setattr(trust_pin, "_mount_fstype", real)
+    assert _load({trust_pin.FILE_ENV: str(f)}).pin.anchors_sha256 == "b" * 64  # next read sees the rotated pin
+
+
+def test_pin_on_untrusted_file_system_rejected(tmp_path, monkeypatch):
+    _root, f = _pin_tree(tmp_path)
+    fd = os.open(str(f), os.O_RDONLY)
+    try:
+        assert trust_pin._mount_fstype(fd) is not None  # real mount lookup works here
+    finally:
+        os.close(fd)
+    for fstype in ("fuse.sshfs", "fuse", "nfs4", "cifs", None):
+        monkeypatch.setattr(trust_pin, "_mount_fstype", lambda fd, t=fstype: t)
+        assert _load({trust_pin.FILE_ENV: str(f)}).status == UNKNOWN, fstype

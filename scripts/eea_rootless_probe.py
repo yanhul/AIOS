@@ -55,7 +55,9 @@ def main():
     os.chmod(tmp, 0o711)
     try:
         with open(sandbox.LAUNCHER_SOURCE, "rb") as fh:
-            info = sandbox.build_launcher(fh.read(), os.path.join(tmp, "bin"))
+            src = fh.read()
+        with open(selftest.TOOLCHAIN_PIN, "rb") as fh:
+            info = sandbox.build_launcher(src, os.path.join(tmp, "bin"), sandbox.trusted_toolchain(fh.read()))
         leases = os.path.join(tmp, "leases")
         os.mkdir(leases, 0o700)
         try:

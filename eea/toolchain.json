@@ -1,0 +1,26 @@
+{
+ "schema": "aios.eea.toolchain/v1",
+ "provenance": "Measured with `python -m core.eea.toolchain /usr/bin/gcc`: GitHub-hosted ubuntu-26.04 runner (CI run for 0e04b73, artifact eea-toolchain.json) and the development container. Measured, not infrastructure-attested. A runner image update changes these digests and the Supervisor then refuses to build (UNKNOWN) until the pin is reviewed and updated.",
+ "toolchains": [
+  {"label": "github-ubuntu-26.04", "driver_path": "/usr/bin/gcc", "version": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+   "components": {
+    "driver": {"sha256": "864711037b900acdb7a449cf48d912cefa935b527fb60c767ccb956779e66136"},
+    "cc1": {"sha256": "6fd98844a0914c3372829b512fefc6d35171d53cd2169cb29e0221922e317344"},
+    "as": {"sha256": "47d12c68eeb3eaec0d3f64a1621ac78aac45cca34fe25acf05687535111277e3"},
+    "ld": {"sha256": "a3c0f23d411b268e79022a1601a070a9e4734f51f9fdc87e481d767705faff37"},
+    "libc.a": {"sha256": "99bb2ef70922d4e7c1711f6f1a68803e42dbdd04c8e1fb94ec65effacbd55a19"}}},
+  {"label": "dev-container-ubuntu-24.04", "driver_path": "/usr/bin/gcc", "version": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+   "components": {
+    "driver": {"sha256": "1b99826121ae6682a634e5efe09bd3e3df58ce58e0b28f849114ab5b89139c26"},
+    "cc1": {"sha256": "5d1679131184e2de4435b426eb264bf13472fe026db8e5c6bc97445814e8e2f4"},
+    "as": {"sha256": "21aff249b692b5c31a44007491f922dcb49f41323e362c57d2ada3f52eddb7f0"},
+    "ld": {"sha256": "e9ceb054c12207970f2726dfc07e9a66b411602748628baf27399f02a9bbb31b"},
+    "libc.a": {"sha256": "7f94d4d055e5a9f95328bcf9dc38ae42ee77bec6bb8284980f738860afef3b8f"}}}
+ ],
+ "interpreters": [
+  {"label": "github-setup-python-3.12.16", "path": "/opt/hostedtoolcache/Python/3.12.16/x64/bin/python3.12",
+   "sha256": "b41931ede07c48874a96d435155f3c1691cc5bf6e0d1104370c28ad8eb3f8532"},
+  {"label": "dev-container-python-3.13", "path": "/usr/local/bin/python3.13",
+   "sha256": "3fff8e682225671f0ab9659e9a0f540f7c81491352004fc1397b16f57bed56ca"}
+ ]
+}

@@ -9,7 +9,7 @@ TOP_FIELDS = (
     "inventory_count", "plan_digest", "test_bundle_digest", "runtime_digest", "env_digest", "config_digest",
     "sandbox_policy_digest", "resource_policy_digest", "probe_result", "probe_mount_table_digest",
     "init_digest", "runtime_inventory_digest", "runtime_tree_digest", "trust_anchors_digest", "trust_pin_digest",
-    "runner_attestation",
+    "runner_attestation", "launcher_source_digest", "toolchain", "interpreter_sha256", "environment",
     "capability_report_digest", "execution_units", "started_at", "finished_at", "expires_at",
     "status", "reasons", "supervisor_identity",
 )

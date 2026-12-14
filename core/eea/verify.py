@@ -1,12 +1,21 @@
 """EEA verifier (design sections 9, 10). Separate from the Supervisor; trusts only pinned anchors.
 
-Returns ATTESTED / BLOCKED / UNKNOWN. ATTESTED means execution facts only; it is never PASS.
+Returns ATTESTED / BLOCKED / UNKNOWN (R7):
+  ATTESTED  the execution facts in the evidence were cryptographically verified against pinned anchors
+            (and, in production, a verifier-owned baseline and an infrastructure statement). It says
+            nothing about test correctness: an exit status is a recorded fact, not a verdict.
+  BLOCKED   an explicit policy violation (substitution, replay, mismatch with a pinned value).
+  UNKNOWN   required evidence is unavailable or unverifiable.
+PASS (the applicable verification policy succeeded) is never produced here; it belongs to a separate
+policy layer that may consume ATTESTED facts. The verifier refuses any evidence containing PASS.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from . import ATTESTED, BLOCKED, SCHEMA, STATUSES, UNKNOWN, runner_attestation
+from .baseline import Baseline
+from .baseline import compare as compare_baseline
 from .canonical import CanonicalError, digest
 from .evidence import GRANULARITY, OUTCOMES, REF_FIELDS, TOP_FIELDS, UNIT_FIELDS
 from .ledger import LedgerError
@@ -69,8 +78,11 @@ def _unit_lifecycle(u) -> Verdict | None:
     return None
 
 
+PRODUCTION_ENVIRONMENT = "eea-production"
+
+
 def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledger=None, now_ns: int,
-           production: bool = True) -> Verdict:
+           production: bool = True, baseline=None) -> Verdict:
     """``request`` holds the values the verifier expects, computed independently of the evidence."""
     if anchors.status is not None:
         return Verdict(anchors.status, anchors.reasons)
@@ -103,13 +115,28 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         pin = getattr(anchors, "pin", None)
         if pin is None or evidence["trust_pin_digest"] != pin.digest:
             return _u("evidence not bound to the independent trust pin in force")
+        # R4: exactly the protected production environment, taken from the pin, bound in signed evidence
+        if pin.environment != PRODUCTION_ENVIRONMENT:
+            return _u(f"trust pin environment {pin.environment!r} is not {PRODUCTION_ENVIRONMENT!r}")
+        if evidence["environment"] != pin.environment:
+            return _b("evidence environment differs from the trust pin environment (substitution)")
+        # R3: every baseline digest is computed by the verifier itself (baseline.compute), never taken from
+        # the request; the caller cannot weaken it by omitting or editing request fields.
+        if not isinstance(baseline, Baseline):
+            return _u("verifier-owned baseline missing (baseline.compute from the base commit is required)")
+        if baseline.base_commit != request["merge_base_sha"] or baseline.trust_anchors_digest != anchors.digest:
+            return _u("verifier baseline is for another base commit or trust anchors")
+        mism = compare_baseline(evidence, baseline)
+        if mism:
+            return _b(*mism)
         ra = evidence["runner_attestation"]
         if not isinstance(ra, dict) or ra.get("status") != "attested" or \
                 ra.get("delegation_source") != "infrastructure":
             return _u("runner not attested by infrastructure (workflow-created delegation is not proof)")
         ra_fail = runner_attestation.verify_in_evidence(
             ra, getattr(anchors, "runner_keys", {}) or {}, anchors_digest=getattr(anchors, "digest", None),
-            run_id=request.get("run_id"), launcher_sha256=evidence["init_digest"], started_at_ns=evidence["started_at"])
+            run_id=request.get("run_id"), launcher_sha256=evidence["init_digest"], started_at_ns=evidence["started_at"],
+            supervisor_code_digest=baseline.supervisor_code_digest)
         if ra_fail:
             return _u("runner attestation not independently verified: " + "; ".join(ra_fail))
         ra_nonce = "ra-" + ra["statement"]["nonce"]
@@ -141,8 +168,11 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         want = request["pr_head_sha"] if f == "candidate_commit" else request[f]
         if got != want:
             return _b(f"{f} substitution: evidence does not bind the requested candidate/run")
-    for f in ("test_bundle_digest", "resource_policy_digest", "trust_anchors_digest", "runtime_digest",
-              "sandbox_policy_digest"):
+    # Non-production only: optional caller-supplied digests. In production the verifier-owned baseline
+    # (checked above) is authoritative and request digests are ignored, so they can neither weaken nor
+    # replace it.
+    for f in (() if production else ("test_bundle_digest", "resource_policy_digest", "trust_anchors_digest",
+                                     "runtime_digest", "sandbox_policy_digest")):
         if f in request and evidence[f] != request[f]:
             return _b(f"{f} does not match the locked baseline")
     try:

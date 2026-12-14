@@ -16,9 +16,9 @@ import time
 from dataclasses import dataclass, field
 
 from . import ATTESTED, BLOCKED, SCHEMA, UNKNOWN
-from . import gitread, runner_attestation, runtime, sandbox, selftest
+from . import baseline, gitread, runner_attestation, runtime, sandbox, selftest, toolchain
 from .canonical import digest, sha256_hex
-from .cgroup import CgroupError, Delegation
+from .cgroup import CONTROLLERS, CgroupError, Delegation
 from .evidence import sign
 from .idlease import LeaseError
 from .protected import shadow_hits
@@ -141,8 +141,9 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
     started = time.time_ns()
     try:
         try:
+            tool = sandbox.trusted_toolchain(gitread.blob(git_dir, base, toolchain.PIN_PATH))
             launcher = sandbox.build_launcher(gitread.blob(git_dir, base, LAUNCHER_PATH) or b"",
-                                              os.path.join(run_dir, "bin"))
+                                              os.path.join(run_dir, "bin"), tool)
         except sandbox.LauncherBuildError as exc:
             out["reasons"].append(f"launcher build failed: {exc}")
             return out
@@ -167,10 +168,8 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
             return out
         try:
             deleg = Delegation(cfg.env[selftest.CGROUP_ENV])
-            cg_setup = deleg.setup()
-            leases = os.path.join(run_dir, "leases")
-            os.mkdir(leases, 0o700)
-            pool = selftest.id_pool(cfg.env, leases)
+            deleg.setup()
+            pool = selftest.id_pool(cfg.env, selftest.shared_lease_dir(cfg.env))
         except (CgroupError, LeaseError, KeyError, OSError, ValueError) as exc:
             out["reasons"].append(f"containment unavailable: {exc}")
             return out
@@ -246,9 +245,13 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
             "hash_seed": "random", "base_inventory": nodes, "base_inventory_digest": digest(sorted(nodes)),
             "inventory_count": len(nodes), "plan_digest": digest(plan),
             "test_bundle_digest": bind["test_bundle_digest"],
-            "runtime_digest": digest({"lock": rt["lock_digest"], "interpreter": rt["interpreter_digest"]}),
+            "runtime_digest": baseline.runtime_digest(rt["lock_digest"], rt["interpreter_digest"]),
             "env_digest": digest(ENV_ALLOW), "config_digest": digest(list(PYTEST_ARGS)),
-            "sandbox_policy_digest": digest({"cgroup": cg_setup, "launcher_source": launcher["source_digest"]}),
+            "sandbox_policy_digest": baseline.sandbox_policy_digest(
+                launcher_source_digest=launcher["source_digest"], resource_policy_digest=bind["resource_policy_digest"],
+                controllers=CONTROLLERS, env=ENV_ALLOW, pytest_args=PYTEST_ARGS),
+            "launcher_source_digest": launcher["source_digest"], "toolchain": launcher["toolchain"],
+            "interpreter_sha256": rt["interpreter_digest"], "environment": bind.get("environment"),
             "resource_policy_digest": bind["resource_policy_digest"],
             "probe_result": "clean" if status == ATTESTED else "incomplete",
             "probe_mount_table_digest": digest(mount_digests), "init_digest": launcher["init_digest"],

@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import os
 import selectors
-import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -38,24 +37,38 @@ class LauncherBuildError(RuntimeError):
     pass
 
 
-def build_launcher(source: bytes, out_dir: str) -> dict:
-    """Compile the launcher from source bytes read from the locked base commit."""
+def trusted_toolchain(pin_bytes: bytes | None):
+    """Select the pinned compiler for this host (R2). Raises LauncherBuildError; never falls back."""
+    from . import toolchain
+    try:
+        return toolchain.select(toolchain.load_pin(pin_bytes))
+    except (toolchain.ToolchainError, ValueError, KeyError, TypeError) as exc:
+        raise LauncherBuildError(f"no trusted compiler: {exc}") from None
+
+
+def build_launcher(source: bytes, out_dir: str, tool) -> dict:
+    """Compile the launcher from source bytes read from the locked base commit with the pinned
+    compiler ``tool`` = (pin entry, measured identity) from trusted_toolchain(). No PATH lookup."""
+    if not (isinstance(tool, tuple) and len(tool) == 2 and isinstance(tool[1], dict)):
+        raise LauncherBuildError("no trusted compiler selected")
+    measured = tool[1]
     os.makedirs(out_dir, mode=0o755, exist_ok=True)
     src = os.path.join(out_dir, "eea_launch.c")
     with open(src, "wb") as fh:
         fh.write(source)
     exe = os.path.join(out_dir, "eea-launch")
-    cc = shutil.which("cc") or shutil.which("gcc")
-    if not cc:
-        raise LauncherBuildError("no C compiler on the runner")
+    cc = measured["components"]["driver"]["path"]
     p = subprocess.run([cc, *CC_FLAGS, "-o", exe, src], capture_output=True, timeout=120,
-                       env={"PATH": "/usr/bin:/bin", "LANG": "C"}, check=False)
+                       env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}, check=False)
     if p.returncode != 0:
         raise LauncherBuildError(p.stderr.decode("utf-8", "replace")[-2000:])
     os.chmod(exe, 0o755)
     with open(exe, "rb") as fh:
         binary = fh.read()
-    return {"path": exe, "source_digest": sha256_hex(source), "init_digest": sha256_hex(binary)}
+    ident = {"version": measured["version"],
+             "components": {k: v["sha256"] for k, v in sorted(measured["components"].items())}}
+    return {"path": exe, "source_digest": sha256_hex(source), "init_digest": sha256_hex(binary),
+            "toolchain": ident, "toolchain_digest": digest(ident)}
 
 
 @dataclass

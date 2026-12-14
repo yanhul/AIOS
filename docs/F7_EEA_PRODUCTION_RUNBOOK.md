@@ -60,7 +60,7 @@ Independent check, done by a reviewer and not by the runner: `GET /repos/{o}/{r}
 Topology: the runner is the Supervisor. It talks to `RemoteSigner` over HTTPS. The signer service runs `SigningAuthority` with `KmsBackend` and calls the KMS `AsymmetricSign` operation (Ed25519).
 
 * **Key.** Ed25519, non-exportable, in a KMS or HSM. Only the signer service identity has `sign`; nobody has `export` or `import`. The public key goes into the anchors `keys`, and the custody string is `kms:<provider>`.
-* **Authorizer.** A separate key, held by the trigger (for example a `main`-only workflow in `eea-production` or a GitHub App). It signs one `aios.eea.run_authorization/v1` per run: repository id, PR, head, merge base, run id, TTL ≤ 6 h. That authorizer key appears in the signer service's configuration, not on the runner.
+* **Authorizer.** A separate key, held by the trigger (for example a `main`-only workflow in `eea-production` or a GitHub App). It signs one `aios.eea.run_authorization/v2` per run: repository id, PR, head, merge base, run id, `supervisor_code_digest` (computed from the base commit with `core.eea.baseline.supervisor_code_digest`, never taken from the runner), TTL ≤ 6 h. That authorizer key appears in the signer service's configuration, not on the runner.
 * **Client (`RemoteSigner`).**
   - `https` only, `ca_file` = the signer's CA bundle (pinned; the system store is not used), hostname verified, TLS ≥ 1.2.
   - Optional mTLS client certificate from the environment secrets.
@@ -89,9 +89,9 @@ Production verification of custody needs, from the KMS owner:
 
 None of this exists, so **production custody is UNKNOWN**.
 
-## 5. Infrastructure runner attestation (`aios.eea.runner_attestation/v2`)
+## 5. Infrastructure runner attestation (`aios.eea.runner_attestation/v3`)
 
-The infrastructure owner, not the workflow, issues one statement per run and signs it with a key listed in the anchors' `runner_attestation_keys`. The signature covers `b"aios.eea.runner_attestation/v2\0" || canonical_json(fields)`:
+The infrastructure owner, not the workflow, issues one statement per run and signs it with a key listed in the anchors' `runner_attestation_keys`. The signature covers `b"aios.eea.runner_attestation/v3\0" || canonical_json(fields)`:
 
 | Field | Meaning | Checked by the Supervisor |
 | --- | --- | --- |
@@ -101,6 +101,7 @@ The infrastructure owner, not the workflow, issues one statement per run and sig
 | `cgroup_delegated_root` | path of the subtree delegated by infrastructure (e.g. systemd `Delegate=yes`) | equals the root used |
 | `cgroup_controllers` | sorted controllers available in that root | equals `<root>/cgroup.controllers` |
 | `launcher_sha256` | digest of the launcher built from the base commit | equals the binary the Supervisor builds |
+| `supervisor_code_sha256` | digest of the Supervisor code the infrastructure measured and launched (R5) | equals the base-commit Supervisor digest; the verifier recomputes it from its own baseline |
 | `trust_anchors_sha256` | anchors digest the infrastructure attests to | equals the pinned anchors digest |
 | `run_id`, `nonce` | per-run binding, nonce ≥ 32 hex | `run_id` equals the request; nonce single-use |
 | `delegation_source` | `"infrastructure"` | must be exactly that |
@@ -114,3 +115,21 @@ Delivered as a file named by `AIOS_EEA_RUNNER_ATTESTATION_FILE`, written by the 
 Fields the Supervisor cannot check (`runner_id`, `image_digest`) rest on the infrastructure key alone. A stronger form backs them with a platform quote (TPM / confidential-VM attestation) or image provenance, and the verifier checks that quote independently.
 
 Nothing of this exists for the current GitHub-hosted runners, so **runner attestation is unattested**.
+
+## 6. Production boundary (R1–R7)
+
+* **Environment (R4).** The trust pin must carry `environment: "eea-production"` exactly. Missing, `eea-test`, `dev`, any variant (case, spaces, suffix) → `UNKNOWN`. The Supervisor copies the environment from the pin only; the evidence field must equal the pin's, otherwise `BLOCKED`. The value is inside the signed evidence.
+* **Verifier baseline (R3).** In production the verifier needs a `core.eea.baseline.Baseline` computed by the verifier itself from the base commit (`baseline.compute(git_dir, merge_base, anchors)`). It covers the test bundle, resource policy, trust anchors, runtime lock, interpreter and toolchain pins, launcher source, sandbox policy (controllers, environment allowlist, pytest arguments, launcher, resources) and Supervisor code. The caller's request digests are not used in production. No baseline, or one for another commit or other anchors → `UNKNOWN`; any mismatch → `BLOCKED`.
+* **Toolchain (R2).** The launcher is compiled only by a toolchain listed in `eea/toolchain.json` read from the base commit. Driver, `cc1`, `as`, `ld` and `libc.a` are resolved through the driver with a fixed `PATH=/usr/bin:/bin` and a minimal environment, each must be root-owned along its whole path, and every digest must match one pinned entry. No match → no build → `UNKNOWN`. There is no fallback. The digests are *measured* on the runners named in the file. They are not attested by the infrastructure owner, who should publish and sign them.
+* **Exclusive execution (R1).** Every run takes `flock` on `<AIOS_EEA_LOCK_DIR>/cgroup-<sha256(domain)>.lock` (directory 0700, owned by root or the Supervisor) before the self-test runs. A second run on the same delegated domain gets `UNKNOWN` before any candidate starts. A crashed holder frees the lock with its descriptor. The next holder kills leftover populated leaves with `cgroup.kill` and refuses if any stay populated. The lock is not released while a leaf under the domain still has processes.
+* **Trust-pin path (R6).** The pin is opened by walking from `/` with `O_PATH|O_NOFOLLOW` descriptors. Every directory must be owned by root or the Supervisor user, and group- or world-writable only if it is root-owned and sticky. The file must be regular, `nlink == 1`, not group- or world-writable, owned by root or the Supervisor user, and outside the candidate tree. Its mount (via `/proc/self/fdinfo` `mnt_id`) must not be FUSE, NFS, CIFS, 9p or sshfs. Bytes are read from the verified descriptor, so a later replace or rename does not affect the run. Rotation means writing a new file and `rename(2)` it over the old one, owned by root.
+* **Semantics (R7).** `ATTESTED` means the execution facts are cryptographically verified. It does not mean the tests are correct: test results are recorded as facts. A policy layer outside EEA decides `PASS`. `BLOCKED` is an explicit violation. `UNKNOWN` means evidence is unavailable.
+
+The infrastructure owner must provide:
+
+1. the `eea-production` trust pin, written by the infrastructure;
+2. the production signer (KMS/HSM) and the authorizer key;
+3. a per-run `runner_attestation/v3` statement covering the launcher digest and the Supervisor code digest;
+4. signed toolchain and interpreter measurements, ideally backed by a platform quote.
+
+A process's own report of its identity is not remote attestation. Until these exist, production stays `UNKNOWN`.

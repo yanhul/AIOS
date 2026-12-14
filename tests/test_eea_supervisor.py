@@ -305,6 +305,8 @@ def _evidence(signer, req, *, now, **over):
          "runtime_inventory_digest": "v" * 64, "runtime_tree_digest": "t" * 64,
          "trust_anchors_digest": req["trust_anchors_digest"], "trust_pin_digest": "q" * 64,
          "runner_attestation": {"status": "unattested", "delegation_source": "workflow", "digest": None},
+         "launcher_source_digest": "l" * 64, "toolchain": {"version": "cc", "components": {"driver": "1" * 64}},
+         "interpreter_sha256": "y" * 64, "environment": "eea-test",
          "capability_report_digest": "d" * 64,
          "execution_units": [unit], "started_at": now, "finished_at": now, "expires_at": now + 10**12,
          "status": ATTESTED, "reasons": [],

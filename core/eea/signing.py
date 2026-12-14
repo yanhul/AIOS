@@ -30,10 +30,12 @@ from .evidence import TOP_FIELDS
 from .ledger import safe_name
 from .signer import key_id_for, verify_signature
 
-AUTH_SCHEMA = "aios.eea.run_authorization/v1"
-AUTH_DOMAIN = b"aios.eea.run_authorization/v1\x00"
+AUTH_SCHEMA = "aios.eea.run_authorization/v2"
+AUTH_DOMAIN = b"aios.eea.run_authorization/v2\x00"
+# supervisor_code_digest (R5): the authorizer computes it from the base commit (baseline.supervisor_code_digest);
+# the signer refuses evidence that names any other Supervisor code.
 AUTH_FIELDS = ("schema", "authorization_id", "repository_id", "pr_number", "pr_head_sha", "merge_base_sha",
-               "run_id", "issued_at", "expires_at", "authorizer_key_id")
+               "run_id", "supervisor_code_digest", "issued_at", "expires_at", "authorizer_key_id")
 PRODUCTION_CUSTODY_PREFIXES = ("kms:", "hsm:", "signer-service:")
 MAX_AUTH_TTL_S = 6 * 3600
 
@@ -123,6 +125,8 @@ class SigningAuthority:
         ident = unsigned.get("supervisor_identity") or {}
         if ident.get("key_id") != self.backend.key_id or ident.get("custody") != self.backend.custody:
             raise SigningRefused("evidence names another key or custody")
+        if ident.get("code_digest") != authorization["supervisor_code_digest"]:
+            raise SigningRefused("evidence names a Supervisor other than the authorized one")
         if not safe_name(unsigned["nonce"]) or not safe_name(authorization["authorization_id"]):
             raise SigningRefused("nonce or authorization id is not a safe identifier")
         if self.nonces.consumed(str(unsigned["nonce"])):

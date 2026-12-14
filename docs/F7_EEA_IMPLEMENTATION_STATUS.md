@@ -66,7 +66,7 @@ Three different things:
 | Infrastructure-provided delegation | systemd unit with `Delegate=yes` in a reviewed runner image | Only with a signed statement (below). |
 | Independently reviewed runner configuration | image digest + provisioning config reviewed by infra owners | Same statement, key held by infra owners. |
 
-External evidence required: a per-run `aios.eea.runner_attestation/v2` statement signed by a key in
+External evidence required: a per-run `aios.eea.runner_attestation/v3` statement signed by a key in
 the trust anchors' `runner_attestation_keys`, held by the infrastructure owners. It binds:
 - runner id and image digest (claims);
 - kernel; delegated cgroup root and its controllers;
@@ -140,3 +140,7 @@ Attribution:
 Decision: rootless cannot meet the existing invariants on this runner. **Root-only operation is formally retained.** A rootless path would need two infrastructure-provided pieces, both attested per runbook section 5:
 1. a delegated subtree that already contains the Supervisor's own cgroup, while keeping the Supervisor outside the unit leaves;
 2. an AppArmor profile for `eea-launch`.
+
+## Production boundary hardening (R1–R7)
+
+See `docs/F7_EEA_SECURITY_AUDIT.md` (table) and runbook §6. R1–R4 and R6 are implemented and tested. For R5 the binding is implemented, but the Supervisor identity is still unattested. Production stays `UNKNOWN`.

@@ -51,7 +51,9 @@ def env():
               "pivot_root_private_root", "probe_isolation", "trusted_init_lifecycle"):
         _need(cap["capabilities"][k] == "PASS", f"capability {k}={cap['capabilities'][k]}: {cap['evidence']}")
     with open(sandbox.LAUNCHER_SOURCE, "rb") as fh:
-        info = sandbox.build_launcher(fh.read(), os.path.join(work, "bin"))
+        src = fh.read()
+    with open(selftest.TOOLCHAIN_PIN, "rb") as fh:
+        info = sandbox.build_launcher(src, os.path.join(work, "bin"), sandbox.trusted_toolchain(fh.read()))
     leases = os.path.join(work, "leases")
     os.mkdir(leases, 0o700)
     ns = type("E", (), {})()

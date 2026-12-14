@@ -75,19 +75,91 @@ def _inside(path, roots):
     return any(real == os.path.realpath(r) or real.startswith(os.path.realpath(r).rstrip("/") + "/") for r in roots)
 
 
+# File systems on which another party (FUSE daemon, remote server) controls the content.
+_UNTRUSTED_FS = ("fuse", "nfs", "nfs4", "cifs", "smb3", "9p", "sshfs", "overlay-user")
+
+
+def _trusted_owner(st):
+    return st.st_uid in (0, os.geteuid())
+
+
+def _dir_ok(st):
+    if not stat.S_ISDIR(st.st_mode) or not _trusted_owner(st):
+        return False
+    if st.st_mode & 0o022:
+        # group/world-writable only as a root-owned sticky directory such as /tmp: other users can
+        # create names there but cannot rename or replace an entry owned by root/runner
+        return st.st_uid == 0 and bool(st.st_mode & stat.S_ISVTX)
+    return True
+
+
+def _mount_fstype(fd):
+    """File system type of the mount holding ``fd`` (from /proc/self/fdinfo mnt_id + mountinfo)."""
+    mnt = None
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("mnt_id:"):
+                mnt = line.split()[1]
+    if mnt is None:
+        return None
+    with open("/proc/self/mountinfo", encoding="utf-8") as fh:
+        for line in fh:
+            left, _, right = line.partition(" - ")
+            if left.split(" ", 1)[0] == mnt:
+                return right.split(" ", 1)[0]
+    return None
+
+
 def _read_file(path, candidate_roots):
-    if _inside(path, candidate_roots):
-        raise PermissionError("BLOCKED:pin file inside a candidate root")
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode):
-        raise PermissionError("pin file is not a regular file")
-    if st.st_uid not in (0, os.geteuid()) or st.st_mode & 0o022:
-        raise PermissionError("pin file writable by someone other than root/runner")
-    pst = os.lstat(os.path.dirname(os.path.abspath(path)))
-    if pst.st_uid not in (0, os.geteuid()) or pst.st_mode & 0o022:
-        raise PermissionError("pin directory writable by someone other than root/runner")
-    with open(path, "rb") as fh:
-        return fh.read(65536)
+    """Descriptor-based: walk from / with O_PATH|O_NOFOLLOW (no symlink anywhere), check every
+    directory on the opened descriptor, open the final component relative to its verified parent and
+    read from that descriptor. A rename or symlink swap after a check cannot redirect the read."""
+    if not os.path.isabs(path):
+        raise PermissionError("pin file path must be absolute")
+    parts = [p for p in path.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise PermissionError("pin file path must be normalized")
+    flags_dir = os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
+    fd = os.open("/", flags_dir)
+    try:
+        if not _dir_ok(os.fstat(fd)):
+            raise PermissionError("/ is not root-owned and write-protected")
+        for name in parts[:-1]:
+            try:
+                nfd = os.open(name, flags_dir, dir_fd=fd)
+            except OSError as exc:
+                raise PermissionError(f"pin path component {name!r} is not a plain directory: {exc.strerror}") \
+                    from None
+            os.close(fd)
+            fd = nfd
+            if not _dir_ok(os.fstat(fd)):
+                raise PermissionError(f"pin directory {name!r} is writable by someone other than root/runner")
+        try:
+            ffd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        except OSError as exc:
+            raise PermissionError(f"pin file not openable without following links: {exc.strerror}") from None
+    finally:
+        os.close(fd)
+    try:
+        real = os.readlink(f"/proc/self/fd/{ffd}")
+        if _inside(real, candidate_roots):
+            raise PermissionError("BLOCKED:pin file inside a candidate root")
+        st = os.fstat(ffd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PermissionError("pin file is not a regular file")
+        if not _trusted_owner(st) or st.st_mode & 0o022:
+            raise PermissionError("pin file writable by someone other than root/runner")
+        if st.st_nlink != 1:
+            raise PermissionError("pin file has additional hard links")
+        fstype = _mount_fstype(ffd)
+        if fstype is None or fstype.split(".", 1)[0] in _UNTRUSTED_FS or fstype in _UNTRUSTED_FS:
+            raise PermissionError(f"pin file is on an untrusted or unknown file system ({fstype})")
+        data = os.read(ffd, 65537)
+        if len(data) > 65536:
+            raise PermissionError("pin file too large")
+        return data
+    finally:
+        os.close(ffd)
 
 
 def load(env, *, repository_id, candidate_roots=(), now: int | None = None) -> PinResult:

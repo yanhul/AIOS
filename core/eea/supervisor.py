@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 from . import BLOCKED, UNKNOWN
-from . import capability, gitread, selftest
+from . import capability, gitread, runlock, selftest
 from .execute import ExecConfig, execute
 from .ledger import EvidenceLedger, LedgerError, NonceLedger
 from .signer import Signer
@@ -25,7 +25,7 @@ from .trust_anchor import load_trust_anchors
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 SELF_PATHS = tuple(sorted(f"core/eea/{p.name}" for p in Path(__file__).parent.glob("*.py"))) + (
-    "scripts/eea_supervisor.py", "core/eea/native/eea_launch.c")
+    "scripts/eea_supervisor.py", "core/eea/native/eea_launch.c", "eea/toolchain.json")
 BUNDLE_PREFIXES = ("tests/",)
 BUNDLE_FILES = ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "conftest.py")
 RESOURCE_POLICY_PATH = "eea/resource_policy.json"
@@ -123,6 +123,8 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
 
     pres = trust_pin.load(env, repository_id=request["repository_id"], candidate_roots=candidate_roots)
     bind["trust_pin_digest"] = pres.pin.digest if pres.pin else None
+    # R4: the environment comes only from the independent pin, never from an environment variable
+    bind["environment"] = pres.pin.environment if pres.pin else None
     if pres.status == BLOCKED:
         blocked += list(pres.reasons)
     elif pres.status == UNKNOWN:
@@ -181,31 +183,50 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
             ra_ledger = None  # evaluate() then reports the statement as invalid
     bind["runner_attestation"] = {k: v for k, v in runner_attestation.evaluate(
         exec_config.env, anchors.runner_keys, exec_config.env.get(selftest.CGROUP_ENV),
-        anchors_digest=anchors.digest, run_id=request.get("run_id"), nonce_ledger=ra_ledger).items()}
-    cap = selftest.run(exec_config.work_root, exec_config.env)
-    result["capability"] = cap
-    bind["capability_report_digest"] = digest(cap["capabilities"])
-    for name, state in sorted(cap["capabilities"].items()):
-        if state != "PASS":
-            unknown.append(f"runner capability {name}: {state}")
-    if unknown or blocked:
-        return finish()
+        anchors_digest=anchors.digest, run_id=request.get("run_id"),
+        supervisor_code_digest=bind["supervisor_code_digest"], nonce_ledger=ra_ledger).items()}
+    lock = None  # without a delegated root the selftest fails cgroup2_delegation and nothing runs
+    if exec_config.env.get(selftest.CGROUP_ENV):
+        try:
+            lock = runlock.RunLock(selftest.lock_dir(exec_config.env), exec_config.env[selftest.CGROUP_ENV],
+                                   run_id=str(request["run_id"]))
+            bind["run_lock"] = lock.acquire()
+        except (runlock.RunLockError, OSError) as exc:
+            unknown.append(f"exclusive cgroup execution lock not acquired: {exc}")
+            return finish()
     try:
-        if signer is None:
-            signer = Signer.from_runner_file(key_path, forbidden_roots=tuple(candidate_roots) + (git_dir,))
-        ledger = EvidenceLedger(ledger_dir, forbidden_roots=tuple(candidate_roots))
-    except (CustodyError, LedgerError) as exc:
-        unknown.append(f"signer/ledger unusable: {exc}")
-        return finish()
-    forbid = tuple(p for p in (key_path, ledger_dir, os.path.dirname(os.path.realpath(git_dir)), *candidate_roots)
-                   if p)
-    cfg = ExecConfig(**{**exec_config.__dict__, "forbid": tuple(exec_config.forbid) + forbid})
-    ex = launch_candidate(request=request, git_dir=git_dir, bind=bind, policy=RESOURCE_POLICY_V1, lock_bytes=lock,
-                          anchors_digest=anchors.digest, cap_digest=bind["capability_report_digest"], signer=signer,
-                          ledger=ledger, cfg=cfg, self_digest=bind["supervisor_code_digest"])
-    result["candidate_executed"] = ex["candidate_executed"]
-    result["units"] = ex["units"]
-    result["evidence"] = ex["evidence"]
-    result["status"] = ex["status"]
-    result["reasons"] = ex["reasons"]
-    return result
+        cap = selftest.run(exec_config.work_root, exec_config.env)
+        result["capability"] = cap
+        bind["capability_report_digest"] = digest(cap["capabilities"])
+        for name, state in sorted(cap["capabilities"].items()):
+            if state != "PASS":
+                unknown.append(f"runner capability {name}: {state}")
+        if unknown or blocked:
+            return finish()
+        try:
+            if signer is None:
+                signer = Signer.from_runner_file(key_path, forbidden_roots=tuple(candidate_roots) + (git_dir,))
+            ledger = EvidenceLedger(ledger_dir, forbidden_roots=tuple(candidate_roots))
+        except (CustodyError, LedgerError) as exc:
+            unknown.append(f"signer/ledger unusable: {exc}")
+            return finish()
+        forbid = tuple(p for p in (key_path, ledger_dir, os.path.dirname(os.path.realpath(git_dir)), *candidate_roots)
+                       if p)
+        cfg = ExecConfig(**{**exec_config.__dict__, "forbid": tuple(exec_config.forbid) + forbid})
+        ex = launch_candidate(request=request, git_dir=git_dir, bind=bind, policy=RESOURCE_POLICY_V1, lock_bytes=lock,
+                              anchors_digest=anchors.digest, cap_digest=bind["capability_report_digest"], signer=signer,
+                              ledger=ledger, cfg=cfg, self_digest=bind["supervisor_code_digest"])
+        result["candidate_executed"] = ex["candidate_executed"]
+        result["units"] = ex["units"]
+        result["evidence"] = ex["evidence"]
+        result["status"] = ex["status"]
+        result["reasons"] = ex["reasons"]
+        return result
+    finally:
+        try:
+            if lock is not None:
+                lock.release()
+        except runlock.RunLockError as exc:
+            result.setdefault("reasons", []).append(str(exc))
+            if result.get("status") not in (BLOCKED,):
+                result["status"] = UNKNOWN

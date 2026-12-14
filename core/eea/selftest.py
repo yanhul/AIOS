@@ -5,6 +5,7 @@ The payload is a trusted host binary (/usr/bin/true); no candidate code is invol
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import shutil
@@ -18,9 +19,32 @@ PASS, FAIL, UNK = "PASS", "FAIL", "UNKNOWN"
 POOL_ENV = "AIOS_EEA_ID_POOL"            # "uid_start:gid_start:count" explicitly delegated by the operator
 POOL_USER_ENV = "AIOS_EEA_ID_POOL_USER"  # or: take the range of this user from /etc/subuid,/etc/subgid
 CGROUP_ENV = "AIOS_EEA_CGROUP_DELEGATED_ROOT"
+TOOLCHAIN_PIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                             "eea", "toolchain.json")  # byte-compared with the base commit by the Supervisor
 MAP_HELPER_ENV = "AIOS_EEA_MAP_HELPER"   # "newuidmap": rootless feasibility only
 SELFTEST_LIMITS = {"pids_max": 16, "memory_max": 64 * 2**20, "memory_swap_max": 0, "memory_oom_group": 0,
                    "cpu_max": "100000 100000"}
+
+
+LOCK_DIR_ENV = "AIOS_EEA_LOCK_DIR"        # shared by every Supervisor on this host (R1)
+DEFAULT_LOCK_DIR = "/run/aios-eea"
+
+
+def lock_dir(env) -> str:
+    """Host-wide directory for execution locks and the shared id lease state (0700, root/runner)."""
+    d = env.get(LOCK_DIR_ENV) or DEFAULT_LOCK_DIR
+    if not os.path.isabs(d):
+        raise LeaseError("lock directory must be absolute")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def shared_lease_dir(env) -> str:
+    """Leases persist across runs (a crashed run's lease is reclaimed only when its ids are unused)."""
+    spec = env.get(POOL_ENV) or ("user:" + env.get(POOL_USER_ENV, ""))
+    d = os.path.join(lock_dir(env), "leases-" + hashlib.sha256(spec.encode()).hexdigest()[:16])
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
 
 
 def id_pool(env, lease_dir):
@@ -64,16 +88,17 @@ def run(work_root: str, env=None) -> dict:
     try:
         try:
             with open(sandbox.LAUNCHER_SOURCE, "rb") as fh:
-                info = sandbox.build_launcher(fh.read(), os.path.join(tmp, "bin"))
+                src = fh.read()
+            with open(TOOLCHAIN_PIN, "rb") as fh:
+                tool = sandbox.trusted_toolchain(fh.read())
+            info = sandbox.build_launcher(src, os.path.join(tmp, "bin"), tool)
             res["launcher_build"] = PASS
             ev["init_digest"] = info["init_digest"]
         except Exception as exc:  # noqa: BLE001 - any build failure is FAIL
             res["launcher_build"], ev["launcher_build"] = FAIL, str(exc)[:500]
             return {"capabilities": res, "facts": caps, "evidence": ev}
-        lease_dir = os.path.join(tmp, "leases")
-        os.mkdir(lease_dir, 0o700)
         try:
-            pool = id_pool(env, lease_dir)
+            pool = id_pool(env, shared_lease_dir(env))
             lease = pool.acquire("selftest")
             res["id_pool"] = PASS
         except (LeaseError, OSError, ValueError) as exc:
