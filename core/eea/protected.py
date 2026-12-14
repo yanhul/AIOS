@@ -8,7 +8,7 @@ PROTECTED_PATTERNS = (
     "core/eea/**", "scripts/eea_supervisor.py", "scripts/eea_capability_probe.py",
     "core/trusted_test_evidence.py", "scripts/ci_repair_run_trusted_tests.py",
     "docs/TRUST_ANCHORS.md", "docs/F7_EXTERNAL_EXECUTION_ATTESTATION.md", "docs/F7_EEA_IMPLEMENTATION_STATUS.md",
-    "docs/F7_EEA_PRODUCTION_RUNBOOK.md",
+    "docs/F7_EEA_PRODUCTION_RUNBOOK.md", "docs/F7_EEA_SECURITY_AUDIT.md",
     "eea/**", ".github/**", "tests/**",
     "**/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini",
     "**/sitecustomize.py", "**/usercustomize.py", "**/*.pth",
