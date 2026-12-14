@@ -151,3 +151,33 @@ def test_environment_mapping_must_be_a_mapping():
     import pytest
     with pytest.raises(ValueError):
         child_process_environment(["PATH=/usr/bin"])
+
+
+def test_gateway_receives_only_its_public_verifier_keys(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core import gateway_effect_adapter as gateway
+
+    monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", '{"key-1":"public-material"}')
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-parent-token")
+    captured = {}
+
+    def fake_run(*args, **kwargs):
+        captured.update(kwargs["env"])
+        return SimpleNamespace(returncode=0, stdout='{"ok":true}\\n', stderr="")
+
+    monkeypatch.setattr(gateway.subprocess, "run", fake_run)
+    transport = gateway.GatewayCLITransport(
+        cli_path="/synthetic/gateway",
+        state_path=str(tmp_path / "state"),
+        human_identity="test-actor",
+        governance={
+            "policy": "p",
+            "evidence_criteria": "e",
+            "promotion_criteria": "m",
+            "terminal_conditions": "t",
+            "trust_roots": "r",
+        },
+    )
+    assert transport.request("PING") == {"ok": True}
+    assert captured["AIOS_GATEWAY_RETRY_PUBLIC_KEYS"] == '{"key-1":"public-material"}'
+    assert "GITHUB_TOKEN" not in captured
