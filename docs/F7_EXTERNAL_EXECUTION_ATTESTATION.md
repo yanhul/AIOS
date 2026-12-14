@@ -198,8 +198,16 @@ Every unit also runs with:
 - A PID namespace whose PID 1 is the trusted init (section 5.3); when it exits, the
   kernel kills every process left in the namespace.
 - A wall-clock timeout enforced by the Supervisor.
-- Termination of the whole unit on any limit or timeout: `cgroup.kill`, then wait
-  until `cgroup.procs` is empty and the PID namespace is gone.
+- For timeout or a `pids.events:max` increase, the Supervisor sends a bounded
+  stop request over the init's private control pipe. The init kills every process in
+  its PID namespace except itself, reaps them, reports the observed child status and
+  exits. For OOM, the Supervisor correlates the `memory.events:oom_kill` delta with
+  the init's observed child termination. `memory.events:max` alone does not trigger
+  an OOM classification.
+- `cgroup.kill` is emergency cleanup only if the init fails to complete its
+  controlled shutdown. Because that also kills the init and prevents a trustworthy
+  init report, any use of emergency `cgroup.kill` makes the unit `UNKNOWN`; it is
+  never used to manufacture an `ATTESTED` termination record.
 - After every unit, a check that no process remains in the unit cgroup or PID
   namespace before the next unit starts.
 - Output beyond the capture cap is dropped and sets `output_truncated`; see
@@ -240,13 +248,17 @@ in evidence.
    groups cleared, `no_new_privs`, the rlimits, a new session, and no inherited
    descriptors except 0, 1, 2. The init
    `waitpid`s that child, records its exit status or signal, and reaps every orphan.
-5. When the unit's main process ends (or the Supervisor signals a timeout), the
-   init records how many processes remain, sends `SIGKILL` to all of them, reaps
+5. When the unit's main process ends, or the Supervisor sends a timeout/`pids.max`
+   stop request over the private control pipe, the init records how many namespace
+   processes remain, sends `SIGKILL` to every remaining process except itself, reaps
    them, reports `{exit_status, signal, survivors_killed, reaped}` to the Supervisor,
-   and exits.
+   and exits. The control pipe carries only bounded Supervisor-to-init control
+   messages and init-to-Supervisor lifecycle reports; it is never inherited by the
+   probe or candidate.
 6. The Supervisor `waitpid`s the init, confirms the cgroup is empty and the PID
-   namespace is gone, and cross-checks the timeout and the cgroup events with its own
-   observations.
+   namespace is gone, and cross-checks the timeout, stop request and cgroup event
+   deltas with its own observations. If the init cannot report or be reaped normally,
+   emergency cleanup may use `cgroup.kill`, but the unit is `UNKNOWN`.
 
 The candidate cannot affect the init: different UID, non-dumpable (no `ptrace`, no
 `/proc/1/mem`), no access to the control pipe, and signals from inside the namespace
