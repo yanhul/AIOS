@@ -45,6 +45,7 @@ from adapters.bounded_process import (
 )
 from core.effect_authority import PROVIDER_KEYRING_ENV, RETRY_KEYRING_ENV
 from core.provider_authority import PROVIDER_SIGNING_KEYS_ENV
+from core.process_env import child_process_environment
 from core.provider_ed25519 import ED25519_KEYRING_ENV
 from core.runtime import ProviderReceipt
 
@@ -123,7 +124,7 @@ class MiniMindAdapter:
             raise PermissionError(
                 f"AIOS parent environment exposes the {self.name!r} provider signing key; "
                 "workload receipts would be forgeable by the parent (fail closed)")
-        return {k: v for k, v in source.items() if k not in WITHHELD_ENV}
+        return child_process_environment(source, profile="untrusted")
 
     def execute(self, *, contract: dict, effect: dict, attempt_id: str) -> ProviderReceipt:
         if not self.name.strip():
