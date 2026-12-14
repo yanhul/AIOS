@@ -60,6 +60,7 @@ class KicadAdapter:
     project_path: str | None = None
     # Deployment-issued receipt signer; None -> receipts are non-authoritative.
     signer: ProviderReceiptSigner | None = None
+    env_profile: str = "untrusted"
 
     def __post_init__(self) -> None:
         if self.name != CAPABILITY:
@@ -168,7 +169,8 @@ class KicadAdapter:
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_output_bytes,
                 cwd=str(root),
-                env=child_process_environment(),
+                env=child_process_environment(profile=self.env_profile),
+                env_profile=self.env_profile,
             )
         except subprocess.TimeoutExpired as exc:
             raise timeout_error("KiCad CLI timed out; effect outcome requires reconciliation", exc) from exc

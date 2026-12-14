@@ -238,3 +238,17 @@ def test_signing_grant_rejects_mismatched_adapter_identity(monkeypatch):
     )
     with pytest.raises(PermissionError, match="does not match"):
         adapter.execute(contract={}, effect={"effect_id": "e"}, attempt_id="a")
+
+
+def test_internal_test_profile_adds_only_the_non_sensitive_probe_path():
+    source = {
+        "PATH": "/usr/bin",
+        "AIOS_TEST_ENV_DUMP": "/tmp/env-dump.json",
+        "GITHUB_TOKEN": "synthetic-token",
+        "PYTHONPATH": "/tmp/hijack",
+    }
+    assert child_process_environment(source) == {"PATH": "/usr/bin"}
+    assert child_process_environment(source, profile="internal_test") == {
+        "PATH": "/usr/bin",
+        "AIOS_TEST_ENV_DUMP": "/tmp/env-dump.json",
+    }

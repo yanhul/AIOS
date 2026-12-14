@@ -27,6 +27,7 @@ class SubprocessAdapter:
     max_output_bytes: int = 64 * 1024
     max_stderr_bytes: int = 64 * 1024
     max_input_bytes: int = 64 * 1024
+    env_profile: str = "untrusted"
     signing_key_grant: ProviderSigningKeyGrant | None = None
 
     def execute(self, *, contract: dict, effect: dict, attempt_id: str) -> ProviderReceipt:
@@ -57,7 +58,8 @@ class SubprocessAdapter:
                 timeout=self.timeout_seconds,
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_stderr_bytes,
-                env=child_process_environment(),
+                env=child_process_environment(profile=self.env_profile),
+                env_profile=self.env_profile,
                 provider_signing_grant=self.signing_key_grant,
             )
         except subprocess.TimeoutExpired as exc:

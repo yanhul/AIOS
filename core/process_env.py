@@ -12,7 +12,7 @@ from collections.abc import Mapping
 
 _BASE_ALLOWLIST = frozenset({
     "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME",
-    "TERM", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "AIOS_TEST_ENV_DUMP",
+    "TERM", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
 })
 
 _WINDOWS_ALLOWLIST = frozenset({
@@ -59,20 +59,27 @@ def is_runtime_control_env_key(key: str) -> bool:
 def child_process_environment(
     env: Mapping[str, str] | None = None,
     *,
+    profile: str = "untrusted",
     platform_name: str | None = None,
 ) -> dict[str, str]:
     """Return a fresh minimal environment, withholding credentials and runtime hooks.
 
     The same filtering applies to implicit parent environments and caller-supplied
-    mappings. On Windows environment names are matched case-insensitively.
+    mappings. The internal_test profile adds only the non-sensitive test probe
+    path. On Windows environment names are matched case-insensitively.
     """
     if env is not None and not isinstance(env, Mapping):
         raise ValueError("env must be a mapping or None")
+    if profile not in {"untrusted", "internal_test"}:
+        raise ValueError(f"unknown child environment profile: {profile!r}")
     platform = os.name if platform_name is None else platform_name
     if platform not in ("nt", "posix"):
         raise ValueError(f"unsupported platform name: {platform!r}")
 
     allowed = set(_BASE_ALLOWLIST)
+    if profile == "internal_test":
+        # Non-sensitive test probe path; never enabled for ordinary workloads.
+        allowed.add("AIOS_TEST_ENV_DUMP")
     if platform == "nt":
         allowed.update(_WINDOWS_ALLOWLIST)
         allowed_upper = frozenset(name.upper() for name in allowed)

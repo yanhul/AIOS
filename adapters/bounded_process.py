@@ -388,6 +388,7 @@ def run_bounded(
     max_stderr_bytes: int,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
+    env_profile: str = "untrusted",
     provider_signing_grant: ProviderSigningKeyGrant | None = None,
     cleanup_grace_seconds: float = DEFAULT_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess:
@@ -400,7 +401,7 @@ def run_bounded(
     if not cleanup_grace_seconds or cleanup_grace_seconds <= 0:
         raise ValueError("cleanup_grace_seconds must be positive")
 
-    child_env = child_process_environment(env)
+    child_env = child_process_environment(env, profile=env_profile)
     if provider_signing_grant is not None:
         if not isinstance(provider_signing_grant, ProviderSigningKeyGrant):
             raise TypeError("provider_signing_grant must be a ProviderSigningKeyGrant")

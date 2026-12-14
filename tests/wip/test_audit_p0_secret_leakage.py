@@ -110,6 +110,7 @@ def test_run_bounded_inherits_secrets(sandbox):
         max_stdout_bytes=65536,
         max_stderr_bytes=65536,
         env=None,  # <-- current default path under audit
+        env_profile="internal_test",
     )
     _assert_no_secrets(_read_dump(sandbox), "root-cause run_bounded(env=None)")
 
@@ -130,6 +131,7 @@ def test_run_bounded_scrubs_explicit_environment(sandbox):
         max_stdout_bytes=65536,
         max_stderr_bytes=65536,
         env=explicit,
+        env_profile="internal_test",
     )
     _assert_no_secrets(_read_dump(sandbox), "run_bounded(explicit env)")
 
@@ -141,6 +143,7 @@ def test_site1_subprocess_adapter(sandbox):
         name="probe",
         command=[sys.executable, sandbox["probe"]],
         timeout_seconds=30,
+        env_profile="internal_test",
     )
     contract = {"task_id": "T-audit", "actor": "audit"}
     adapter.execute(contract=contract, effect={"effect_id": "EF-audit"}, attempt_id="a1")
@@ -169,6 +172,7 @@ def test_site4_gateway_effect_adapter(sandbox):
             "policy": "p", "evidence_criteria": "e", "promotion_criteria": "pc",
             "terminal_conditions": "t", "trust_roots": "r",
         },
+        env_profile="internal_test",
     )
     try:
         adapter.request("ping")
@@ -301,7 +305,7 @@ print("fake kicad cli completed")
     )
     adapter = KicadAdapter(
         executable=str(cli), workspace_root=str(sandbox["tmp"]),
-        project_path=project.name, timeout_seconds=10,
+        project_path=project.name, timeout_seconds=10, env_profile="internal_test",
     )
     effect = {"effect_id": "kicad-p0", "attempt_id": "kicad-p0:attempt:1", "operation": "erc_check"}
     receipt = adapter.execute(contract={}, effect=effect, attempt_id=effect["attempt_id"])
@@ -348,7 +352,7 @@ output = pathlib.Path(args[args.index("--output") + 1])
         task_id="pcb-p0-runtime", input_dir=str(input_dir),
         output_dir=str(output_dir), kit_root=str(kit), phase="SCHEMATIC",
     )
-    code, receipt = run_kit(request, timeout_seconds=10)
+    code, receipt = run_kit(request, timeout_seconds=10, env_profile="internal_test")
     assert code == 0
     assert receipt["status"] == "PASS"
     _assert_no_secrets(_read_dump(sandbox), "PCB-EDA kit runtime")
