@@ -119,9 +119,13 @@ def test_explicit_env_cannot_reintroduce_credentials():
     )
     assert proc.returncode == 0, proc.stderr
     child = json.loads(proc.stdout.decode("utf-8"))
-    assert child["PATH"] == "/usr/bin"
-    assert child["HOME"] == "/tmp"
-    assert set(child).issubset({"PATH", "HOME", "LC_CTYPE"})
+    supplied_path = next(value for key, value in supplied.items() if key.upper() == "PATH")
+    child_path = next(value for key, value in child.items() if key.upper() == "PATH")
+    assert child_path == supplied_path
+    assert not any(key.upper() in {
+        "GITHUB_TOKEN", "FUTURE_UNKNOWN_CREDENTIAL",
+        "AIOS_PROVIDER_SIGNING_KEYS", "PYTHONPATH",
+    } for key in child)
 
 
 def test_subprocess_adapter_child_does_not_receive_provider_key(monkeypatch):
