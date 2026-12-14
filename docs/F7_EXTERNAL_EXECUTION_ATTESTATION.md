@@ -360,7 +360,7 @@ candidate code ran: `BLOCKED`.
 | --- | --- |
 | `ATTESTED` | Every execution unit in the plan was launched by the Supervisor under the verified policy and ended with execution facts it observed in full; integrity checks passed; evidence is complete and signed. |
 | `BLOCKED` | The Supervisor holds reliable evidence of a violation: a digest mismatch (bundle, inventory, runtime, config), an invalid signature on received evidence, a modified ledger entry, a protected-path patch, or a self-probe that shows host paths. |
-| `UNKNOWN` | Not enough to verify: sandbox could not be built, Supervisor crashed or was lost, evidence missing or truncated with no independent sign of tampering, missing trust anchor, expired or unverifiable evidence. |
+| `UNKNOWN` | Not enough to verify: sandbox could not be built, Supervisor crashed or was lost, required execution evidence missing or truncated with no independent sign of tampering, missing trust anchor, expired or unverifiable evidence. Output-stream truncation is handled separately by section 7.1. |
 
 Missing evidence is `BLOCKED` only when an independent, reliable tamper signal exists
 alongside it. If it cannot be told whether evidence was altered or merely lost, the
