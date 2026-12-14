@@ -18,6 +18,7 @@ PASS, FAIL, UNK = "PASS", "FAIL", "UNKNOWN"
 POOL_ENV = "AIOS_EEA_ID_POOL"            # "uid_start:gid_start:count" explicitly delegated by the operator
 POOL_USER_ENV = "AIOS_EEA_ID_POOL_USER"  # or: take the range of this user from /etc/subuid,/etc/subgid
 CGROUP_ENV = "AIOS_EEA_CGROUP_DELEGATED_ROOT"
+MAP_HELPER_ENV = "AIOS_EEA_MAP_HELPER"   # "newuidmap": rootless feasibility only
 SELFTEST_LIMITS = {"pids_max": 16, "memory_max": 64 * 2**20, "memory_swap_max": 0, "memory_oom_group": 0,
                    "cpu_max": "100000 100000"}
 
@@ -93,11 +94,12 @@ def run(work_root: str, env=None) -> dict:
             res["cgroup2_delegation"], ev["cgroup2_delegation"] = FAIL, f"{CGROUP_ENV} not set"
         spec = unit_spec("selftest", os.path.join(tmp, "root"), ["/usr/bin/true"], lease,
                          os.path.dirname(info["path"]), cgroup_leaf=leaf, cgroup_rel=rel, timeout_s=20,
-                         forbid=["/root", work_root])
+                         forbid=["/root", work_root], map_helper=env.get(MAP_HELPER_ENV) or None)
         rec = sandbox.run_unit(spec, info["path"], events=Delegation.events if leaf else None,
                                host_id_paths=["/root", work_root])
         proto = rec.get("protocol", [])
         ev["selftest_record"] = {k: rec.get(k) for k in ("status", "reasons", "init_ns", "maps", "init_cgroup",
+                                                        "setgroups", "protocol", "launcher_stderr",
                                                         "clone_into_cgroup", "probe", "init_report", "init_exit")}
         res["mount_pid_net_namespaces"] = PASS if rec.get("init_ns") and "CLONED" in proto and \
             not any("namespaces not distinct" in r for r in rec["reasons"]) else FAIL

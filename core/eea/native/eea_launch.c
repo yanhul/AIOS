@@ -53,7 +53,7 @@
 struct eea_mount_attr { uint64_t attr_set, attr_clr, propagation, userns_fd; };
 
 #define MAXN 64
-static char *newroot, *cgroup_dir, *chdir_to = "/", *probe_exe;
+static char *newroot, *cgroup_dir, *chdir_to = "/", *probe_exe, *map_helper;
 static unsigned long ui, gi, uc, gc;
 static char *binds[MAXN], *tmpfss[MAXN], *symlinks[MAXN], *envs[MAXN + 1], *forbids[MAXN], *rlims[8];
 static int nb, nt, ns, ne, nf, nr, out_fd = -1, err_fd = -1;
@@ -304,6 +304,26 @@ static int read_file(const char *path, char *buf, size_t cap) {
     return (int)n;
 }
 
+/* Rootless path: setuid helpers from shadow write the maps; they check the caller's subuid/subgid range. */
+static int run_map_helper(const char *prog, long pid, unsigned long inner_outer[4]) {
+    char p[32], a[4][32];
+    snprintf(p, sizeof p, "%ld", pid);
+    snprintf(a[0], 32, "%lu", inner_outer[0]); snprintf(a[1], 32, "%lu", inner_outer[1]);
+    snprintf(a[2], 32, "%lu", inner_outer[2]); snprintf(a[3], 32, "%lu", inner_outer[3]);
+    pid_t h = fork();
+    if (h < 0) return -1;
+    if (h == 0) {
+        char *av[] = {(char *)prog, p, "0", a[0], "1", "65534", a[2], "1", NULL};
+        char *ev[] = {NULL};
+        int dn = open("/dev/null", O_RDWR); dup2(dn, 0); dup2(dn, 1);
+        execve(prog, av, ev);
+        _exit(127);
+    }
+    int st = 0;
+    if (waitpid(h, &st, 0) < 0) return -1;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
+}
+
 int main(int argc, char **argv) {
     const char *base = strrchr(argv[0], '/'); base = base ? base + 1 : argv[0];
     if (strcmp(base, "eea-probe") == 0) return probe_main(argc, argv);
@@ -326,6 +346,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--out-fd")) out_fd = atoi(v);
         else if (!strcmp(a, "--err-fd")) err_fd = atoi(v);
         else if (!strcmp(a, "--probe-exe")) probe_exe = v;
+        else if (!strcmp(a, "--map-helper")) map_helper = v;
         else { fprintf(stderr, "bad arg %s\n", a); return 2; }
     }
     if (i >= argc || !newroot || !probe_exe || !ui || !gi || !uc || !gc) { fprintf(stderr, "usage\n"); return 2; }
@@ -351,14 +372,25 @@ int main(int argc, char **argv) {
     close(gate[0]); close(cin[0]); close(cout[1]); close(out_fd); close(err_fd);
     printf("CLONED %ld %d\n", pid, cgfd >= 0);
     char p[64], m[256], rb[256];
+    if (map_helper) {
+        unsigned long g[4] = {gi, 0, gc, 0}, u[4] = {ui, 0, uc, 0};
+        if (strcmp(map_helper, "newuidmap") != 0) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "map_helper_name"); }
+        if (run_map_helper("/usr/bin/newgidmap", pid, g)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "newgidmap"); }
+        if (run_map_helper("/usr/bin/newuidmap", pid, u)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "newuidmap"); }
+    } else {
+        snprintf(p, sizeof p, "/proc/%ld/gid_map", pid);
+        snprintf(m, sizeof m, "0 %lu 1\n65534 %lu 1\n", gi, gc);
+        if (write_file(p, m)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "gid_map"); }
+        snprintf(p, sizeof p, "/proc/%ld/uid_map", pid);
+        snprintf(m, sizeof m, "0 %lu 1\n65534 %lu 1\n", ui, uc);
+        if (write_file(p, m)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "uid_map"); }
+    }
+    snprintf(p, sizeof p, "/proc/%ld/setgroups", pid);
+    if (read_file(p, rb, sizeof rb) >= 0) printf("SETGROUPS %s", rb);
     snprintf(p, sizeof p, "/proc/%ld/gid_map", pid);
-    snprintf(m, sizeof m, "0 %lu 1\n65534 %lu 1\n", gi, gc);
-    if (write_file(p, m)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "gid_map"); }
     if (read_file(p, rb, sizeof rb) < 0) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "gid_map_read"); }
     printf("GIDMAP %s", rb);
     snprintf(p, sizeof p, "/proc/%ld/uid_map", pid);
-    snprintf(m, sizeof m, "0 %lu 1\n65534 %lu 1\n", ui, uc);
-    if (write_file(p, m)) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "uid_map"); }
     if (read_file(p, rb, sizeof rb) < 0) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); die_report(1, "uid_map_read"); }
     printf("UIDMAP %s", rb);
     snprintf(p, sizeof p, "/proc/%ld/cgroup", pid);

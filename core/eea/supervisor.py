@@ -20,7 +20,8 @@ from .signer import Signer
 from .canonical import digest, sha256_hex
 from .protected import locked_import_names, protected_hits
 from .signer import CustodyError, check_key_custody
-from .trust_anchor import PIN_ENV, load_trust_anchors
+from . import trust_pin
+from .trust_anchor import load_trust_anchors
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 SELF_PATHS = tuple(sorted(f"core/eea/{p.name}" for p in Path(__file__).parent.glob("*.py"))) + (
@@ -68,7 +69,9 @@ def _self_integrity(git_dir, base, root: Path):
 
 def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | None,
         candidate_roots=(), environ=None, supervisor_root: Path = PACKAGE_ROOT,
-        exec_config: ExecConfig | None = None) -> dict:
+        exec_config: ExecConfig | None = None, signer=None) -> dict:
+    """``signer``: an external signer client (signing.RemoteSigner). Without it the runner key file is
+    used and custody is ``ci-runner-file`` (never production)."""
     env = os.environ if environ is None else environ
     unknown, blocked, bind = [], [], {}
     result = {"schema": "aios.eea.preflight/v1", "candidate_executed": False, "bindings": bind}
@@ -118,17 +121,28 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
                     if p.startswith(BUNDLE_PREFIXES) or p.rsplit("/", 1)[-1] in BUNDLE_FILES)
     bind["test_bundle_digest"] = digest(bundle)
 
-    anchors = load_trust_anchors(git_dir, base, pin=env.get(PIN_ENV), candidate_roots=candidate_roots)
+    pres = trust_pin.load(env, repository_id=request["repository_id"], candidate_roots=candidate_roots)
+    bind["trust_pin_digest"] = pres.pin.digest if pres.pin else None
+    if pres.status == BLOCKED:
+        blocked += list(pres.reasons)
+    elif pres.status == UNKNOWN:
+        unknown += list(pres.reasons)
+    anchors = load_trust_anchors(git_dir, base, pin=pres.pin, candidate_roots=candidate_roots)
     bind["trust_anchors_digest"] = anchors.digest
-    if anchors.status == BLOCKED:
+    if pres.status is not None:
+        pass  # already reported; anchors without a usable pin add nothing
+    elif anchors.status == BLOCKED:
         blocked += list(anchors.reasons)
     elif anchors.status == UNKNOWN:
         unknown += list(anchors.reasons)
 
-    try:
-        check_key_custody(key_path, forbidden_roots=tuple(candidate_roots) + (git_dir,))
-    except CustodyError as exc:
-        unknown.append(f"signing key unusable: {exc}")
+    if signer is None:
+        try:
+            check_key_custody(key_path, forbidden_roots=tuple(candidate_roots) + (git_dir,))
+        except CustodyError as exc:
+            unknown.append(f"signing key unusable: {exc}")
+    elif not hasattr(signer, "sign") or not isinstance(getattr(signer, "custody", None), str):
+        unknown.append("external signer client malformed")
     if not ledger_dir or any(os.path.realpath(ledger_dir).startswith(os.path.realpath(r).rstrip("/") + "/")
                              or os.path.realpath(ledger_dir) == os.path.realpath(r) for r in candidate_roots):
         unknown.append("evidence ledger missing or inside a candidate root")
@@ -153,6 +167,9 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
         if os.path.realpath(exec_config.work_root).startswith(os.path.realpath(root).rstrip("/") + "/"):
             blocked.append("Supervisor work root is inside a candidate root")
             return finish()
+    from . import runner_attestation
+    bind["runner_attestation"] = {k: v for k, v in runner_attestation.evaluate(
+        exec_config.env, anchors.runner_keys, exec_config.env.get(selftest.CGROUP_ENV)).items() if k != "reasons"}
     cap = selftest.run(exec_config.work_root, exec_config.env)
     result["capability"] = cap
     bind["capability_report_digest"] = digest(cap["capabilities"])
@@ -162,7 +179,8 @@ def run(request: dict, *, git_dir: str, key_path: str | None, ledger_dir: str | 
     if unknown or blocked:
         return finish()
     try:
-        signer = Signer.from_runner_file(key_path, forbidden_roots=tuple(candidate_roots) + (git_dir,))
+        if signer is None:
+            signer = Signer.from_runner_file(key_path, forbidden_roots=tuple(candidate_roots) + (git_dir,))
         ledger = EvidenceLedger(ledger_dir, forbidden_roots=tuple(candidate_roots))
     except (CustodyError, LedgerError) as exc:
         unknown.append(f"signer/ledger unusable: {exc}")

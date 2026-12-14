@@ -81,12 +81,13 @@ class Signer:
         return self._key.sign(SIGNING_DOMAIN + canonical_bytes(unsigned_evidence)).hex()
 
 
-def verify_signature(public_key_hex: str, unsigned_evidence: dict, signature_hex: str) -> bool:
+def verify_signature(public_key_hex: str, unsigned_evidence: dict, signature_hex: str,
+                     domain: bytes = SIGNING_DOMAIN) -> bool:
     if Ed25519PublicKey is None:
         return False
     try:
         pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex))
-        pub.verify(bytes.fromhex(signature_hex), SIGNING_DOMAIN + canonical_bytes(unsigned_evidence))
+        pub.verify(bytes.fromhex(signature_hex), domain + canonical_bytes(unsigned_evidence))
         return True
     except (InvalidSignature, ValueError, TypeError):
         return False

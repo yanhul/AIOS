@@ -1,6 +1,7 @@
 """Runtime built from the pinned lock, then verified (design 6.2).
 
-Lock format: ``name==version --hash=sha256:<64 hex>`` per line, comments allowed, nothing else.
+Lock format: ``name==version --hash=sha256:<64 hex> [--hash=sha256:<64 hex>...]`` per line (one hash
+per platform/interpreter wheel), comments allowed, nothing else.
 Wheels are fetched with --require-hashes --no-deps --only-binary=:all: into a Supervisor-owned
 cache, installed with --no-index from that cache into a fresh venv, and the installed set is
 checked against the lock and each RECORD. Any failure before candidate code: UNKNOWN.
@@ -18,7 +19,7 @@ import sys
 from .canonical import digest, sha256_hex
 from .sandbox import file_digest, tree_digest
 
-_LINE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.+!-]+) --hash=sha256:([0-9a-f]{64})$")
+_LINE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.+!-]+)((?: --hash=sha256:[0-9a-f]{64})+)$")
 
 
 class RuntimeLockError(ValueError):
@@ -45,7 +46,8 @@ def parse_lock(text: str) -> dict:
         name = norm(m.group(1))
         if name in out:
             raise RuntimeLockError(f"duplicate lock entry {name}")
-        out[name] = (m.group(2), m.group(3))
+        hashes = frozenset(h.split(":", 1)[1] for h in m.group(3).split())
+        out[name] = (m.group(2), hashes)
     if "pytest" not in out:
         raise RuntimeLockError("lock does not pin pytest")
     return out
@@ -76,9 +78,9 @@ def verify_cache(lock: dict, cache: str) -> dict:
             raise RuntimeBuildError(f"unexpected file in wheel cache: {name}")
         dist, ver = name.split("-")[:2]
         h = file_digest(os.path.join(cache, name))
-        if norm(dist) not in lock or lock[norm(dist)] != (ver, h):
+        if norm(dist) not in lock or lock[norm(dist)][0] != ver or h not in lock[norm(dist)][1]:
             raise RuntimeBuildError(f"wheel {name} not in lock or hash mismatch")
-        seen[norm(dist)] = name
+        seen.setdefault(norm(dist), []).append(name)
     if set(seen) != set(lock):
         raise RuntimeBuildError(f"wheel cache incomplete: missing {sorted(set(lock) - set(seen))}")
     return seen

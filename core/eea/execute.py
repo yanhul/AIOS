@@ -33,6 +33,7 @@ class ExecConfig:
     env: dict = field(default_factory=dict)  # AIOS_EEA_CGROUP_DELEGATED_ROOT, AIOS_EEA_ID_POOL[_USER]
     wheel_cache: str | None = None
     granularity: str = "test_node"       # F7 targeted suite; "file" for the full suite
+    select: tuple = ()                   # Supervisor-chosen base test files; empty = whole base inventory
     evidence_ttl_ns: int = 3600 * 10**9
     forbid: tuple = ()                   # host paths whose identities must be unreachable
 
@@ -175,7 +176,8 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
         ctx = _Ctx(cfg, run_dir, launcher, rt, deleg, pool, policy, bundle)
 
         # Inventory from the base tree only (trusted code), inside the sandbox.
-        inv_rec = _run_one(ctx, "collect", "file", os.path.join(run_dir, "base"), ["--collect-only"])
+        inv_rec = _run_one(ctx, "collect", "file", os.path.join(run_dir, "base"),
+                           ["--collect-only", *cfg.select])
         out["units"].append({k: inv_rec.get(k) for k in ("unit_id", "status", "reasons")})
         if inv_rec["status"] is not None or inv_rec["init_report"]["exit_status"] != 0 or \
                 inv_rec["stdout"]["truncated"]:
@@ -184,6 +186,9 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
             return out
         nodes = sorted({ln.strip() for ln in inv_rec["stdout"]["retained"].decode("utf-8", "replace").splitlines()
                         if "::" in ln and not ln.startswith(" ")})
+        if cfg.select and any(n.split("::", 1)[0] not in cfg.select for n in nodes):
+            out["reasons"].append("collected nodes outside the selected files")
+            return out
         if not nodes:
             out["reasons"].append("base inventory is empty")
             return out
@@ -240,7 +245,9 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
             "probe_result": "clean" if status == ATTESTED else "incomplete",
             "probe_mount_table_digest": digest(mount_digests), "init_digest": launcher["init_digest"],
             "runtime_inventory_digest": rt["runtime_inventory_digest"], "runtime_tree_digest": rt["runtime_tree_digest"],
-            "trust_anchors_digest": anchors_digest, "capability_report_digest": cap_digest,
+            "trust_anchors_digest": anchors_digest, "trust_pin_digest": bind.get("trust_pin_digest"),
+            "runner_attestation": bind.get("runner_attestation") or {"status": "unattested"},
+            "capability_report_digest": cap_digest,
             "execution_units": units if status == ATTESTED else [], "started_at": started, "finished_at": now,
             "expires_at": now + cfg.evidence_ttl_ns, "status": status, "reasons": out["reasons"][:50],
             "supervisor_identity": {"key_id": signer.key_id, "code_digest": self_digest, "custody": signer.custody},

@@ -66,6 +66,7 @@ class UnitSpec:
     timeout_s: float = 60.0
     output_cap: int = 16 * 2**20
     probe_inside: str = "/eea/eea-launch"
+    map_helper: str | None = None                  # "newuidmap" for the rootless feasibility path
 
 
 def host_identities(paths) -> dict:
@@ -191,6 +192,8 @@ def run_unit(spec: UnitSpec, launcher: str, *, events=None, host_id_paths=(), cl
             "--probe-exe", spec.probe_inside, "--chdir", spec.chdir, "--out-fd", str(w_out), "--err-fd", str(w_err)]
     if spec.cgroup_leaf:
         args += ["--cgroup", spec.cgroup_leaf]
+    if spec.map_helper:
+        args += ["--map-helper", spec.map_helper]
     for src, dst, mode in [(os.path.dirname(launcher), os.path.dirname(spec.probe_inside), "ro"), *spec.binds]:
         args += ["--bind", f"{src}:{dst}:{mode}"]
     for dst, size, mode, owner in spec.tmpfs:
@@ -301,6 +304,8 @@ def run_unit(spec: UnitSpec, launcher: str, *, events=None, host_id_paths=(), cl
                         fail(UNKNOWN, "init namespaces not distinct from the Supervisor")
                 elif word in ("GIDMAP", "UIDMAP"):
                     rec.setdefault("maps", {}).setdefault(word, []).append(rest.split())
+                elif word == "SETGROUPS":
+                    rec["setgroups"] = rest.strip()
                 elif word == "CGROUP":
                     pass  # read independently below from /proc/<pid>/cgroup
                 elif word == "MAPS_WRITTEN":

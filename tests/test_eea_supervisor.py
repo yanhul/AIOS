@@ -23,11 +23,30 @@ from core.eea.ledger import EvidenceLedger, NonceLedger
 from core.eea.output_drain import drain
 from core.eea.protected import is_eea_protected_path
 from core.eea.signer import Signer
-from core.eea.trust_anchor import PIN_ENV, load_trust_anchors
+from core.eea import trust_pin
+from core.eea.trust_anchor import load_trust_anchors
 from core.eea.verify import verify
 from core.trusted_test_evidence import is_protected_test_path
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO_ID = 1
+
+
+def pin_doc(anchors_sha256, **over):
+    now = int(time.time())
+    d = {"schema": trust_pin.SCHEMA, "repository_id": REPO_ID, "environment": "eea-test",
+         "anchors_sha256": anchors_sha256, "issued_at": now - 60, "expires_at": now + 86400}
+    d.update(over)
+    return d
+
+
+def pin_env(anchors_sha256, **over):
+    """Test pin via the inline source. Pins a test anchors file only; never a production pin."""
+    return {trust_pin.INLINE_ENV: json.dumps(pin_doc(anchors_sha256, **over))}
+
+
+def tpin(anchors_sha256, **over):
+    return trust_pin.parse(json.dumps(pin_doc(anchors_sha256, **over)), "env")
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -145,7 +164,7 @@ def test_missing_trust_anchor_pin_refuses_candidate(repo, launches):
 
 
 def test_no_execution_config_refuses_candidate(repo, launches):
-    res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin})
+    res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin))
     assert res["status"] == UNKNOWN and res["candidate_executed"] is False
     assert any("no execution configuration" in r for r in res["reasons"])
     assert not repo.sentinel.exists() and launches == []
@@ -157,7 +176,7 @@ def test_failed_capability_selftest_refuses_candidate(repo, launches, tmp_path):
     work = Path(tempfile.mkdtemp(prefix="eea-wr-", dir="/var/tmp"))
     work.chmod(0o711)
     try:
-        res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin},
+        res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin),
                    exec_config=ExecConfig(work_root=str(work), env={"AIOS_EEA_ID_POOL": "300000:300000:64"}))
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -171,26 +190,26 @@ def test_failed_capability_selftest_refuses_candidate(repo, launches, tmp_path):
                                   "eea/resource_policy.json", "x.pth"])
 def test_protected_path_patch_blocked(repo, launches, monkeypatch, path):
     _ready(monkeypatch)
-    res = _run(repo, repo.candidate({path: "x = 1\n"}), {PIN_ENV: repo.pin})
+    res = _run(repo, repo.candidate({path: "x = 1\n"}), pin_env(repo.pin))
     assert res["status"] == BLOCKED and launches == [] and not repo.sentinel.exists()
 
 
 def test_candidate_controlled_trust_anchor_blocked(repo, launches):
     rogue = Signer(Ed25519PrivateKey.generate(), "ci-runner-file")
     doc = _anchors_doc(rogue).decode()
-    res = _run(repo, repo.candidate({"eea/trust_anchors.json": doc}), {PIN_ENV: sha256_hex(doc.encode())})
+    res = _run(repo, repo.candidate({"eea/trust_anchors.json": doc}), pin_env(sha256_hex(doc.encode())))
     assert res["status"] == BLOCKED and launches == []
     # anchors are read from base, so the candidate's pin cannot match base anchors either
     assert any("does not match pin" in r for r in res["reasons"])
 
 
 def test_trust_anchor_pin_mismatch_blocked(repo):
-    res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: "f" * 64})
+    res = _run(repo, repo.candidate(repo.benign), pin_env("f" * 64))
     assert res["status"] == BLOCKED
 
 
 def test_supervisor_repo_inside_candidate_root_blocked(repo):
-    res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin}, candidate_roots=(str(repo.work),))
+    res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin), candidate_roots=(str(repo.work),))
     assert res["status"] == BLOCKED
 
 
@@ -201,7 +220,7 @@ def test_supervisor_code_not_from_base_is_unknown(repo, monkeypatch, tmp_path, l
         (fake / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, fake / rel)
     (fake / "core/eea/verify.py").write_text("# bypass\n")
-    res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin}, supervisor_root=fake)
+    res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin), supervisor_root=fake)
     assert res["status"] == UNKNOWN and launches == []
     assert any("not the locked base_commit" in r for r in res["reasons"])
 
@@ -209,7 +228,7 @@ def test_supervisor_code_not_from_base_is_unknown(repo, monkeypatch, tmp_path, l
 def test_stale_merge_base_unknown(repo):
     head = repo.candidate(repo.benign)
     res = supervisor.run(repo.request(head, merge_base_sha=head), git_dir=repo.git_dir, key_path=repo.key,
-                         ledger_dir=repo.ledger, environ={PIN_ENV: repo.pin})
+                         ledger_dir=repo.ledger, environ=pin_env(repo.pin))
     assert res["status"] == UNKNOWN and any("merge base moved" in r for r in res["reasons"])
 
 
@@ -233,7 +252,7 @@ def test_key_custody_failures_unknown(repo, monkeypatch, case, launches):
         key, _ = _key(repo.tmp, "wr.pem", 0o644)
     else:
         key = None
-    res = _run(repo, repo.candidate(repo.benign), {PIN_ENV: repo.pin}, key_path=str(key) if key else None)
+    res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin), key_path=str(key) if key else None)
     assert res["status"] == UNKNOWN and launches == [] and any("signing key" in r for r in res["reasons"])
 
 
@@ -284,7 +303,9 @@ def _evidence(signer, req, *, now, **over):
          "config_digest": "c" * 64, "sandbox_policy_digest": "s" * 64, "resource_policy_digest": "p" * 64,
          "probe_result": "clean", "probe_mount_table_digest": "m" * 64, "init_digest": "i" * 64,
          "runtime_inventory_digest": "v" * 64, "runtime_tree_digest": "t" * 64,
-         "trust_anchors_digest": req["trust_anchors_digest"], "capability_report_digest": "d" * 64,
+         "trust_anchors_digest": req["trust_anchors_digest"], "trust_pin_digest": "q" * 64,
+         "runner_attestation": {"status": "unattested", "delegation_source": "workflow", "digest": None},
+         "capability_report_digest": "d" * 64,
          "execution_units": [unit], "started_at": now, "finished_at": now, "expires_at": now + 10**12,
          "status": ATTESTED, "reasons": [],
          "supervisor_identity": {"key_id": signer.key_id, "code_digest": "x" * 64, "custody": signer.custody}}
@@ -297,7 +318,7 @@ def vctx(repo):
     head = repo.candidate(repo.benign)
     req = repo.request(head, candidate_tree="t" * 40, patch_digest="p" * 64, test_bundle_digest="b" * 64,
                        trust_anchors_digest=repo.pin)
-    anchors = load_trust_anchors(repo.git_dir, repo.base, pin=repo.pin)
+    anchors = load_trust_anchors(repo.git_dir, repo.base, pin=tpin(repo.pin))
     nl = repo.tmp / "nonces"
     nl.mkdir(mode=0o700)
     now = time.time_ns()
@@ -389,9 +410,9 @@ def test_verifier_trust_anchor_missing_or_substituted(vctx):
     r = vctx.repo
     ev = _evidence(r.signer, vctx.req, now=vctx.now)
     assert verify(ev, vctx.req, load_trust_anchors(r.git_dir, r.base, pin=None), now_ns=vctx.now).status == UNKNOWN
-    assert verify(ev, vctx.req, load_trust_anchors(r.git_dir, r.base, pin="0" * 64),
+    assert verify(ev, vctx.req, load_trust_anchors(r.git_dir, r.base, pin=tpin("0" * 64)),
                   now_ns=vctx.now).status == BLOCKED
-    assert verify(ev, vctx.req, load_trust_anchors(r.git_dir, r.base, pin=r.pin, candidate_roots=(str(r.work),)),
+    assert verify(ev, vctx.req, load_trust_anchors(r.git_dir, r.base, pin=tpin(r.pin), candidate_roots=(str(r.work),)),
                   now_ns=vctx.now).status == BLOCKED
 
 
@@ -481,7 +502,7 @@ def value():
 """
     head = repo.candidate({"app/mod.py": attack})
     try:
-        res = _run(repo, head, {PIN_ENV: repo.pin, **env},
+        res = _run(repo, head, {**pin_env(repo.pin), **env},
                    exec_config=ExecConfig(work_root=str(work), env=env, wheel_cache=str(cache)))
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -496,7 +517,7 @@ def value():
     assert not host_marker.exists() and Path(repo.key).read_bytes() == key_before
     led = EvidenceLedger(repo.ledger)
     assert [e["attestation_id"] for _, e in led.entries()] == [ev["attestation_id"]]
-    anchors = load_trust_anchors(repo.git_dir, repo.base, pin=repo.pin)
+    anchors = load_trust_anchors(repo.git_dir, repo.base, pin=tpin(repo.pin))
     req = dict(repo.request(head), candidate_tree=ev["candidate_tree"], patch_digest=ev["patch_digest"],
                test_bundle_digest=ev["test_bundle_digest"], trust_anchors_digest=repo.pin)
     nl = tmp_path / "nonces"

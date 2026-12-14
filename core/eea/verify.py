@@ -11,6 +11,7 @@ from .canonical import CanonicalError, digest
 from .evidence import GRANULARITY, OUTCOMES, REF_FIELDS, TOP_FIELDS, UNIT_FIELDS
 from .ledger import LedgerError
 from .signer import verify_signature
+from .signing import is_production_custody
 
 
 @dataclass(frozen=True)
@@ -96,8 +97,16 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
     if evidence["status"] not in STATUSES:
         return _b("status not in the EEA status set")
     custody = ident.get("custody")
-    if custody not in anchors.allowed_custody or (production and custody == "ci-runner-file"):
+    if custody not in anchors.allowed_custody or (production and not is_production_custody(custody)):
         return _u(f"custody {custody!r} not acceptable here (signature valid, custody unproven)")
+    if production:
+        pin = getattr(anchors, "pin", None)
+        if pin is None or evidence["trust_pin_digest"] != pin.digest:
+            return _u("evidence not bound to the independent trust pin in force")
+        ra = evidence["runner_attestation"]
+        if not isinstance(ra, dict) or ra.get("status") != "attested" or \
+                ra.get("delegation_source") != "infrastructure":
+            return _u("runner not attested by infrastructure (workflow-created delegation is not proof)")
     if evidence_ledger is not None:
         try:
             if not evidence_ledger.contains(evidence):

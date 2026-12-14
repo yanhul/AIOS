@@ -1,10 +1,9 @@
 """Trust anchors (design section 10.1).
 
 Anchors are read only as a git object ``<base_commit>:eea/trust_anchors.json`` from a
-verifier-owned repository, and accepted only if their SHA-256 equals a pin supplied by
-configuration managed outside the repository (``AIOS_EEA_TRUST_ANCHORS_SHA256``, a protected
-deployment-environment setting). Pin missing: UNKNOWN. Mismatch or candidate-reachable source:
-BLOCKED.
+verifier-owned repository, and accepted only if their SHA-256 equals the ``anchors_sha256`` of a
+structured trust pin (trust_pin.py) loaded from configuration outside the repository. Pin missing,
+stale or malformed: UNKNOWN. Digest mismatch or candidate-reachable source: BLOCKED.
 """
 from __future__ import annotations
 
@@ -19,7 +18,7 @@ from .canonical import sha256_hex
 
 ANCHORS_PATH = "eea/trust_anchors.json"
 ANCHORS_SCHEMA = "aios.eea.trust_anchors/v1"
-PIN_ENV = "AIOS_EEA_TRUST_ANCHORS_SHA256"
+PIN_ENV = "AIOS_EEA_TRUST_PIN"
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX32B = re.compile(r"^[0-9a-f]{64}$")
 
@@ -31,6 +30,8 @@ class AnchorResult:
     keys: dict = field(default_factory=dict)  # key_id -> public key hex
     digest: str | None = None
     allowed_custody: tuple[str, ...] = ()
+    pin: object = None
+    runner_keys: dict = field(default_factory=dict)  # infrastructure attestation keys: key_id -> pub hex
 
 
 def _inside(path: str, roots) -> bool:
@@ -42,14 +43,14 @@ def _inside(path: str, roots) -> bool:
     return False
 
 
-def load_trust_anchors(git_dir: str, base_commit: str, *, pin: str | None,
-                       candidate_roots=()) -> AnchorResult:
+def load_trust_anchors(git_dir: str, base_commit: str, *, pin, candidate_roots=()) -> AnchorResult:
+    """``pin`` is a trust_pin.TrustPin (or None). A bare digest string is refused."""
     if _inside(git_dir, candidate_roots):
         return AnchorResult(BLOCKED, ("trust anchors requested from a candidate-writable location",))
-    if not pin:
+    if pin is None:
         return AnchorResult(UNKNOWN, ("trust-anchor pin missing (independent configuration not provided)",))
-    if not _HEX64.match(pin):
-        return AnchorResult(UNKNOWN, ("trust-anchor pin malformed",))
+    if not hasattr(pin, "anchors_sha256"):
+        return AnchorResult(UNKNOWN, ("bare anchors digest is not accepted: structured trust pin required",))
     try:
         raw = gitread.blob(git_dir, base_commit, ANCHORS_PATH)
     except gitread.GitReadError as exc:
@@ -57,7 +58,7 @@ def load_trust_anchors(git_dir: str, base_commit: str, *, pin: str | None,
     if raw is None:
         return AnchorResult(UNKNOWN, ("trust anchors absent at base commit",))
     got = sha256_hex(raw)
-    if got != pin:
+    if got != pin.anchors_sha256:
         return AnchorResult(BLOCKED, (f"trust anchors digest {got} does not match pin",), digest=got)
     try:
         doc = json.loads(raw)
@@ -69,8 +70,11 @@ def load_trust_anchors(git_dir: str, base_commit: str, *, pin: str | None,
                 continue
             keys[str(k["key_id"])] = k["public_key"]
         custody = tuple(str(c) for c in doc.get("allowed_custody", []))
+        runner_keys = {str(k["key_id"]): k["public_key"] for k in doc.get("runner_attestation_keys", [])
+                       if k.get("revoked") is False and _HEX32B.match(k.get("public_key", ""))}
     except (ValueError, AttributeError, KeyError, TypeError):
         return AnchorResult(UNKNOWN, ("trust anchors malformed",), digest=got)
     if not keys:
-        return AnchorResult(UNKNOWN, ("no trusted signing key pinned",), digest=got, allowed_custody=custody)
-    return AnchorResult(None, (), keys, got, custody)
+        return AnchorResult(UNKNOWN, ("no trusted signing key pinned",), digest=got, allowed_custody=custody,
+                            pin=pin)
+    return AnchorResult(None, (), keys, got, custody, pin, runner_keys)
