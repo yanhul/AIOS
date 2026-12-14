@@ -207,17 +207,23 @@ def test_signing_grant_is_explicit_and_provider_scoped(monkeypatch):
         "provider-a", authorized_providers=frozenset({"provider-a"})
     )
     assert grant is not None
-    code = "import json,os; print(json.dumps(json.loads(os.environ['AIOS_PROVIDER_SIGNING_KEYS'])))"
+    # F3: the grant arrives over a one-shot pipe, never as an environment value.
+    code = ("import json,os\n"
+            "env_has = 'AIOS_PROVIDER_SIGNING_KEYS' in os.environ\n"
+            "from core.provider_authority import consume_inherited_provider_signing_keys as c\n"
+            "print(json.dumps({'env_has': env_has, 'keys': c()}))")
     proc = run_bounded(
         [sys.executable, "-c", code],
         timeout=10,
         max_stdout_bytes=4096,
         max_stderr_bytes=4096,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         provider_signing_grant=grant,
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout.decode("utf-8")) == {
-        "provider-a": "synthetic-provider-a-secret"
+        "env_has": False,
+        "keys": {"provider-a": "synthetic-provider-a-secret"},
     }
 
 

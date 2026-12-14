@@ -111,7 +111,10 @@ def _call_sites():
 
 def test_scan_finds_the_known_call_sites():
     sites = _call_sites()
-    assert len(sites) >= 30, sites
+    # F5 consolidated the repair-workflow Git calls into core.git_safe.run_git,
+    # which removed duplicate call sites; the floor tracks that inventory.
+    assert len(sites) >= 24, sites
+    assert any(rel == "core/git_safe.py" for rel, *_ in sites), sites
 
 
 def test_scanner_detects_import_aliases():
@@ -186,9 +189,11 @@ def test_git_head_child_does_not_receive_deployment_secrets(monkeypatch, tmp_pat
 
     def fake(argv, **kwargs):
         seen["env"] = kwargs.get("env")
-        return "0" * 40 + "\n"
+        return subprocess.CompletedProcess(argv, 0, "0" * 40 + "\n", "")
 
-    monkeypatch.setattr(adapter.subprocess, "check_output", fake)
+    # git_head now goes through the hardened F5 wrapper (core.git_safe.run_git).
+    from core import git_safe
+    monkeypatch.setattr(git_safe.subprocess, "run", fake)
     adapter.git_head(tmp_path)
     assert seen["env"] is not None
     assert secret not in seen["env"]
