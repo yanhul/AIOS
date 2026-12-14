@@ -8,6 +8,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from core.process_env import child_process_environment
+from core.git_safe import GitConfigUntrusted, run_git
+from core.parent_hardening import ensure_parent_environ_confidential
+import shutil
 from typing import Mapping, Protocol, Sequence
 
 
@@ -124,8 +127,10 @@ class AgentRepairWorker:
         return target
 
     def _git(self, *args: str) -> str:
-        proc = subprocess.run(("git", *args), cwd=self.root, text=True, capture_output=True,
-                              timeout=self.timeout_seconds, check=False, env=child_process_environment())
+        try:
+            proc = run_git(args, cwd=self.root, timeout=self.timeout_seconds)
+        except GitConfigUntrusted as exc:
+            raise RepairWorkerError(f"untrusted git configuration: {exc}") from exc
         if proc.returncode:
             raise RepairWorkerError(f"git command failed ({proc.returncode}): {proc.stderr.strip()}")
         return proc.stdout.strip()
@@ -242,7 +247,15 @@ class AgentRepairWorker:
                 raise RepairWorkerError("test command is not in the trusted worker allowlist")
         # Environment allowlist: do not copy runner, authority, provider, SCM or
         # deployment credentials into repository-controlled test subprocesses.
-        with tempfile.TemporaryDirectory(prefix="aios-worker-test-home-") as home:
+        ensure_parent_environ_confidential()
+        with tempfile.TemporaryDirectory(prefix="aios-worker-test-home-") as home, \
+                tempfile.TemporaryDirectory(prefix="aios-worker-test-repo-") as scratch:
+            # F5: untrusted tests run in a disposable copy without .git, so they can
+            # neither plant .git/config (fsmonitor/hooks) for later trusted Git
+            # calls nor read persisted SCM credentials from it.
+            workdir = Path(scratch) / "repo"
+            shutil.copytree(self.root, workdir, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git"))
             test_env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "HOME": home,
@@ -262,7 +275,7 @@ class AgentRepairWorker:
                     test_env[name] = os.environ[name]
             results = []
             for i, command in enumerate(selected):
-                proc = subprocess.run(command, cwd=self.root, text=True, capture_output=True,
+                proc = subprocess.run(command, cwd=workdir, text=True, capture_output=True,
                                       timeout=self.timeout_seconds, check=False, env=test_env)
                 results.append({"command": list(command), "returncode": proc.returncode,
                                 "stdout_sha256": self._sha256_text(proc.stdout),

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 
+from core.git_safe import run_git
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
 from core.process_env import child_process_environment
 from core.authority import authorize, persist_contract, persist_permit
@@ -18,8 +19,7 @@ from core.provider_authority import ProviderReceiptSigner
 
 
 def git(*args: str) -> str:
-    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,
-                        env=child_process_environment())
+    p = run_git(args, check=True)
     return p.stdout.strip()
 
 

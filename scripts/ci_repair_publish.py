@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from core.git_safe import run_git
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
 from core.effect_authority import ProviderKeyring
 from core.repair_reconcile import reconcile_repair
@@ -14,8 +15,7 @@ from core.process_env import child_process_environment
 
 
 def git(*args: str) -> str:
-    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,
-                        env=child_process_environment())
+    p = run_git(args, check=True)
     return p.stdout.strip()
 
 
