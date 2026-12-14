@@ -1,4 +1,4 @@
-"""B09: inventory process creation and require explicit child environments."""
+"""B09: inventory process creation and require filtered child environments."""
 import ast
 import subprocess
 from pathlib import Path
@@ -21,6 +21,22 @@ def _dotted_name(node):
     return None
 
 
+def _is_unfiltered_env_expression(node, module_aliases):
+    """Reject explicit inheritance and direct copies of os.environ."""
+    if isinstance(node, ast.Constant) and node.value is None:
+        return True
+    if isinstance(node, ast.Attribute) and node.attr == "environ":
+        owner = _dotted_name(node.value)
+        return module_aliases.get(owner, owner) == "os"
+    if isinstance(node, ast.Call):
+        # dict(os.environ) and dict(os.environ.items()) are still ambient copies.
+        if isinstance(node.func, ast.Name) and node.func.id == "dict":
+            return any(_is_unfiltered_env_expression(arg, module_aliases) for arg in node.args)
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "items":
+            return _is_unfiltered_env_expression(node.func.value, module_aliases)
+    return False
+
+
 def _scan_tree(tree, rel):
     module_aliases = {}
     function_aliases = {}
@@ -38,6 +54,9 @@ def _scan_tree(tree, rel):
         if not isinstance(node, ast.Call):
             continue
         kws = {kw.arg for kw in node.keywords}
+        for kw in node.keywords:
+            if kw.arg == "env" and _is_unfiltered_env_expression(kw.value, module_aliases):
+                kws.add("env=<unsafe>")
         fn = node.func
         if isinstance(fn, ast.Name):
             if fn.id == "run_bounded":
@@ -115,22 +134,38 @@ bounded(["x"], env={})
     }
 
 
-def test_every_subprocess_call_site_passes_an_explicit_environment():
-    missing = [
-        f"{rel}:{line} {fn}"
+def test_scanner_marks_unfiltered_environment_expressions_as_unsafe():
+    tree = ast.parse("""
+import os
+import subprocess as sp
+from os import environ as inherited
+subprocess.run(["a"], env=os.environ)
+sp.run(["b"], env=dict(os.environ))
+sp.run(["c"], env=dict(os.environ.items()))
+sp.run(["d"], env=None)
+sp.run(["e"], env=child_process_environment())
+""")
+    sites = _scan_tree(tree, "fixture.py")
+    unsafe = [site for site in sites if "env=<unsafe>" in site[3]]
+    assert len(unsafe) == 4, sites
+
+
+def test_every_subprocess_call_site_passes_a_filtered_environment():
+    violations = [
+        f"{rel}:{line} {fn} ({'missing env=' if 'env' not in kws else 'unfiltered env expression'})"
         for rel, line, fn, kws in _call_sites()
-        if fn.startswith(("subprocess.", "asyncio.", "run_bounded")) and "env" not in kws
+        if fn.startswith(("subprocess.", "asyncio.", "run_bounded"))
+        and ("env" not in kws or "env=<unsafe>" in kws)
     ]
-    assert not missing, (
-        "child process call site lacks explicit env=child_process_environment(): "
-        + ", ".join(missing)
+    assert not violations, (
+        "child process call sites must use a filtered environment, not inherit os.environ: "
+        + ", ".join(violations)
     )
 
 
 def test_no_os_level_process_launch_that_cannot_take_a_filtered_environment():
     raw = [
-        f"{rel}:{line} {fn}"
-        for rel, line, fn, _ in _call_sites()
+        f"{rel}:{line} {fn}" for rel, line, fn, _ in _call_sites()
         if fn in ("os.system", "os.popen")
         or (fn.startswith("os.exec") and not fn.endswith("e"))
         or (fn.startswith("os.spawn") and not fn.endswith("e"))
@@ -150,7 +185,7 @@ def test_git_head_child_does_not_receive_deployment_secrets(monkeypatch, tmp_pat
 
     def fake(argv, **kwargs):
         seen["env"] = kwargs.get("env")
-        return "0" * 40 + "\n"
+        return "0" * 40 + "\\n"
 
     monkeypatch.setattr(adapter.subprocess, "check_output", fake)
     adapter.git_head(tmp_path)
@@ -168,11 +203,7 @@ def test_minimind_adapter_still_runs_as_a_script(tmp_path):
     env["MINIMIND_ROOT"] = str(tmp_path)
     proc = subprocess.run(
         [sys.executable, str(ROOT / "adapters" / "minimind" / "adapter.py")],
-        cwd=str(tmp_path),
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=60,
+        cwd=str(tmp_path), capture_output=True, text=True, env=env, timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["provenance"]["adapter"] == "minimind.model@1"
