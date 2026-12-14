@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 
 from . import BLOCKED, UNKNOWN
@@ -92,6 +93,14 @@ class EvidenceLedger:
                    for _, e in self.entries())
 
 
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def safe_name(name) -> bool:
+    """Ledger entry names come from evidence or requests: never a path (no '/', no leading dot)."""
+    return isinstance(name, str) and bool(_SAFE_NAME.match(name))
+
+
 class NonceLedger:
     """Verifier-owned: a nonce can be consumed once."""
 
@@ -99,12 +108,17 @@ class NonceLedger:
         _check_dir(path, forbidden_roots)
         self.path = path
 
+    def _name(self, nonce):
+        if not safe_name(nonce):
+            raise LedgerError(BLOCKED, "nonce is not a safe ledger entry name")
+        return nonce
+
     def consumed(self, nonce: str) -> bool:
-        return os.path.exists(os.path.join(self.path, nonce))
+        return os.path.exists(os.path.join(self.path, self._name(nonce)))
 
     def consume(self, nonce: str) -> bool:
         try:
-            _write_excl(self.path, nonce, b"consumed\n")
+            _write_excl(self.path, self._name(nonce), b"consumed\n")
             return True
         except FileExistsError:
             return False

@@ -107,6 +107,8 @@ The infrastructure owner, not the workflow, issues one statement per run and sig
 | `issued_at`, `expires_at` | validity ≤ 1 h | in window |
 | `key_id` | infrastructure key | pinned, not revoked |
 
+The Supervisor copies the signed statement (fields plus signature) into the evidence. The production verifier re-checks it independently: the signature against `runner_attestation_keys`, the run id, the anchors digest, that the launcher digest equals the evidence `init_digest`, validity at the evidence start time, and that recorded fields equal the signed ones. It also consumes the statement nonce in its own ledger. A `status: attested` claim without a verifiable statement gives `UNKNOWN`.
+
 Delivered as a file named by `AIOS_EEA_RUNNER_ATTESTATION_FILE`, written by the infrastructure agent and not by the workflow. `AIOS_EEA_DELEGATION_SOURCE=workflow` is a self-declared label and is never accepted as attestation.
 
 Fields the Supervisor cannot check (`runner_id`, `image_digest`) rest on the infrastructure key alone. A stronger form backs them with a platform quote (TPM / confidential-VM attestation) or image provenance, and the verifier checks that quote independently.

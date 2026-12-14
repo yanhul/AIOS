@@ -29,8 +29,11 @@ def _check(value, path="$"):
 
 def canonical_bytes(value) -> bytes:
     _check(value)
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                      allow_nan=False).encode("utf-8")
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                          allow_nan=False).encode("utf-8")
+    except UnicodeEncodeError:
+        raise CanonicalError("string is not valid Unicode (lone surrogate)") from None
 
 
 def sha256_hex(data: bytes) -> str:

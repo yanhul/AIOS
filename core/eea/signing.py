@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from . import ATTESTED, SCHEMA, STATUSES, SIGNING_DOMAIN
 from .canonical import CanonicalError, canonical_bytes, digest
 from .evidence import TOP_FIELDS
+from .ledger import safe_name
 from .signer import key_id_for, verify_signature
 
 AUTH_SCHEMA = "aios.eea.run_authorization/v1"
@@ -122,6 +123,8 @@ class SigningAuthority:
         ident = unsigned.get("supervisor_identity") or {}
         if ident.get("key_id") != self.backend.key_id or ident.get("custody") != self.backend.custody:
             raise SigningRefused("evidence names another key or custody")
+        if not safe_name(unsigned["nonce"]) or not safe_name(authorization["authorization_id"]):
+            raise SigningRefused("nonce or authorization id is not a safe identifier")
         if self.nonces.consumed(str(unsigned["nonce"])):
             raise SigningRefused("evidence nonce already used")
         if not self.auth_ledger.consume(str(authorization["authorization_id"])):

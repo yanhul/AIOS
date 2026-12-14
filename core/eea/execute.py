@@ -9,6 +9,7 @@ import io
 import os
 import secrets
 import shutil
+import sys
 import tarfile
 import tempfile
 import time
@@ -20,6 +21,7 @@ from .canonical import digest, sha256_hex
 from .cgroup import CgroupError, Delegation
 from .evidence import sign
 from .idlease import LeaseError
+from .protected import shadow_hits
 
 LAUNCHER_PATH = "core/eea/native/eea_launch.c"
 ENV_ALLOW = {"PATH": "/usr/bin:/bin", "HOME": "/home", "TMPDIR": "/tmp", "LANG": "C.UTF-8",
@@ -156,6 +158,12 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
             rt = runtime.build(lock_bytes, cache, os.path.join(run_dir, "runtime"))
         except (runtime.RuntimeLockError, runtime.RuntimeBuildError, OSError) as exc:
             out["reasons"].append(f"runtime not built/verified: {exc}")
+            return out
+        shadow = shadow_hits(gitread.changed_paths(git_dir, base, head),
+                             runtime.top_level_names(rt["venv"]) | frozenset(sys.stdlib_module_names))
+        if shadow:
+            out["status"] = BLOCKED
+            out["reasons"].append(f"patch shadows runtime or stdlib modules: {shadow}")
             return out
         try:
             deleg = Delegation(cfg.env[selftest.CGROUP_ENV])

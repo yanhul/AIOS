@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from core.eea import BLOCKED, UNKNOWN, runner_attestation, signing, trust_pin
+from core.eea import ATTESTED, BLOCKED, UNKNOWN, runner_attestation, signing, trust_pin
 from core.eea.canonical import canonical_bytes, sha256_hex
 from core.eea.ledger import NonceLedger
 from core.eea.signer import Signer, key_id_for
@@ -481,3 +481,107 @@ def test_supervisor_refuses_external_signer_not_pinned_by_anchors(repo, launches
     res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin), signer=Client())
     assert res["status"] == UNKNOWN and launches == []
     assert any("not pinned by the trust anchors" in r for r in res["reasons"])
+
+
+# ------------------------------------------------------------------ audit regression: runner attestation is re-verified
+
+def _prod_ra_ctx(vctx, tmp_path, monkeypatch):
+    import dataclasses
+    monkeypatch.setattr("core.eea.verify.is_production_custody", lambda c: True)  # stands in for KMS custody only
+    monkeypatch.setattr(runner_attestation, "_controllers", lambda root: ["cpu", "memory", "pids"])
+    infra = Signer(Ed25519PrivateKey.generate(), "infra")  # throwaway test key, not an infrastructure key
+    anchors = dataclasses.replace(vctx.anchors, runner_keys={infra.key_id: infra.public_key_hex})
+    nd = tmp_path / f"ran-{os.urandom(3).hex()}"
+    nd.mkdir(mode=0o700)
+
+    def ra(**over):
+        st = _statement(tmp_path, infra, **{"trust_anchors_sha256": anchors.digest, "run_id": vctx.req["run_id"],
+                                            "launcher_sha256": "1" * 64, **over})
+        return runner_attestation.evaluate({runner_attestation.FILE_ENV: st}, anchors.runner_keys, RA_ROOT,
+                                           anchors_digest=anchors.digest, run_id=vctx.req["run_id"],
+                                           nonce_ledger=NonceLedger(str(nd)))
+    return anchors, ra
+
+
+def _prod_ev(vctx, ra, **over):
+    over.setdefault("init_digest", "1" * 64)
+    return _evidence(vctx.repo.signer, vctx.req, now=vctx.now, trust_pin_digest=vctx.anchors.pin.digest,
+                     runner_attestation=ra, **over)
+
+
+def test_production_verifier_rejects_self_declared_runner_attestation(vctx, tmp_path, monkeypatch):
+    """Audit finding: a bare {"status": "attested"} written by the runner used to be accepted."""
+    anchors, _ra = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    for claim in ({"status": "attested", "delegation_source": "infrastructure"},
+                  {"status": "attested", "delegation_source": "infrastructure", "statement": {"nonce": "x"}}):
+        v = verify(_prod_ev(vctx, claim), vctx.req, anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now,
+                   production=True)
+        assert v.status == UNKNOWN and "not independently verified" in v.reasons[0], v
+
+
+def test_production_verifier_rechecks_statement_bindings_and_replay(vctx, tmp_path, monkeypatch):
+    anchors, ra = _prod_ra_ctx(vctx, tmp_path, monkeypatch)
+    good = ra()
+    assert good["status"] == "attested" and "statement" in good, good
+    v = verify(_prod_ev(vctx, good), vctx.req, anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now, production=True)
+    assert v.status == ATTESTED, v
+    # same statement in another evidence (new evidence nonce): replay of the infrastructure statement
+    v2 = verify(_prod_ev(vctx, good, nonce="m" * 32), vctx.req, anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now,
+                production=True)
+    assert v2.status == BLOCKED and "runner attestation statement already used" in v2.reasons[0], v2
+    # launcher recorded in evidence differs from the attested launcher
+    v3 = verify(_prod_ev(vctx, ra(), nonce="k" * 32, init_digest="2" * 64), vctx.req, anchors, now_ns=vctx.now,
+                production=True)
+    assert v3.status == UNKNOWN and "attested launcher differs" in v3.reasons[0], v3
+    # runner rewrote a recorded field / statement signed for another run / tampered statement
+    forged = dict(ra(), runner_id="other")
+    assert "evidence runner_id differs" in verify(_prod_ev(vctx, forged, nonce="h" * 32), vctx.req, anchors,
+                                                  now_ns=vctx.now, production=True).reasons[0]
+    tampered = ra()
+    tampered = dict(tampered, statement=dict(tampered["statement"], image_digest="sha256:" + "f" * 64),
+                    image_digest="sha256:" + "f" * 64)
+    assert "signature invalid" in verify(_prod_ev(vctx, tampered, nonce="g" * 32), vctx.req, anchors,
+                                         now_ns=vctx.now, production=True).reasons[0]
+    other_run = ra(run_id="another-run")  # Supervisor already refuses it; verifier refuses it independently
+    assert other_run["status"] == "invalid"
+    smuggled = dict(good, statement=dict(other_run.get("statement") or json.loads(Path(
+        _statement(tmp_path, Signer(Ed25519PrivateKey.generate(), "x"))).read_text())))
+    assert verify(_prod_ev(vctx, smuggled, nonce="f" * 32), vctx.req, anchors, now_ns=vctx.now,
+                  production=True).status == UNKNOWN
+
+
+# ------------------------------------------------------------------ audit regression: untrusted names and encodings
+
+@pytest.mark.parametrize("nonce", ["..", "/etc", "a/../../x", ".hidden", "", "x" * 200, "a\x00b"])
+def test_signer_refuses_path_like_nonce_without_touching_ledgers(sctx, tmp_path, nonce):
+    """Audit finding: the evidence nonce (runner input) was used as a file name in the signer's ledger."""
+    auth = _auth(sctx.authorizer, sctx.req)
+    with pytest.raises(signing.SigningRefused, match="safe identifier"):
+        sctx.authority.sign(dict(sctx.unsigned, nonce=nonce), auth)
+    assert sorted(os.listdir(tmp_path / "auth")) == [] and sorted(os.listdir(tmp_path / "nonce")) == []
+    assert len(sctx.authority.sign(dict(sctx.unsigned), auth)) == 128  # authorization was not burned
+
+
+def test_nonce_ledger_rejects_unsafe_names(tmp_path):
+    from core.eea.ledger import LedgerError
+    d = tmp_path / "n"
+    d.mkdir(mode=0o700)
+    nl = NonceLedger(str(d))
+    for bad in ("..", "/etc", "../x", ".x", "a/b", ""):
+        with pytest.raises(LedgerError):
+            nl.consumed(bad)
+        with pytest.raises(LedgerError):
+            nl.consume(bad)
+    assert nl.consume("ra-" + "a" * 32) and not nl.consume("ra-" + "a" * 32)
+
+
+def test_verifier_lone_surrogate_is_a_verdict_not_a_crash(vctx):
+    """Audit finding: canonical encoding raised UnicodeEncodeError for JSON-parsed lone surrogates."""
+    from core.eea.canonical import CanonicalError, canonical_bytes
+    bad = json.loads('{"x": "\\ud800"}')
+    with pytest.raises(CanonicalError):
+        canonical_bytes(bad)
+    ev = _evidence(vctx.repo.signer, vctx.req, now=vctx.now)
+    ev["reasons"] = [bad["x"]]
+    assert verify(ev, vctx.req, vctx.anchors, nonce_ledger=vctx.nonces, now_ns=vctx.now, production=False).status \
+        == BLOCKED

@@ -76,3 +76,22 @@ def test_runtime_tamper_detected_by_inventory(cache, tmp_path):
     open(os.path.join(sp, "extra_pkg", "__init__.py"), "w").close()
     with pytest.raises(runtime.RuntimeBuildError):
         runtime.inventory(dest, runtime.parse_lock(LOCK.decode()))
+
+
+def test_top_level_names_and_shadow_hits(tmp_path):
+    """Audit finding: shadowing was checked against distribution names (pyyaml), not import names (yaml)."""
+    from core.eea.protected import protected_hits, shadow_hits, locked_import_names
+    sp = tmp_path / "v" / "lib" / "python3.12" / "site-packages"
+    sp.mkdir(parents=True)
+    for d in ("yaml", "_pytest", "pytest", "PyYAML-6.0.3.dist-info", "__pycache__"):
+        (sp / d).mkdir()
+    for f in ("py.py", "_cffi_backend.cpython-312-x86_64-linux-gnu.so", "distutils-precedence.pth"):
+        (sp / f).write_text("")
+    names = runtime.top_level_names(str(tmp_path / "v"))
+    assert names == {"yaml", "_pytest", "pytest", "py", "_cffi_backend"}
+    paths = ["yaml.py", "py.py", "_pytest/x.py", "_cffi_backend.so", "json.py", "core/yaml.py", "app/mod.py"]
+    lock = (Path(__file__).resolve().parents[1] / "eea/requirements.lock").read_text()
+    assert "yaml.py" not in protected_hits(paths, locked_import_names(lock))  # the gap the new check closes
+    import sys
+    assert shadow_hits(paths, names | frozenset(sys.stdlib_module_names)) == [
+        "_cffi_backend.so", "_pytest/x.py", "json.py", "py.py", "yaml.py"]

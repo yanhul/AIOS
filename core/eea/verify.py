@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import ATTESTED, BLOCKED, SCHEMA, STATUSES, UNKNOWN
+from . import ATTESTED, BLOCKED, SCHEMA, STATUSES, UNKNOWN, runner_attestation
 from .canonical import CanonicalError, digest
 from .evidence import GRANULARITY, OUTCOMES, REF_FIELDS, TOP_FIELDS, UNIT_FIELDS
 from .ledger import LedgerError
@@ -107,6 +107,17 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
         if not isinstance(ra, dict) or ra.get("status") != "attested" or \
                 ra.get("delegation_source") != "infrastructure":
             return _u("runner not attested by infrastructure (workflow-created delegation is not proof)")
+        ra_fail = runner_attestation.verify_in_evidence(
+            ra, getattr(anchors, "runner_keys", {}) or {}, anchors_digest=getattr(anchors, "digest", None),
+            run_id=request.get("run_id"), launcher_sha256=evidence["init_digest"], started_at_ns=evidence["started_at"])
+        if ra_fail:
+            return _u("runner attestation not independently verified: " + "; ".join(ra_fail))
+        ra_nonce = "ra-" + ra["statement"]["nonce"]
+        try:
+            if nonce_ledger is not None and nonce_ledger.consumed(ra_nonce):
+                return _b("runner attestation statement already used (replay)")
+        except LedgerError as exc:
+            return Verdict(exc.status, (str(exc),))
     if evidence_ledger is not None:
         try:
             if not evidence_ledger.contains(evidence):
@@ -134,8 +145,11 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
               "sandbox_policy_digest"):
         if f in request and evidence[f] != request[f]:
             return _b(f"{f} does not match the locked baseline")
-    if nonce_ledger is not None and nonce_ledger.consumed(str(evidence["nonce"])):
-        return _b("nonce already consumed (replay)")
+    try:
+        if nonce_ledger is not None and nonce_ledger.consumed(str(evidence["nonce"])):
+            return _b("nonce already consumed (replay)")
+    except LedgerError as exc:
+        return Verdict(exc.status, (str(exc),))
     if evidence["status"] != ATTESTED:
         return Verdict(evidence["status"], tuple(evidence["reasons"]) or ("supervisor did not attest",))
     # Plan: exact partition of the base inventory.
@@ -170,4 +184,7 @@ def verify(evidence, request: dict, anchors, *, nonce_ledger=None, evidence_ledg
             return bad
     if nonce_ledger is not None and not nonce_ledger.consume(str(evidence["nonce"])):
         return _b("nonce already consumed (replay)")
+    if production and nonce_ledger is not None and \
+            not nonce_ledger.consume("ra-" + evidence["runner_attestation"]["statement"]["nonce"]):
+        return _b("runner attestation statement already used (replay)")
     return Verdict(ATTESTED, ("execution facts verified; this is not a test PASS",))

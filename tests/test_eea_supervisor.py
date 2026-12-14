@@ -528,3 +528,31 @@ def value():
     assert v.status == ATTESTED and "PASS" not in v.status
     assert verify(ev, req, anchors, nonce_ledger=NonceLedger(str(nl)), now_ns=time.time_ns(),
                   production=False).status == BLOCKED  # replay
+
+
+@pytest.mark.parametrize("path", ["yaml.py", "py.py", "_pytest/__init__.py", "json.py"])
+def test_end_to_end_module_shadowing_candidate_is_blocked_before_execution(repo, tmp_path, path):
+    """Audit finding: a top-level module named like a runtime/stdlib module was not refused."""
+    from core.eea import runtime, selftest
+    from core.eea.execute import ExecConfig
+    require = os.environ.get("AIOS_REQUIRE_OS_SANDBOX") == "1"
+    missing = [m for m, ok in (("root", os.geteuid() == 0), (selftest.CGROUP_ENV, os.environ.get(selftest.CGROUP_ENV)))
+               if not ok]
+    if missing:
+        (pytest.fail if require else pytest.skip)(f"OS sandbox prerequisite missing: {missing}")
+    env = {k: v for k, v in os.environ.items() if k.startswith("AIOS_EEA_")}
+    env.setdefault(selftest.POOL_ENV, "321000:321000:64") if selftest.POOL_USER_ENV not in env else None
+    cache = tmp_path / "wheels"
+    cache.mkdir(mode=0o700)
+    runtime.fetch_wheels(str(ROOT / "eea/requirements.lock"), str(cache))
+    work = Path(tempfile.mkdtemp(prefix="eea-shadow-", dir="/var/tmp"))
+    work.chmod(0o711)
+    head = repo.candidate({path: SENTINEL_CODE.format(p=str(repo.sentinel))})
+    try:
+        res = _run(repo, head, {**pin_env(repo.pin), **env},
+                   exec_config=ExecConfig(work_root=str(work), env=env, wheel_cache=str(cache)))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    assert res["status"] == BLOCKED and res["candidate_executed"] is False, res["reasons"]
+    assert any("shadows runtime or stdlib modules" in r for r in res["reasons"])
+    assert not repo.sentinel.exists()

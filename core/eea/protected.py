@@ -51,3 +51,16 @@ def is_eea_protected_path(path: str, locked_names: frozenset[str] = frozenset())
 
 def protected_hits(paths, locked_names: frozenset[str] = frozenset()) -> list[str]:
     return sorted({_norm(p) or str(p) for p in paths if is_eea_protected_path(p, locked_names)})
+
+
+def shadow_hits(paths, module_names) -> list[str]:
+    """Changed paths whose top-level entry would shadow a runtime or stdlib module once the test
+    rootdir is put first on sys.path (pytest prepend import mode with tests/__init__.py)."""
+    names = {n.lower() for n in module_names}
+    hits = set()
+    for p in paths:
+        q = _norm(p)
+        top = q.split("/", 1)[0]
+        if top.split(".", 1)[0].lower() in names:
+            hits.add(q)
+    return sorted(hits)

@@ -27,7 +27,7 @@ import platform
 import re
 import time
 
-from .canonical import digest
+from .canonical import CanonicalError, digest
 from .signer import verify_signature
 
 SCHEMA = "aios.eea.runner_attestation/v2"
@@ -51,6 +51,42 @@ def _controllers(root):
         return None
 
 
+def check_statement(doc, runner_keys: dict, *, anchors_digest: str | None, run_id: str | None,
+                    at: int) -> tuple[dict | None, list]:
+    """Checks that need no host access; shared by the Supervisor and the independent verifier."""
+    try:
+        body = {k: doc[k] for k in FIELDS}
+        sig = str(doc["signature"])
+    except (KeyError, TypeError):
+        return None, ["runner attestation malformed"]
+    pub = runner_keys.get(body["key_id"]) if isinstance(body["key_id"], str) else None
+    try:
+        sig_ok = pub is not None and verify_signature(pub, body, sig, domain=DOMAIN)
+    except (CanonicalError, UnicodeError, ValueError):
+        sig_ok = False
+    t_ok = (type(body["issued_at"]) is int and type(body["expires_at"]) is int
+            and body["issued_at"] - 300 <= at < body["expires_at"]
+            and 0 < body["expires_at"] - body["issued_at"] <= MAX_TTL_S)
+    ctl = body["cgroup_controllers"]
+    checks = [
+        (body["schema"] == SCHEMA, "schema"),
+        (pub is not None, "attestation key not pinned in trust anchors"),
+        (sig_ok, "signature invalid"),
+        (t_ok, "expired, not yet valid or validity too long"),
+        (isinstance(body["image_digest"], str) and bool(_IMG.match(body["image_digest"])), "image digest malformed"),
+        (isinstance(ctl, list) and all(isinstance(c, str) for c in ctl) and ctl == sorted(ctl),
+         "cgroup controllers malformed"),
+        (isinstance(body["launcher_sha256"], str) and bool(_HEX64.match(body["launcher_sha256"])),
+         "launcher digest malformed"),
+        (anchors_digest is not None and body["trust_anchors_sha256"] == anchors_digest,
+         "attested trust-anchor digest differs from the pinned anchors"),
+        (run_id is not None and body["run_id"] == run_id, "statement is for another run"),
+        (isinstance(body["nonce"], str) and bool(_NONCE.match(body["nonce"])), "nonce malformed"),
+        (body["delegation_source"] == "infrastructure", "delegation not provided by infrastructure"),
+    ]
+    return body, [msg for ok, msg in checks if not ok]
+
+
 def evaluate(env, runner_keys: dict, cgroup_root: str | None, *, anchors_digest: str | None, run_id: str | None,
              nonce_ledger=None, now=None) -> dict:
     now = int(time.time()) if now is None else now
@@ -64,37 +100,20 @@ def evaluate(env, runner_keys: dict, cgroup_root: str | None, *, anchors_digest:
     try:
         with open(path, "rb") as fh:
             doc = json.loads(fh.read(65536))
-        body = {k: doc[k] for k in FIELDS}
-        sig = str(doc["signature"])
-    except (OSError, ValueError, KeyError, TypeError):
+        if not isinstance(doc, dict):
+            raise ValueError("not an object")
+        out["digest"] = digest(doc)
+    except (OSError, ValueError, TypeError, UnicodeError):
         out.update(status="invalid", reasons=["runner attestation malformed"])
         return out
-    out["digest"] = digest(doc)
-    pub = runner_keys.get(body["key_id"])
-    t_ok = (type(body["issued_at"]) is int and type(body["expires_at"]) is int
-            and body["issued_at"] - 300 <= now < body["expires_at"]
-            and 0 < body["expires_at"] - body["issued_at"] <= MAX_TTL_S)
-    ctl = body["cgroup_controllers"]
-    checks = [
-        (body["schema"] == SCHEMA, "schema"),
-        (pub is not None, "attestation key not pinned in trust anchors"),
-        (pub is not None and verify_signature(pub, body, sig, domain=DOMAIN), "signature invalid"),
-        (t_ok, "expired, not yet valid or validity too long"),
-        (isinstance(body["image_digest"], str) and bool(_IMG.match(body["image_digest"])), "image digest malformed"),
-        (body["kernel"] == platform.release(), "kernel differs from the attested runner"),
-        (cgroup_root is not None and os.path.realpath(cgroup_root) == body["cgroup_delegated_root"],
-         "delegated cgroup root differs from the attested one"),
-        (isinstance(ctl, list) and ctl == sorted(ctl) and cgroup_root is not None and _controllers(cgroup_root) == ctl,
-         "cgroup controllers differ from the attested configuration"),
-        (isinstance(body["launcher_sha256"], str) and bool(_HEX64.match(body["launcher_sha256"])),
-         "launcher digest malformed"),
-        (anchors_digest is not None and body["trust_anchors_sha256"] == anchors_digest,
-         "attested trust-anchor digest differs from the pinned anchors"),
-        (run_id is not None and body["run_id"] == run_id, "statement is for another run"),
-        (isinstance(body["nonce"], str) and bool(_NONCE.match(body["nonce"])), "nonce malformed"),
-        (body["delegation_source"] == "infrastructure", "delegation not provided by infrastructure"),
-    ]
-    failed = [msg for ok, msg in checks if not ok]
+    body, failed = check_statement(doc, runner_keys, anchors_digest=anchors_digest, run_id=run_id, at=now)
+    if body is not None:
+        if body["kernel"] != platform.release():
+            failed.append("kernel differs from the attested runner")
+        if cgroup_root is None or os.path.realpath(cgroup_root) != body["cgroup_delegated_root"]:
+            failed.append("delegated cgroup root differs from the attested one")
+        if cgroup_root is None or _controllers(cgroup_root) != body["cgroup_controllers"]:
+            failed.append("cgroup controllers differ from the attested configuration")
     if not failed:
         if nonce_ledger is None:
             failed.append("no nonce ledger: statement freshness cannot be enforced")
@@ -105,8 +124,32 @@ def evaluate(env, runner_keys: dict, cgroup_root: str | None, *, anchors_digest:
         return out
     out.update(status="attested", delegation_source="infrastructure", runner_id=body["runner_id"],
                image_digest=body["image_digest"], launcher_sha256=body["launcher_sha256"],
-               cgroup_controllers=ctl, nonce=body["nonce"])
+               cgroup_controllers=body["cgroup_controllers"], nonce=body["nonce"],
+               statement={k: doc[k] for k in FIELDS + ("signature",)})  # carried so the verifier re-checks it; the runner's own verdict is not trusted
     return out
+
+
+def verify_in_evidence(ra, runner_keys: dict, *, anchors_digest: str | None, run_id: str | None,
+                       launcher_sha256: str | None, started_at_ns) -> list:
+    """Independent verifier: re-check the infrastructure statement carried in signed evidence.
+    Returns failure reasons (empty = acceptable). The Supervisor's ``status`` field is not evidence."""
+    if not isinstance(ra, dict) or not isinstance(ra.get("statement"), dict):
+        return ["runner attestation statement absent (a status claim alone is not attestation)"]
+    if type(started_at_ns) is not int:
+        return ["evidence start time missing"]
+    doc = ra["statement"]
+    body, failed = check_statement(doc, runner_keys, anchors_digest=anchors_digest, run_id=run_id,
+                                   at=started_at_ns // 10**9)
+    if body is None:
+        return failed
+    if launcher_sha256 is None or body["launcher_sha256"] != launcher_sha256:
+        failed.append("attested launcher differs from the launcher recorded in evidence")
+    for k in ("runner_id", "image_digest", "launcher_sha256", "nonce", "cgroup_controllers"):
+        if ra.get(k) != body[k]:
+            failed.append(f"evidence {k} differs from the signed statement")
+    if ra.get("status") != "attested" or ra.get("delegation_source") != "infrastructure":
+        failed.append("evidence does not record the statement as attested")
+    return failed
 
 
 def confirm_launcher(ra: dict | None, built_launcher_sha256: str) -> dict:

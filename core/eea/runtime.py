@@ -134,6 +134,17 @@ def inventory(venv: str, lock: dict) -> dict:
     return {"distributions": found, "inventory_digest": digest(sorted(found.items()))}
 
 
+def top_level_names(venv: str) -> frozenset[str]:
+    """Import names the runtime provides at the top level of site-packages (from what is installed,
+    not from distribution names: PyYAML provides ``yaml`` and ``_yaml``; pytest provides ``py``)."""
+    names = set()
+    for entry in os.listdir(_site_packages(venv)):
+        if entry.endswith((".dist-info", ".pth")) or entry == "__pycache__":
+            continue
+        names.add(entry.split(".", 1)[0])
+    return frozenset(names)
+
+
 def build(lock_bytes: bytes, cache: str, dest: str, interpreter: str | None = None) -> dict:
     lock = parse_lock(lock_bytes.decode("utf-8"))
     interp = os.path.realpath(interpreter or sys.executable)
