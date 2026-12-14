@@ -1,0 +1,6 @@
+{
+  "allowed_custody": [],
+  "keys": [],
+  "note": "No signing key is pinned. No production key custody exists. Verifier returns UNKNOWN.",
+  "schema": "aios.eea.trust_anchors/v1"
+}

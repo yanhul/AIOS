@@ -1,0 +1,32 @@
+{
+  "output_required_for_attestation": false,
+  "schema": "aios.eea.resource_policy/v1",
+  "units": {
+    "file": {
+      "cpu_max": "200000 100000",
+      "memory_max": 2147483648,
+      "memory_oom_group": 0,
+      "memory_swap_max": 0,
+      "output_cap_bytes": 16777216,
+      "pids_max": 256,
+      "rlimit_core": 0,
+      "rlimit_fsize": 268435456,
+      "rlimit_nofile": 1024,
+      "tmpfs_bytes": 536870912,
+      "wall_timeout_s": 600
+    },
+    "test_node": {
+      "cpu_max": "100000 100000",
+      "memory_max": 1073741824,
+      "memory_oom_group": 0,
+      "memory_swap_max": 0,
+      "output_cap_bytes": 16777216,
+      "pids_max": 128,
+      "rlimit_core": 0,
+      "rlimit_fsize": 268435456,
+      "rlimit_nofile": 1024,
+      "tmpfs_bytes": 268435456,
+      "wall_timeout_s": 120
+    }
+  }
+}
