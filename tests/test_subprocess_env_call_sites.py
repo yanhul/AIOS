@@ -1,5 +1,6 @@
 """B09: inventory process creation and require explicit child environments."""
 import ast
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -160,3 +161,43 @@ def test_explicit_environment_cannot_reintroduce_credentials():
     assert proc.returncode == 0, proc.stderr
     child = json.loads(proc.stdout.decode("utf-8"))
     assert child == {"PATH": "/usr/bin", "HOME": "/tmp"}
+
+
+@pytest.mark.parametrize("secret", (
+    "AIOS_AUTHORITY_ATTESTATION_SECRET",
+    "AIOS_EVIDENCE_SIGNING_SECRET",
+))
+def test_git_head_child_does_not_receive_deployment_secrets(monkeypatch, tmp_path, secret):
+    """Keep the original git_head regression check under the stricter policy."""
+    from adapters.minimind import adapter
+    monkeypatch.setenv(secret, "synthetic-parent-secret")
+    seen = {}
+
+    def fake(argv, **kwargs):
+        seen["env"] = kwargs.get("env")
+        return "0" * 40 + "\\n"
+
+    monkeypatch.setattr(adapter.subprocess, "check_output", fake)
+    adapter.git_head(tmp_path)
+    assert seen["env"] is not None
+    assert secret not in seen["env"]
+
+
+def test_minimind_adapter_still_runs_as_a_script(tmp_path):
+    """The capability checker invokes this adapter as a standalone script."""
+    import json
+    import sys
+    from core.process_env import child_process_environment
+
+    env = child_process_environment()
+    env["MINIMIND_ROOT"] = str(tmp_path)
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "adapters" / "minimind" / "adapter.py")],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["provenance"]["adapter"] == "minimind.model@1"
