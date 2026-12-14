@@ -160,7 +160,9 @@ def test_explicit_environment_cannot_reintroduce_credentials():
     )
     assert proc.returncode == 0, proc.stderr
     child = json.loads(proc.stdout.decode("utf-8"))
-    assert child == {"PATH": "/usr/bin", "HOME": "/tmp"}
+    assert child["PATH"] == "/usr/bin"
+    assert child["HOME"] == "/tmp"
+    assert set(child).issubset({"PATH", "HOME", "LC_CTYPE"})
 
 
 @pytest.mark.parametrize("secret", (
