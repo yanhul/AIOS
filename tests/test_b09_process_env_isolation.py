@@ -280,3 +280,38 @@ def test_runtime_hook_detection_covers_git_and_jvm_execution_controls():
         "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
     ):
         assert is_runtime_control_env_key(key), key
+
+def test_gateway_transport_spawns_real_child_with_only_public_retry_keys(monkeypatch, tmp_path):
+    from core.gateway_effect_adapter import GatewayCLITransport
+
+    monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", '{"key-1":"public-material"}')
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-parent-token")
+    monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "synthetic-private-secret")
+    cli = tmp_path / "gateway_probe.py"
+    cli.write_text(
+        "import json, os; print(json.dumps({"
+        "'public': os.environ.get('AIOS_GATEWAY_RETRY_PUBLIC_KEYS'),"
+        "'github_present': 'GITHUB_TOKEN' in os.environ,"
+        "'authority_secret_present': 'AIOS_AUTHORITY_ATTESTATION_SECRET' in os.environ"
+        "}))",
+        encoding="utf-8",
+    )
+    transport = GatewayCLITransport(
+        cli_path=str(cli),
+        state_path=str(tmp_path / "state"),
+        human_identity="test-actor",
+        governance={
+            "policy": "p",
+            "evidence_criteria": "e",
+            "promotion_criteria": "m",
+            "terminal_conditions": "t",
+            "trust_roots": "r",
+        },
+        python=sys.executable,
+    )
+    result = transport.request("PING")
+    assert result == {
+        "public": '{"key-1":"public-material"}',
+        "github_present": False,
+        "authority_secret_present": False,
+    }
