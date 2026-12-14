@@ -32,7 +32,7 @@ def _is_unfiltered_env_expression(node, module_aliases):
         # dict(os.environ) and dict(os.environ.items()) are still ambient copies.
         if isinstance(node.func, ast.Name) and node.func.id == "dict":
             return any(_is_unfiltered_env_expression(arg, module_aliases) for arg in node.args)
-        if isinstance(node.func, ast.Attribute) and node.func.attr == "items":
+        if isinstance(node.func, ast.Attribute) and node.func.attr in {"items", "copy"}:
             return _is_unfiltered_env_expression(node.func.value, module_aliases)
     return False
 
@@ -142,12 +142,13 @@ from os import environ as inherited
 sp.run(["a"], env=os.environ)
 sp.run(["b"], env=dict(os.environ))
 sp.run(["c"], env=dict(os.environ.items()))
-sp.run(["d"], env=None)
-sp.run(["e"], env=child_process_environment())
+sp.run(["d"], env=os.environ.copy())
+sp.run(["e"], env=None)
+sp.run(["f"], env=child_process_environment())
 """)
     sites = _scan_tree(tree, "fixture.py")
     unsafe = [site for site in sites if "env=<unsafe>" in site[3]]
-    assert len(unsafe) == 4, sites
+    assert len(unsafe) == 5, sites
 
 
 def test_every_subprocess_call_site_passes_a_filtered_environment():
