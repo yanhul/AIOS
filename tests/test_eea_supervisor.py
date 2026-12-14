@@ -177,7 +177,8 @@ def test_failed_capability_selftest_refuses_candidate(repo, launches, tmp_path):
     work.chmod(0o711)
     try:
         res = _run(repo, repo.candidate(repo.benign), pin_env(repo.pin),
-                   exec_config=ExecConfig(work_root=str(work), env={"AIOS_EEA_ID_POOL": "300000:300000:64"}))
+                   exec_config=ExecConfig(work_root=str(work), env={"AIOS_EEA_ID_POOL": "300000:300000:64",
+                                                                         "AIOS_EEA_LOCK_DIR": str(tmp_path / "locks")}))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     assert res["status"] == UNKNOWN and launches == [] and res["candidate_executed"] is False
