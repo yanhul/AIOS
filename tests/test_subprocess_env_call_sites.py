@@ -186,7 +186,7 @@ def test_git_head_child_does_not_receive_deployment_secrets(monkeypatch, tmp_pat
 
     def fake(argv, **kwargs):
         seen["env"] = kwargs.get("env")
-        return "0" * 40 + "\\n"
+        return "0" * 40 + "\n"
 
     monkeypatch.setattr(adapter.subprocess, "check_output", fake)
     adapter.git_head(tmp_path)
