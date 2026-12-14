@@ -284,3 +284,37 @@ def test_batch_cleanup_does_not_hide_rmdir_failure(tmp_path, monkeypatch):
             mutation._cleanup_batch_dir(staging_fd, "batch-test", batch_fd)
     finally:
         os.close(staging_fd)
+
+
+def test_commit_batch_preserves_journal_and_blocks_when_directory_fsync_fails(
+    tmp_path, monkeypatch
+):
+    if os.name == "nt":
+        pytest.skip("POSIX dir_fd and fcntl lock tests require POSIX")
+
+    aios_dir = tmp_path / ".aios"
+    mutation._ensure_aios_root_and_dirs(str(aios_dir))
+    real_fsync_dir = mutation._fsync_dir_fd
+
+    def fail_directory_fsync(_dir_fd):
+        raise mutation.DurabilityError("injected directory fsync failure")
+
+    monkeypatch.setattr(mutation, "_fsync_dir_fd", fail_directory_fsync)
+    with pytest.raises(mutation.DurabilityError, match="injected directory fsync failure"):
+        mutation.commit_batch(
+            str(aios_dir),
+            [("decisions/DEC-FSYNC.json", {"entity_id": "DEC-FSYNC"})],
+        )
+
+    assert not (aios_dir / "decisions" / "DEC-FSYNC.json").exists()
+    batches = list((aios_dir / ".staging").glob("batch-*"))
+    assert len(batches) == 1
+    assert (batches[0] / "journal.json").is_file()
+    assert list(batches[0].glob("*.tmp"))
+
+    monkeypatch.setattr(mutation, "_fsync_dir_fd", real_fsync_dir)
+    mutation.recover_pending(str(aios_dir))
+    assert json.loads(
+        (aios_dir / "decisions" / "DEC-FSYNC.json").read_text(encoding="utf-8")
+    ) == {"entity_id": "DEC-FSYNC"}
+    assert not list((aios_dir / ".staging").glob("batch-*"))
