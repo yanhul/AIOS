@@ -123,9 +123,28 @@ class AgentRepairWorker:
             raise RepairWorkerError(f"refusing to overwrite symlink: {raw!r}")
         return target
 
+    @staticmethod
+    def _git_environment() -> dict[str, str]:
+        """Build a minimal environment for Git; never forward runner/provider credentials."""
+        allowed = (
+            "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+            "TEMP", "TMP", "HOME", "USERPROFILE", "LANG", "LC_ALL",
+        )
+        env = {name: os.environ[name] for name in allowed if name in os.environ}
+        # Ignore machine/user Git config and interactive credential prompts.
+        env.update({
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OPTIONAL_LOCKS": "0",
+        })
+        return env
+
     def _git(self, *args: str) -> str:
-        proc = subprocess.run(("git", *args), cwd=self.root, text=True, capture_output=True,
-                              timeout=self.timeout_seconds, check=False, env=child_process_environment())
+        # Command-scope config overrides repository-local core.fsmonitor too, so
+        # an untrusted repo cannot launch a helper with the Git process environment.
+        proc = subprocess.run(("git", "-c", "core.fsmonitor=false", *args), cwd=self.root, text=True, capture_output=True,
+                              timeout=self.timeout_seconds, check=False, env=self._git_environment())
         if proc.returncode:
             raise RepairWorkerError(f"git command failed ({proc.returncode}): {proc.stderr.strip()}")
         return proc.stdout.strip()
