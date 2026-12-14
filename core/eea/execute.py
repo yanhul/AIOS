@@ -175,7 +175,7 @@ def execute(*, request, git_dir, bind, policy, lock_bytes, anchors_digest, cap_d
         ctx = _Ctx(cfg, run_dir, launcher, rt, deleg, pool, policy, bundle)
 
         # Inventory from the base tree only (trusted code), inside the sandbox.
-        inv_rec = _run_one(ctx, "collect", "file", os.path.join(run_dir, "base"), ["--collect-only", "-q"])
+        inv_rec = _run_one(ctx, "collect", "file", os.path.join(run_dir, "base"), ["--collect-only"])
         out["units"].append({k: inv_rec.get(k) for k in ("unit_id", "status", "reasons")})
         if inv_rec["status"] is not None or inv_rec["init_report"]["exit_status"] != 0 or \
                 inv_rec["stdout"]["truncated"]:
