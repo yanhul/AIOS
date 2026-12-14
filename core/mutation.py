@@ -959,56 +959,59 @@ def apply_mutations(aios_dir, entities, actor, notice_factory=None):
         seen.add(key)
 
     applied, replayed = [], []
-    for ent in entities:
-        rel_dest = _entity_relpath(ent)
+    try:
+        parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
+            aios_dir, create=False
+        )
+    except FileNotFoundError:
+        applied.extend(entities)
+    else:
+        # Bind every replay decision in this invocation to one opened root.
+        # Reopening by pathname for each entity could mix records from two
+        # different stores if the root path is replaced mid-batch.
         try:
-            parent_fd, _parent_real, root_fd, root_real = _open_parent_and_root_fds(
-                aios_dir, create=False
-            )
-        except FileNotFoundError:
-            applied.append(ent)
-            continue
-        try:
-            parts = _normalize_relative_parts(rel_dest)
-            try:
-                target_parent_fd = _traverse_dir_fds(
-                    root_fd, root_real, parts[:-1], create=False
-                )
-            except FileNotFoundError:
-                applied.append(ent)
-                continue
-            try:
+            for ent in entities:
+                rel_dest = _entity_relpath(ent)
+                parts = _normalize_relative_parts(rel_dest)
                 try:
-                    existing_st = os.stat(
-                        parts[-1], dir_fd=target_parent_fd, follow_symlinks=False
+                    target_parent_fd = _traverse_dir_fds(
+                        root_fd, root_real, parts[:-1], create=False
                     )
                 except FileNotFoundError:
-                    existing_st = None
-                if existing_st is None:
                     applied.append(ent)
                     continue
-                if stat.S_ISLNK(existing_st.st_mode):
-                    raise ValueError(f"symlink component rejected: {parts[-1]!r}")
-                if not stat.S_ISREG(existing_st.st_mode):
-                    raise ValueError(f"target is not a regular file: {parts[-1]!r}")
-                raw = _open_and_read_verified(target_parent_fd, parts[-1], root_real)
-                existing = json.loads(raw.decode("utf-8"))
-                if canonical_json(existing) == canonical_json(ent):
-                    _require_committed_event(
-                        aios_dir, ent, root_fd=root_fd, root_real=root_real
-                    )
-                    replayed.append((ent["entity_type"], ent["entity_id"]))
-                    continue
-                raise TransitionError(
-                    f"undefined transition for {ent['entity_type']} "
-                    f"{ent['entity_id']}: an entity with this ID already exists "
-                    f"with different content. No status-transition rules are "
-                    f"defined in this repository (RX50 owns its free-form status "
-                    f"vocabulary); changing a committed entity is therefore not "
-                    f"a supported operation. Recorded difference is intentional "
-                    f"divergence and must be handled as such.")
-            finally:
-                os.close(target_parent_fd)
+                try:
+                    try:
+                        existing_st = os.stat(
+                            parts[-1], dir_fd=target_parent_fd, follow_symlinks=False
+                        )
+                    except FileNotFoundError:
+                        existing_st = None
+                    if existing_st is None:
+                        applied.append(ent)
+                        continue
+                    if stat.S_ISLNK(existing_st.st_mode):
+                        raise ValueError(f"symlink component rejected: {parts[-1]!r}")
+                    if not stat.S_ISREG(existing_st.st_mode):
+                        raise ValueError(f"target is not a regular file: {parts[-1]!r}")
+                    raw = _open_and_read_verified(target_parent_fd, parts[-1], root_real)
+                    existing = json.loads(raw.decode("utf-8"))
+                    if canonical_json(existing) == canonical_json(ent):
+                        _require_committed_event(
+                            aios_dir, ent, root_fd=root_fd, root_real=root_real
+                        )
+                        replayed.append((ent["entity_type"], ent["entity_id"]))
+                        continue
+                    raise TransitionError(
+                        f"undefined transition for {ent['entity_type']} "
+                        f"{ent['entity_id']}: an entity with this ID already exists "
+                        f"with different content. No status-transition rules are "
+                        f"defined in this repository (RX50 owns its free-form status "
+                        f"vocabulary); changing a committed entity is therefore not "
+                        f"a supported operation. Recorded difference is intentional "
+                        f"divergence and must be handled as such.")
+                finally:
+                    os.close(target_parent_fd)
         finally:
             os.close(root_fd)
             os.close(parent_fd)
