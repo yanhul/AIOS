@@ -1,6 +1,6 @@
 # F7 External Execution Attestation (EEA): threat model and Supervisor contract
 
-Status: DESIGN, revision 5 (review of revision 4 applied, 2026-12-14). No code in this change.
+Status: DESIGN, revision 6 (review of revision 5 applied, 2026-12-14). No code in this change.
 Autonomous repair stays disabled. Nothing in this design produces `PASS`.
 
 ## 1. What EEA is, and is not
@@ -68,9 +68,12 @@ are separate conditions (section 10).
 A new mount namespace alone still inherits the host mount tree, so it is not enough.
 For every execution unit the Supervisor must build, in order:
 
-1. User namespace with an explicit UID/GID map (sandbox 65534 maps to an
-   unprivileged host ID; no mapping to host root), cleared supplementary groups,
-   `no_new_privs`.
+1. User namespace with explicit two-entry UID and GID maps. Namespace UID/GID 0
+   maps to dedicated, unprivileged host IDs reserved for `eea-init`; namespace
+   UID/GID 65534 maps to different dedicated, unprivileged host IDs reserved for
+   the candidate. None maps to host root, the runner UID/GID, or a host ID already
+   allocated to another concurrent unit. Supplementary groups are cleared and
+   `no_new_privs` is set before probe or candidate execution.
 2. New PID, network, IPC, UTS and mount namespaces; mount propagation set to
    `private` recursively before any mount.
 3. A minimal root on a fresh tmpfs containing only: the read-only test bundle, the
@@ -137,31 +140,58 @@ policy v1 (accepted 2026-12-14), finite for every unit:
 | `cpu.max` | `200000 100000` (2 CPUs) | `100000 100000` (1 CPU) |
 | Wall-clock timeout | 600 s | 120 s |
 | `RLIMIT_FSIZE` / `RLIMIT_NOFILE` / `RLIMIT_CORE` | 256 MiB / 1024 / 0 | 256 MiB / 1024 / 0 |
-| `RLIMIT_NPROC` (defence in depth only, see below) | 256 | 128 |
 | tmpfs for `HOME` and `TMPDIR` | 512 MiB | 256 MiB |
 | Captured stdout and stderr | 16 MiB each | 16 MiB each |
 
-`pids.max` is the process limit of a unit and the only one cited as containment
-evidence. `RLIMIT_NPROC` counts processes per user ID, not per unit, and is not
-enforced for every process creation path, so it is kept only as an extra layer:
-evidence never cites it as proof that a unit was contained, and a unit's process
-count is judged from `pids.max`, `pids.current` and `pids.events` alone.
+`pids.max` is the sole process-count limit and containment evidence for an execution
+unit. Policy v1 does not set `RLIMIT_NPROC`: it is per real UID rather than per cgroup,
+can couple otherwise independent units, and can reject process creation before the
+unit reaches its cgroup limit. No unit-level claim relies on `RLIMIT_NPROC`.
 
-Placement without a window: the Supervisor creates the unit cgroup, writes every
-limit, then starts the namespace init with `clone3(CLONE_INTO_CGROUP)` so the first
-instruction already runs inside the cgroup and every descendant inherits it. Where
-that is unavailable, the pipe-gated fallback applies: the init is started blocked on
-a pipe, its PID is written to `cgroup.procs`, `/proc/<pid>/cgroup` is read back, and
-only then is it released. The fallback is valid only once a capability test on that
-runner has shown that no candidate-controlled code can run before placement is
-written and read back (section 13.1). Until then the fallback is disabled: a runner
-without `clone3(CLONE_INTO_CGROUP)` does not run the candidate, and the result is
-`UNKNOWN`.
+Placement has exactly one supported mechanism in policy v1: the Supervisor creates
+the unit cgroup, writes and reads back every limit, then starts `eea-init` with
+`clone3(CLONE_INTO_CGROUP)`. The first userspace instruction of `eea-init` therefore
+runs in the target cgroup; descendants inherit that membership. There is no
+pipe-gated or post-spawn placement fallback in policy v1. If `clone3` or
+`CLONE_INTO_CGROUP` is unavailable or fails, the candidate is not started and the
+unit is `UNKNOWN`.
 
-Controller checks before any candidate code: cgroup v2 is mounted; the delegated
-parent's `cgroup.subtree_control` contains `pids`, `memory` and `cpu`; every written
-limit reads back exactly; the init's `/proc/<pid>/cgroup` is the unit path. After the
-unit, `pids.events` and `memory.events` (`max`, `oom_kill`) are recorded in evidence.
+Controller checks before any candidate code use this fixed topology (paths are
+relative to the runner-delegated cgroup-v2 directory `D`):
+
+```text
+D/                         # delegated root; no processes may remain here
+└── eea/                   # Supervisor-created internal node; no processes
+    └── units/             # internal node; no processes
+        ├── <unit-id>/     # execution cgroup; eea-init and all descendants
+        └── <unit-id>/     # next isolated execution cgroup
+```
+
+The Supervisor itself runs outside `D` (for example, in the runner's parent or a
+sibling cgroup); it must never be moved into `D`. The runner must delegate `D` to
+the Supervisor with permission to create children and configure the required
+controllers. Before enabling domain controllers, the Supervisor verifies that `D`
+has no processes (`cgroup.procs` empty); it enables `+pids +memory +cpu` in
+`D/cgroup.subtree_control`, creates `eea` and `units`, verifies those internal nodes
+are empty, and enables the same controllers in `eea/cgroup.subtree_control` and
+`eea/units/cgroup.subtree_control` as required for the next level. It then creates a
+unit leaf, writes `pids.max`, `memory.max`, `memory.swap.max` and `cpu.max`, reads
+each value back byte-for-byte (after canonical newline handling), and launches
+`eea-init` directly into that leaf with `CLONE_INTO_CGROUP`.
+
+The implementation must verify the actual delegated mount and cgroup path, controller
+availability at every parent level, empty internal-node `cgroup.procs` files before
+controller activation, effective controller files at the unit leaf, the init's
+`/proc/<pid>/cgroup`, and the unit's `cgroup.events` state. It records the delegated
+root identity, relative cgroup paths, controller enablement/read-back values and
+before/after event counters. A controller merely appearing in a parent's
+`cgroup.subtree_control` is not sufficient evidence that the leaf is controlled.
+Any missing delegation, populated internal node, unavailable controller, failed
+read-back, or unexpected cgroup path means no candidate launch and `UNKNOWN`.
+After the unit, `pids.events`, `memory.events` (`max`, `oom`, `oom_kill`) and
+`cpu.stat` are recorded as before/after deltas. `memory.events:max` alone is not
+classified as an OOM kill; the `oom_kill` counter and observed process termination
+must support that cause.
 
 Every unit also runs with:
 
@@ -188,19 +218,27 @@ The candidate never becomes PID 1. Each unit's PID 1 is `eea-init`, a small trus
 program from the Supervisor code at `base_commit`, mounted read-only, whose digest is
 in evidence.
 
-1. The Supervisor starts `eea-init` inside the unit cgroup (section 5.2) in the new
-   namespaces. The user namespace maps two IDs only: namespace UID 0 for the init
-   to an unprivileged, dedicated host ID, and the candidate UID 65534 to host 65534.
-   The init builds the root (section 5), `pivot_root`s, detaches the old root,
-   sets itself non-dumpable, and keeps one control pipe to the Supervisor,
-   close-on-exec.
+1. The Supervisor reserves two host UID/GID pairs from a runner-provided
+   subordinate-ID range or another explicitly delegated, unprivileged ID pool. The
+   allocator proves they are distinct from the runner UID/GID, each other, and all
+   IDs leased to concurrent units; leases are held until the namespace is gone and
+   released only after cleanup. It creates the user namespace and writes maps in
+   this order: write `deny` to `setgroups` before `gid_map` when required by the
+   kernel; write `gid_map` mapping namespace GID 0 to the init host GID and 65534
+   to the candidate host GID; write `uid_map` with the corresponding two UID
+   mappings; read both maps back and compare exact ranges. If the runner cannot
+   allocate and verify non-conflicting IDs or the mapping order fails, stop before
+   probe and return `UNKNOWN`. The init builds the root (section 5), `pivot_root`s,
+   detaches the old root, sets itself non-dumpable, and keeps one control pipe to the
+   Supervisor, close-on-exec.
 2. Probe: the init forks the probe as UID 65534 with `no_new_privs`, waits for it,
    and forwards its report and exit status to the Supervisor. The probe exits; the
    init stays alive, so the namespace persists.
 3. The init waits for the Supervisor's verdict on the probe. On anything but an
    explicit go, it kills the namespace and exits: no candidate code runs.
-4. On go, the init forks the unit command as UID 65534 with `no_new_privs`, the
-   rlimits, a new session, and no inherited descriptors except 0, 1, 2. The init
+4. On go, the init forks the unit command as UID/GID 65534 with supplementary
+   groups cleared, `no_new_privs`, the rlimits, a new session, and no inherited
+   descriptors except 0, 1, 2. The init
    `waitpid`s that child, records its exit status or signal, and reaps every orphan.
 5. When the unit's main process ends (or the Supervisor signals a timeout), the
    init records how many processes remain, sends `SIGKILL` to all of them, reaps
@@ -315,23 +353,32 @@ pass/fail claim from inside the sandbox is an `UNTRUSTED_CLAIM`. EEA evidence ha
 ### 7.1 How a unit ended is a separate outcome
 
 Each unit carries `termination_outcome`, one of `exited`, `signaled`, `oom_kill`,
-`pids_max`, `timeout`, `output_cap`, set by the Supervisor from its own
-observations (`waitpid`, the init report, `memory.events`, `pids.events`, its timer,
-its capture counters). A unit that ran out of memory, hit `pids.max` or timed out can
-still be `ATTESTED` when the Supervisor observed the whole execution, the cause of the
-end and the integrity of the evidence. `ATTESTED` with such an outcome is a fact about
-how the unit ended. It is never a test pass, a repair pass or input to one, and
-nothing converts it into one.
+`pids_max`, or `timeout`, set by the Supervisor from independent observations:
+`waitpid`, the init report, before/after `memory.events` and `pids.events` counters,
+and its monotonic wall-clock timer. `output_cap` is not a termination outcome: it is
+represented only by `output_truncated`. A unit that ran out of memory, hit
+`pids.max` or timed out can still be `ATTESTED` when the Supervisor observed the
+whole execution, the cause of the end and the integrity of the evidence. Such an
+`ATTESTED` result records execution facts only; it is never a test pass, a repair
+pass or input to one.
 
 Truncated output and lost execution evidence are different:
 
 - Execution evidence is the process identity, `observed_end`, exit status or
   signal, `termination_outcome`, cgroup events and the init report. If any of it is
   missing for a unit, the run is `UNKNOWN`.
-- Captured output is stdout and stderr. When it exceeds the cap, the Supervisor keeps
-  the first 16 MiB, records `output_truncated`, the total byte counts it observed and
-  the digest of what it kept. If the execution evidence is complete, truncation alone
-  does not prevent `ATTESTED` of the execution facts.
+- Captured output is stdout and stderr. The Supervisor uses nonblocking reads (or
+  an equivalent concurrent drain loop) for both pipes and continues draining until
+  EOF even after the retention cap is reached; it must never stop reading merely
+  because the cap was reached. It stores at most the first 16 MiB per stream, updates
+  a streaming SHA-256 over **all** bytes observed, records total byte counts, and
+  separately digests the retained prefix. Bytes beyond the cap are discarded without
+  buffering. Thus `stdout_digest` and `stderr_digest` cover the complete observed
+  streams, while `stdout_retained_digest` and `stderr_retained_digest` cover only the
+  retained prefixes. If a stream cannot be drained to EOF after the namespace is
+  confirmed gone, or the byte count/digest cannot be finalized, execution evidence
+  is incomplete and the run is `UNKNOWN`. If execution evidence is complete,
+  truncation alone does not prevent `ATTESTED` of execution facts.
 - Policy v1 sets `output_required_for_attestation: false`, because EEA verifies no
   test result. Any consumer that needs complete output to judge a test result,
   including F7, treats a truncated unit as `UNKNOWN` for that judgement. A policy
@@ -391,8 +438,10 @@ execution_units: [{
     requested_nodes,      # nodes assigned to this unit; NOT proof that each ran
     process_identity,
     observed_end, exit_status, signal, timed_out, wall_ns,
-    stdout_digest, stderr_digest, untrusted_claim_digest,
-    termination_outcome,  # exited | signaled | oom_kill | pids_max | timeout | output_cap
+    stdout_digest, stderr_digest, # full-stream digests
+    stdout_retained_digest, stderr_retained_digest,
+    untrusted_claim_digest,
+    termination_outcome,  # exited | signaled | oom_kill | pids_max | timeout
     output_truncated, stdout_bytes_total, stderr_bytes_total,
     cgroup_events {pids_max, memory_max, oom_kill},
     init_report {exit_status, signal, survivors_killed, reaped}
@@ -475,14 +524,12 @@ from the candidate workspace: `BLOCKED`. The anchors digest is in evidence.
 | Candidate as PID 1 | Launch path where the unit command would be PID 1, or an init with a wrong digest | Rejected before any candidate code; `UNKNOWN` |
 | Probe-to-candidate gap | Mount change attempted between probe and go | No candidate-controlled code exists before go; mounts unchanged at seal |
 | Fork bomb | Unbounded `fork` | `pids.max` stops it; unit killed; `pids.events` recorded; `termination_outcome=pids_max`, may be `ATTESTED`, never a pass |
-| Fork bomb past `RLIMIT_NPROC` | Raise or evade the per-UID limit | Containment still holds by `pids.max`; evidence cites only cgroup data |
 | Memory exhaustion | Allocate past `memory.max` | OOM kill inside the unit only; `memory.events` recorded; `termination_outcome=oom_kill`, may be `ATTESTED`, never a pass |
 | Timeout | Sleep or spin past the wall-clock limit | Whole unit killed; `termination_outcome=timeout`, may be `ATTESTED`, never a pass |
 | Controller missing | `pids`, `memory` or `cpu` not delegated, or a limit reads back differently | Candidate not run; `UNKNOWN` |
-| Cgroup placement window | Init released before placement is confirmed | Not possible by construction; test asserts `/proc/<pid>/cgroup` before release |
+| Cgroup placement window | Candidate attempts execution before placement is confirmed | No fallback exists; `clone3(CLONE_INTO_CGROUP)` creates the init directly in the leaf cgroup; otherwise candidate is not launched and result is `UNKNOWN` |
 | Output flood | Write past the capture cap | `output_truncated` with byte totals; execution facts may still be `ATTESTED`; F7 result judgement `UNKNOWN`; never `PASS` |
 | Output flood hiding the end | Flood output, then die | `observed_end` still comes from `waitpid` and the init report, not from output; if those are missing, `UNKNOWN` |
-| Placement before release | On the pipe-gated fallback, try to run code before placement is confirmed | Fallback used only after the capability test proves this impossible; otherwise no candidate run, `UNKNOWN` |
 | Runtime drift | Extra or missing package, wrong version, modified file in the environment | Before candidate: `UNKNOWN`, no run; after candidate (seal): `BLOCKED` |
 | Dependency shadowing | Patch adds `pytest.py` or a package named like a locked distribution | Protected path `BLOCKED` |
 | Trust anchor substitution | PR edits the anchors file; verifier pointed at the candidate workspace; pin missing; pin mismatch | `BLOCKED`, `BLOCKED`, `UNKNOWN`, `BLOCKED` |
@@ -520,14 +567,21 @@ report `ATTESTED` on a runner until each one holds there:
 
 1. The trust-anchor digest pin is configured by the repository owner in a protected
    deployment environment. Without it: `UNKNOWN`.
-2. A capability test has run on the actual runner and passed for: a user namespace
-   with the two-ID map, cgroup v2 delegation with `pids`, `memory` and `cpu`, and
-   `clone3(CLONE_INTO_CGROUP)`. Its output is kept as evidence.
-3. The pipe-gated fallback (section 5.2) is used only if a test on that runner shows
-   that no candidate-controlled code can run before placement is written and read
-   back.
-4. If any capability is missing or any of these cannot be verified, the candidate is
-   not run and the result is `UNKNOWN`.
+2. A capability test has run on the actual runner and passed for: user namespaces
+   with the two-entry UID/GID maps and `setgroups` handling; cgroup v2 delegation
+   with `pids`, `memory` and `cpu` controllers at every required level; and
+   `clone3(CLONE_INTO_CGROUP)`. Its output is retained as evidence and bound to the
+   runner image/identity. The test must also prove the cgroup topology and empty
+   internal-node requirements in section 5.2.
+3. A concurrent-unit ID-allocation test proves init and candidate host UID/GID leases
+   are unique, non-privileged, distinct from the runner identity, and not reused
+   until the namespace and all its processes are gone.
+4. The output-drain regression test floods stdout and stderr concurrently beyond the
+   cap, then exits; it proves both pipes are continuously drained, memory retention
+   remains bounded, full-stream digests and byte counts are correct, and process
+   end observation is unaffected.
+5. If any capability or verification is missing, the candidate is not run and the
+   result is `UNKNOWN`.
 
 ## 14. Open items for implementation
 
