@@ -138,7 +138,7 @@ def test_worker_git_uses_isolated_environment_and_disables_fsmonitor(tmp_path, m
 
     class Result:
         returncode = 0
-        stdout = "HEAD-SHA\\n"
+        stdout = "HEAD-SHA\n"
         stderr = ""
 
     def fake_run(command, **kwargs):
