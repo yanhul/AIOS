@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
+from .parent_hardening import ensure_parent_environ_confidential
+
 _BASE_ALLOWLIST = frozenset({
     "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME",
     "TERM", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
@@ -88,6 +90,9 @@ def child_process_environment(
     else:
         allowed_upper = frozenset()
 
+    # F1: every spawn site builds its env here; refuse to prepare a child env
+    # if the parent's own environment cannot be hidden from it (Linux).
+    ensure_parent_environ_confidential()
     source = os.environ if env is None else env
     result: dict[str, str] = {}
     for key, value in source.items():
