@@ -255,3 +255,20 @@ def test_internal_test_profile_adds_only_the_non_sensitive_probe_path():
         "PATH": "/usr/bin",
         "AIOS_TEST_ENV_DUMP": "/tmp/env-dump.json",
     }
+
+
+def test_minimind_child_environment_uses_the_strict_allowlist():
+    from adapters.minimind.runner import MiniMindAdapter, UNISOLATED_FOR_TESTS
+
+    parent = {
+        "PATH": "/usr/bin",
+        "HOME": "/tmp",
+        "FUTURE_UNKNOWN_CREDENTIAL": "synthetic-credential",
+        "AIOS_PROVIDER_SIGNING_KEYS": '{"minimind":"synthetic-signing-secret"}',
+        "PYTHONPATH": "/tmp/hijack",
+        "LD_PRELOAD": "/tmp/evil.so",
+    }
+    child = MiniMindAdapter(
+        isolation=UNISOLATED_FOR_TESTS,
+    ).child_environment(parent)
+    assert child == {"PATH": "/usr/bin", "HOME": "/tmp"}
