@@ -499,9 +499,13 @@ class IndependentHwmDouble:
     def __init__(self):
         self.state, self.fail = None, None
 
-    def check_and_advance(self, sequence, pin_digest, previous_pin_digest=None):
+    def check_and_advance(self, sequence, pin_digest, previous_pin_digest=None, revocations=None):
         if self.fail:
             raise trust_pin.HwmError(UNKNOWN, f"trust pin HWM unavailable: {self.fail}")
+        if revocations is not None:  # F1: same list-monotonicity rule as FileHighWaterMark
+            seen = getattr(self, "rev", None)
+            if seen is not None and (revocations[0] < seen[0] or (revocations[0] == seen[0] and revocations != seen)):
+                raise trust_pin.HwmError(BLOCKED, "revocation list rollback/equivocation")
         if self.state is not None:
             seq, dig = self.state
             if sequence < seq:
@@ -515,6 +519,14 @@ class IndependentHwmDouble:
             if previous_pin_digest != dig:
                 raise trust_pin.HwmError(BLOCKED, "trust pin rotation does not chain to the recorded pin")
         self.state = (sequence, pin_digest)
+        if revocations is not None:
+            self.rev = tuple(revocations)
+
+    def advance_revocations(self, revocations):
+        seen = getattr(self, "rev", None)
+        if seen is not None and (revocations[0] < seen[0] or (revocations[0] == seen[0] and revocations != seen)):
+            raise trust_pin.HwmError(BLOCKED, "revocation list rollback/equivocation")
+        self.rev = tuple(revocations)
 
 
 class RollbackProtectedLedgerDouble(NonceLedger):

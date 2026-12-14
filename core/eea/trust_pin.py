@@ -18,6 +18,7 @@ Schemas:
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -109,6 +110,18 @@ class HwmError(RuntimeError):
         self.status = status
 
 
+def _next_revocations(seen, revocations):
+    """F1: lists are accepted only in non-decreasing issued_at order; same issued_at must be the same list."""
+    if revocations is None:
+        return seen
+    r_at, r_dig = revocations
+    if seen is not None and r_at < seen["issued_at"]:
+        raise HwmError(BLOCKED, "revocation list rollback: older than the newest list already seen")
+    if seen is not None and r_at == seen["issued_at"] and r_dig != seen["digest"]:
+        raise HwmError(BLOCKED, "revocation list equivocation at the same issued_at")
+    return {"issued_at": r_at, "digest": r_dig}
+
+
 class FileHighWaterMark:
     """Monotonic sequence store on the verifier host. Restored together with that host, so it is never
     ``independent`` and production refuses it; it still enforces the genesis and rotation rules.
@@ -137,7 +150,11 @@ class FileHighWaterMark:
             os.close(fd)
         try:
             cur = json.loads(raw)
-            ok = isinstance(cur, dict) and set(cur) == {"sequence", "pin_digest", "ceremony_digest"} \
+            rv = cur.get("revocations", 0) if isinstance(cur, dict) else 0
+            ok = isinstance(cur, dict) and set(cur) == {"sequence", "pin_digest", "ceremony_digest", "revocations"} \
+                and (rv is None or (isinstance(rv, dict) and set(rv) == {"issued_at", "digest"}
+                                    and type(rv["issued_at"]) is int and isinstance(rv["digest"], str)
+                                    and bool(_HEX64.match(rv["digest"])))) \
                 and type(cur["sequence"]) is int and cur["sequence"] >= 1 \
                 and isinstance(cur["pin_digest"], str) and _HEX64.match(cur["pin_digest"]) \
                 and isinstance(cur["ceremony_digest"], str) and _HEX64.match(cur["ceremony_digest"]) \
@@ -204,7 +221,7 @@ class FileHighWaterMark:
             finally:
                 os.close(afd)
             self._write(parent, {"sequence": c["sequence"], "pin_digest": c["pin_digest"],
-                                 "ceremony_digest": c["ceremony_digest"]})
+                                 "ceremony_digest": c["ceremony_digest"], "revocations": None})
             return c
         except HwmError:
             raise
@@ -225,7 +242,29 @@ class FileHighWaterMark:
             return False
         return False
 
-    def check_and_advance(self, sequence: int, pin_digest: str, previous_pin_digest: str | None = None) -> None:
+    def advance_revocations(self, revocations: tuple) -> None:
+        """Record an authentic list that refused the presented pin, so the refusal cannot be undone by
+        replaying an older list later. Requires an existing mark."""
+        lfd = None
+        try:
+            lfd, parent = self._lock()
+            _raw, cur = self._read()
+            if cur is None:
+                raise HwmError(UNKNOWN, "trust pin HWM missing or malformed")
+            new_rev = _next_revocations(cur["revocations"], revocations)
+            if new_rev != cur["revocations"]:
+                self._write(parent, dict(cur, revocations=new_rev))
+        except HwmError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, CanonicalError) as exc:
+            raise HwmError(UNKNOWN, f"trust pin HWM unavailable or write outcome uncertain: {exc}") from None
+        finally:
+            if lfd is not None:
+                os.close(lfd)
+
+    def check_and_advance(self, sequence: int, pin_digest: str, previous_pin_digest: str | None = None,
+                          revocations: tuple | None = None) -> None:
+        """Pin rules, then (F1) revocation-list monotonicity; one write covers both."""
         lfd = None
         try:
             lfd, parent = self._lock()
@@ -240,14 +279,15 @@ class FileHighWaterMark:
                 raise HwmError(BLOCKED, f"trust pin rollback detected (sequence {sequence} < {prev_seq})")
             if sequence == prev_seq and pin_digest != prev_dig:
                 raise HwmError(BLOCKED, f"trust pin equivocation at sequence {sequence}")
-            if sequence == prev_seq:
-                return
             if sequence > prev_seq + 1:
                 raise HwmError(UNKNOWN, f"trust pin rotation gap ({prev_seq} -> {sequence}): chain unverifiable")
-            if previous_pin_digest != prev_dig:
+            if sequence > prev_seq and previous_pin_digest != prev_dig:
                 raise HwmError(BLOCKED, "trust pin rotation does not chain to the recorded pin")
+            new_rev = _next_revocations(cur["revocations"], revocations)
+            if sequence == prev_seq and new_rev == cur["revocations"]:
+                return
             self._write(parent, {"sequence": sequence, "pin_digest": pin_digest,
-                                 "ceremony_digest": cur["ceremony_digest"]})
+                                 "ceremony_digest": cur["ceremony_digest"], "revocations": new_rev})
         except HwmError:
             raise
         except (OSError, ValueError, KeyError, TypeError, CanonicalError) as exc:
@@ -297,11 +337,12 @@ def _check_revocations(raw, authority_keys, *, repository_id, environment, now_s
         return PinResult(BLOCKED, ("trust pin revocation list is for another repository/environment",))
     if not i - CLOCK_SKEW_S <= now_s < e:
         return PinResult(UNKNOWN, ("trust pin revocation list stale or not yet valid",))
+    state = (i, digest(doc))
     if pin_digest in revd:
-        return PinResult(BLOCKED, ("trust pin revoked by the revocation list",))
+        return PinResult(BLOCKED, ("trust pin revoked by the revocation list",)), state
     if sequence < mins:
-        return PinResult(BLOCKED, (f"trust pin sequence {sequence} below revocation minimum {mins}",))
-    return mins
+        return PinResult(BLOCKED, (f"trust pin sequence {sequence} below revocation minimum {mins}",)), state
+    return mins, i, state[1]
 
 
 def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
@@ -346,15 +387,26 @@ def parse_v2(raw: bytes | str, source: str, *, authority_keys: dict, hwm=None,
     if i > now_s + CLOCK_SKEW_S:
         return PinResult(UNKNOWN, ("trust pin issued in the future",))
     pin_dig = digest(doc)
-    min_seq = None
+    min_seq = rev_state = None
     if revocations_raw is not None:
-        min_seq = _check_revocations(revocations_raw, authority_keys, repository_id=rid, environment=env,
+        checked = _check_revocations(revocations_raw, authority_keys, repository_id=rid, environment=env,
                                      now_s=now_s, pin_digest=pin_dig, sequence=seq)
-        if isinstance(min_seq, PinResult):
-            return min_seq
+        if isinstance(checked, PinResult):
+            return checked
+        if isinstance(checked[0], PinResult):  # authentic, fresh list that refuses this pin: record it (F1)
+            if hwm is not None and callable(getattr(hwm, "advance_revocations", None)):
+                with contextlib.suppress(Exception):  # the verdict is BLOCKED whether or not it is recorded
+                    hwm.advance_revocations(checked[1])
+            return checked[0]
+        min_seq, rev_state = checked[0], checked[1:]
     if hwm is not None:  # after every other check: a refused pin never advances the mark
         try:
-            hwm.check_and_advance(seq, pin_dig, prev)
+            # F1: the mark also records the newest revocation list seen (issued_at, digest), in the same
+            # update, so an older still-valid list cannot be replayed after a newer one was accepted.
+            if rev_state is None:
+                hwm.check_and_advance(seq, pin_dig, prev)
+            else:
+                hwm.check_and_advance(seq, pin_dig, prev, revocations=rev_state)
         except HwmError as exc:
             return PinResult(exc.status, (str(exc),))
         except Exception as exc:  # noqa: BLE001 - any backend fault is an unverified mark, never acceptance

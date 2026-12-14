@@ -318,10 +318,11 @@ def test_p2_signed_revocation_list(pa):
     stale = _rev(pa, issued_at=NOW - 7200, expires_at=NOW - 3600)
     assert _check_rev(pa, raw, stale).status == UNKNOWN
     assert _check_rev(pa, raw, _rev(pa, environment="eea-staging")).status == BLOCKED   # wrong scope
-    ok = _check_rev(pa, raw, _rev(pa))
+    # F1: lists are monotonic by issued_at at the mark; each later list here is issued later
+    ok = _check_rev(pa, raw, _rev(pa, issued_at=NOW - 5))
     # G2: a list whose min_sequence does not name the current pin is no freshness witness for production
     assert ok.status is None and ok.pin.revocation_checked and not trust_pin.production_pin_ok(ok.pin)
-    ok = _check_rev(pa, raw, _rev(pa, min_sequence=1))
+    ok = _check_rev(pa, raw, _rev(pa, min_sequence=1, issued_at=NOW - 4))
     assert ok.status is None and ok.pin.revocation_checked and trust_pin.production_pin_ok(ok.pin)
     assert pa.hw.state[0] == 1
 

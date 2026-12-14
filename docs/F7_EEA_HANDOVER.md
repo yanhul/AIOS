@@ -15,6 +15,7 @@ attestation authority exists. Nothing was deployed or executed in production.
 | `88d7e94` | full-suite collection fix; R1 production gates restored |
 | `33b93d5` | R2 Supervisor refusal, R3 pin provenance, pin v2 `previous_pin_digest`, signed revocation list, docs |
 | G-series commit (after `33b93d5`) | G1 mark genesis/recovery ceremony, G2 revocation `min_sequence` witness, G3 mark locking/durability, G4/G5 backend-fault and request checks, G6 `verifier_service` entrypoint (NOT_AVAILABLE), broken reference removed |
+| G1–G3 audit commit (after `cd52d97`) | F1: revocation-list rollback (older still-valid list undid a newer revocation) fixed via list watermark in the mark; adversarial audit `docs/F7_EEA_G1_G3_ADVERSARIAL_AUDIT.md` |
 
 ## Where to read
 
@@ -33,6 +34,8 @@ attestation authority exists. Nothing was deployed or executed in production.
 4. ATTESTED ≠ PASS; storage/mark/authority failures are UNKNOWN; violations BLOCKED.
 5. An absent mark is never first use: only `FileHighWaterMark.initialize` with a threshold ceremony seeds it.
 6. Production requires the signed revocation list's `min_sequence == pin.sequence`.
+   The mark records the newest list seen (`issued_at`, digest); older or equivocating lists are BLOCKED, and
+   any production mark backend must implement the same rule.
 7. `verifier_service.PRODUCTION_BACKENDS` stays empty until a reviewed adapter for real infrastructure exists;
    never register a test double there outside a test.
 8. Do not touch B09 (`core/process_env.py`, `tests/test_subprocess_env_call_sites.py`) or `eea_launch.c`.
@@ -54,7 +57,7 @@ attestation authority exists. Nothing was deployed or executed in production.
 
 ```bash
 python -m pytest -q -p no:cacheprovider tests/test_eea_ledger_rollback_pin_v2.py tests/test_eea_production_trust.py tests/test_eea_trust.py \
-  tests/test_eea_genesis_service.py
+  tests/test_eea_genesis_service.py tests/test_eea_g1_g3_adversarial.py
 ```
 
 ```bash
