@@ -272,3 +272,11 @@ def test_minimind_child_environment_uses_the_strict_allowlist():
         isolation=UNISOLATED_FOR_TESTS,
     ).child_environment(parent)
     assert child == {"PATH": "/usr/bin", "HOME": "/tmp"}
+
+def test_runtime_hook_detection_covers_git_and_jvm_execution_controls():
+    for key in (
+        "GIT_SSH", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TEMPLATE_DIR",
+        "GIT_EXTERNAL_DIFF", "GIT_DIR", "GIT_WORK_TREE",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+    ):
+        assert is_runtime_control_env_key(key), key
