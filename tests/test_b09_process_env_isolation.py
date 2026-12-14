@@ -290,6 +290,7 @@ def test_gateway_transport_spawns_real_child_with_only_public_retry_keys(monkeyp
     cli = tmp_path / "gateway_probe.py"
     cli.write_text(
         "import json, os; print(json.dumps({"
+        "'ok': True,"
         "'public': os.environ.get('AIOS_GATEWAY_RETRY_PUBLIC_KEYS'),"
         "'github_present': 'GITHUB_TOKEN' in os.environ,"
         "'authority_secret_present': 'AIOS_AUTHORITY_ATTESTATION_SECRET' in os.environ"
@@ -311,6 +312,7 @@ def test_gateway_transport_spawns_real_child_with_only_public_retry_keys(monkeyp
     )
     result = transport.request("PING")
     assert result == {
+        "ok": True,
         "public": '{"key-1":"public-material"}',
         "github_present": False,
         "authority_secret_present": False,
