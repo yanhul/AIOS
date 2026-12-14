@@ -176,3 +176,9 @@ def test_minimind_adapter_still_runs_as_a_script(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["provenance"]["adapter"] == "minimind.model@1"
+
+
+def test_minimind_isolation_shell_harness_uses_a_clean_child_environment():
+    source = (ROOT / "scripts" / "minimind_isolation_e2e.sh").read_text(encoding="utf-8")
+    assert "env -i PATH=/usr/bin:/bin HOME=/tmp PYTHONDONTWRITEBYTECODE=1" in source
+    assert "AIOS_MINIMIND_ISOLATION_ROLE" in source
