@@ -136,7 +136,7 @@ policy v1 (accepted 2026-12-14), finite for every unit:
 | Limit | File unit | Test-node unit |
 | --- | --- | --- |
 | `pids.max` | 256 | 128 |
-| `memory.max` / `memory.swap.max` | 2 GiB / 0 | 1 GiB / 0 |
+| `memory.max` / `memory.swap.max` / `memory.oom.group` | 2 GiB / 0 / 0 | 1 GiB / 0 / 0 |
 | `cpu.max` | `200000 100000` (2 CPUs) | `100000 100000` (1 CPU) |
 | Wall-clock timeout | 600 s | 120 s |
 | `RLIMIT_FSIZE` / `RLIMIT_NOFILE` / `RLIMIT_CORE` | 256 MiB / 1024 / 0 | 256 MiB / 1024 / 0 |
@@ -175,8 +175,9 @@ has no processes (`cgroup.procs` empty); it enables `+pids +memory +cpu` in
 `D/cgroup.subtree_control`, creates `eea` and `units`, verifies those internal nodes
 are empty, and enables the same controllers in `eea/cgroup.subtree_control` and
 `eea/units/cgroup.subtree_control` as required for the next level. It then creates a
-unit leaf, writes `pids.max`, `memory.max`, `memory.swap.max` and `cpu.max`, reads
-each value back byte-for-byte (after canonical newline handling), and launches
+unit leaf, writes `pids.max`, `memory.max`, `memory.swap.max`,
+`memory.oom.group=0` and `cpu.max`, reads each value back byte-for-byte (after
+canonical newline handling), and launches
 `eea-init` directly into that leaf with `CLONE_INTO_CGROUP`.
 
 The implementation must verify the actual delegated mount and cgroup path, controller
@@ -189,21 +190,24 @@ before/after event counters. A controller merely appearing in a parent's
 Any missing delegation, populated internal node, unavailable controller, failed
 read-back, or unexpected cgroup path means no candidate launch and `UNKNOWN`.
 After the unit, `pids.events`, `memory.events` (`max`, `oom`, `oom_kill`) and
-`cpu.stat` are recorded as before/after deltas. `memory.events:max` alone is not
-classified as an OOM kill; the `oom_kill` counter and observed process termination
-must support that cause.
+`cpu.stat` are recorded as before/after deltas. `memory.oom.group` must read back as
+`0`, so an OOM event does not intentionally kill the trusted init along with the
+candidate. `memory.events:max` alone is not classified as an OOM kill; the
+`oom_kill` counter must increase. When the Supervisor observes an `oom_kill` delta,
+it sends the init a bounded stop request so the init terminates the remainder of the
+unit and reports the observed lifecycle. If the init itself is killed or no report
+can be obtained, the unit is `UNKNOWN`.
 
 Every unit also runs with:
 
 - A PID namespace whose PID 1 is the trusted init (section 5.3); when it exits, the
   kernel kills every process left in the namespace.
 - A wall-clock timeout enforced by the Supervisor.
-- For timeout or a `pids.events:max` increase, the Supervisor sends a bounded
-  stop request over the init's private control pipe. The init kills every process in
-  its PID namespace except itself, reaps them, reports the observed child status and
-  exits. For OOM, the Supervisor correlates the `memory.events:oom_kill` delta with
-  the init's observed child termination. `memory.events:max` alone does not trigger
-  an OOM classification.
+- For timeout, a `pids.events:max` increase, or a `memory.events:oom_kill` increase,
+  the Supervisor sends a bounded stop request over the init's private control pipe.
+  The init kills every process in its PID namespace except itself, reaps them, reports
+  the observed child status and exits. `memory.events:max` alone does not trigger an
+  OOM classification.
 - `cgroup.kill` is emergency cleanup only if the init fails to complete its
   controlled shutdown. Because that also kills the init and prevents a trustworthy
   init report, any use of emergency `cgroup.kill` makes the unit `UNKNOWN`; it is
@@ -230,15 +234,20 @@ in evidence.
    subordinate-ID range or another explicitly delegated, unprivileged ID pool. The
    allocator proves they are distinct from the runner UID/GID, each other, and all
    IDs leased to concurrent units; leases are held until the namespace is gone and
-   released only after cleanup. It creates the user namespace and writes maps in
-   this order: write `deny` to `setgroups` before `gid_map` when required by the
-   kernel; write `gid_map` mapping namespace GID 0 to the init host GID and 65534
-   to the candidate host GID; write `uid_map` with the corresponding two UID
-   mappings; read both maps back and compare exact ranges. If the runner cannot
-   allocate and verify non-conflicting IDs or the mapping order fails, stop before
-   probe and return `UNKNOWN`. The init builds the root (section 5), `pivot_root`s,
-   detaches the old root, sets itself non-dumpable, and keeps one control pipe to the
-   Supervisor, close-on-exec.
+   released only after cleanup. `clone3` creates the user, PID and other namespaces
+   and places the still-blocked trusted init directly into the target cgroup. The
+   init's first action is to wait on a private bootstrap gate; it performs no probe,
+   mount, runtime or candidate operation while the mappings are incomplete. The
+   Supervisor writes `deny` to `setgroups` before `gid_map` when required by the
+   kernel; writes `gid_map` mapping namespace GID 0 to the init host GID and 65534
+   to the candidate host GID; writes `uid_map` with the corresponding two UID
+   mappings; then reads both maps back and compares exact ranges. Only after the
+   mappings and supplementary-group policy are verified does the Supervisor release
+   the bootstrap gate. If the runner cannot allocate and verify non-conflicting IDs
+   or the mapping order fails, it kills the blocked init, performs cleanup and
+   returns `UNKNOWN` before probe or candidate code. The init then builds the root
+   (section 5), `pivot_root`s, detaches the old root, sets itself non-dumpable, and
+   keeps one control pipe to the Supervisor, close-on-exec.
 2. Probe: the init forks the probe as UID 65534 with `no_new_privs`, waits for it,
    and forwards its report and exit status to the Supervisor. The probe exits; the
    init stays alive, so the namespace persists.
