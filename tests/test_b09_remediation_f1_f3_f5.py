@@ -97,21 +97,25 @@ def test_f1_contract_non_linux_fails_closed_with_credentials_present(platform):
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_f1_contract_non_linux_statuses_are_never_a_security_pass(platform):
+def test_f1_contract_non_linux_requires_explicit_risk_acceptance(platform):
     from core import parent_hardening as ph
 
-    clean = ph.ensure_parent_environ_confidential(environ={"PATH": "x"}, platform=platform)
+    # Even a PATH-only snapshot is not proof that no opaque secret exists.
+    for source in ({"PATH": "x"}, {"PATH": "x", "PRIVATE_BLOB": "opaque-secret"}):
+        with pytest.raises(ph.ParentEnvironExposureError):
+            ph.ensure_parent_environ_confidential(environ=source, platform=platform)
+
     accepted = ph.ensure_parent_environ_confidential(
-        environ={"PATH": "x", "GITHUB_TOKEN": "t", ph.RISK_ACCEPT_ENV: "1"}, platform=platform)
-    assert clean == ph.UNPROTECTED_NO_SENSITIVE_ENV
+        environ={"PATH": "x", "PRIVATE_BLOB": "opaque-secret",
+                 ph.RISK_ACCEPT_ENV: "1"}, platform=platform)
     assert accepted == ph.UNPROTECTED_RISK_ACCEPTED
-    assert not ph.is_security_pass(clean)
     assert not ph.is_security_pass(accepted)
     assert ph.is_security_pass(ph.LINUX_NONDUMPABLE)
     # Risk acceptance must be exactly "1"; anything else still fails closed.
     with pytest.raises(ph.ParentEnvironExposureError):
         ph.ensure_parent_environ_confidential(
-            environ={"GITHUB_TOKEN": "t", ph.RISK_ACCEPT_ENV: "yes"}, platform=platform)
+            environ={"PRIVATE_BLOB": "opaque-secret", ph.RISK_ACCEPT_ENV: "yes"},
+            platform=platform)
 
 
 def test_f1_risk_acceptance_flag_is_not_forwarded_to_children():
