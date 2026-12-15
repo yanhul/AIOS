@@ -236,5 +236,63 @@ class TestF5V6StagingIntegrity(unittest.TestCase):
         self.assertEqual(_raw_git(self.repo, "diff", "--cached", "--name-only"), b"")
 
 
+    # -- Regression (PR #199 review): identical directories share one subtree OID (DAG, not a cycle).
+
+    def _shared_subtree_base(self) -> tuple[str, str, str]:
+        for side in ("left", "right"):
+            (self.repo / side).mkdir()
+            (self.repo / side / "x.txt").write_bytes(b"same\n")
+        _raw_git(self.repo, "add", "--", "left/x.txt", "right/x.txt")
+        _raw_git(self.repo, "commit", "-q", "-m", "dup dirs")
+        left = _raw_git(self.repo, "rev-parse", "HEAD:left").strip().decode()
+        right = _raw_git(self.repo, "rev-parse", "HEAD:right").strip().decode()
+        self.assertEqual(left, right, "fixture must share one subtree OID")
+        return _head(self.repo), _symref(self.repo), left
+
+    def test_13_shared_subtree_oid_staged_committed_and_verified_cross_process(self) -> None:
+        _raw_git(self.repo, "switch", "-q", "-c", "aios/autorepair/dag")
+        b, ref, _sub = self._shared_subtree_base()
+        binding = git_safe.stage_approved(self.repo, {"a.txt": ("100644", b"x\n")}, base_oid=b, target_ref=ref)
+        res = git_safe.commit_verified_tree(self.repo, binding, "fix: dag")
+        names = _raw_git(self.repo, "ls-tree", "-r", "--name-only", res.commit_oid).decode().split()
+        self.assertEqual(sorted(names), ["a.txt", "d/x.txt", "left/x.txt", "right/x.txt", "tracked.txt"])
+        repo_pkg = str(Path(git_safe.__file__).resolve().parents[1])
+        code = (
+            "import sys; from pathlib import Path; from core import git_safe as g; "
+            "g._VERSION_CACHE[:] = [(2, 41)]; a = sys.argv[1:]; "
+            "g.VerifiedCommitResult(Path(a[0]), *a[1:]).verify(); print('accepted')"
+        )
+        p = subprocess.run(
+            [sys.executable, "-c", code, str(res.git_dir), res.target_ref, res.base_oid,
+             res.tree_oid, res.commit_oid, res.object_format, res.seal, res.proposal_digest],
+            cwd=repo_pkg, capture_output=True, text=True,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "accepted")
+
+    def test_14_poisoned_shared_subtree_still_detected(self) -> None:
+        b, ref, sub = self._shared_subtree_base()
+        obj = self.repo / ".git" / "objects" / sub[:2] / sub[2:]
+        other = _raw_git(self.repo, "rev-parse", "HEAD:tracked.txt").strip().decode()
+        fake = b"100644 y.txt\0" + bytes.fromhex(other)
+        os.chmod(obj, 0o644)
+        obj.write_bytes(zlib.compress(b"tree %d\0" % len(fake) + fake))
+        with self.assertRaises(git_safe.GitConfigUntrusted):
+            git_safe.stage_approved(self.repo, {"a.txt": ("100644", b"x\n")}, base_oid=b, target_ref=ref)
+
+    def test_15_genuine_cycle_still_refused(self) -> None:
+        # A real cycle needs a hash collision; simulate it: the root tree lists itself.
+        b, ref = _head(self.repo), _symref(self.repo)
+        root_tree = _raw_git(self.repo, "rev-parse", "HEAD^{tree}").strip().decode()
+        real_parse = git_safe._parse_raw_tree_object
+
+        def cyclic(raw: bytes, object_format: str):
+            return [*real_parse(raw, object_format), (b"040000", b"loop", root_tree)]
+
+        with mock.patch.object(git_safe, "_parse_raw_tree_object", side_effect=cyclic):
+            with self.assertRaisesRegex(git_safe.GitConfigUntrusted, "cycle detected"):
+                git_safe.stage_approved(self.repo, {"a.txt": ("100644", b"x\n")}, base_oid=b, target_ref=ref)
+
+
 if __name__ == "__main__":
     unittest.main()
