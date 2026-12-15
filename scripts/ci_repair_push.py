@@ -15,13 +15,16 @@ configuration refusal, 3 timeout/containment failure.
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import sys
+import tempfile
+from pathlib import Path
 
 from core.git_safe import (
-    GitConfigUntrusted, GitPolicyError, GitPushContainmentError, GitPushTimeout,
-    push_to_github, run_git,
+    GitConfigTampered, GitConfigUntrusted, GitPolicyError, GitPushContainmentError, GitPushTimeout,
+    VerifiedCommitResult, push_verified_commit, run_git,
 )
 from core.parent_hardening import ParentEnvironExposureError, ensure_parent_environ_confidential
 
@@ -63,12 +66,31 @@ def main() -> int:
         if not branch.startswith("aios/autorepair/"):
             print(f"BLOCKED: publisher did not create an authorized candidate branch: {mask(branch)}")
             return 2
-        proc = push_to_github(cwd=os.getcwd(), url=f"https://github.com/{repository}.git",
-                              branch=branch, token=token)
+        # F5 v6: push only the exact commit ci_repair_publish.py verified, re-verified
+        # here (ref, tree/parent, object graph) in this separate process.
+        handoff = Path(os.environ.get("AIOS_REPAIR_COMMIT_FILE") or Path(
+            os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / "aios-verified-commit.json")
+        try:
+            data = json.loads(handoff.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            print("BLOCKED: verified commit handoff from the publisher is missing or unreadable",
+                  file=sys.stderr)
+            return 2
+        verified = VerifiedCommitResult.from_handoff(os.getcwd(), data)
+        if verified.target_ref != f"refs/heads/{branch}":
+            print(f"BLOCKED: verified commit is bound to {mask(verified.target_ref)}, not the current branch",
+                  file=sys.stderr)
+            return 2
+        expected_base = os.environ.get("AIOS_REPAIR_SHA")
+        if expected_base and verified.base_oid != expected_base:
+            print("BLOCKED: verified commit is not based on AIOS_REPAIR_SHA", file=sys.stderr)
+            return 2
+        proc = push_verified_commit(cwd=os.getcwd(), url=f"https://github.com/{repository}.git",
+                                    verified=verified, token=token)
         sys.stdout.write(mask(proc.stdout))
         sys.stderr.write(mask(proc.stderr))
         return 0 if proc.returncode == 0 else 1
-    except (GitPolicyError, GitConfigUntrusted) as exc:
+    except (GitPolicyError, GitConfigUntrusted, GitConfigTampered) as exc:
         print(f"BLOCKED: {type(exc).__name__}: {mask(str(exc))}", file=sys.stderr)
         return 2
     except (GitPushTimeout, GitPushContainmentError) as exc:

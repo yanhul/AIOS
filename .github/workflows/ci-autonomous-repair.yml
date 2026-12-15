@@ -544,6 +544,9 @@ jobs:
         working-directory: target
         env:
           GH_TOKEN: ${{ github.token }}
+          # F5 v6: ci_repair_push.py pushes only the commit ci_repair_publish.py
+          # verified (handoff in $RUNNER_TEMP) and requires it to sit on this base.
+          AIOS_REPAIR_SHA: ${{ env.BASE_SHA }}
         run: |
           set -euo pipefail
           # ci_repair_publish.py creates a unique branch bound to source + repair run.

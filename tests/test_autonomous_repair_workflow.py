@@ -32,7 +32,11 @@ def test_autonomous_repair_publishes_its_exact_candidate_branch():
     assert 'trusted/scripts/ci_repair_push.py' in block
     pusher = (ROOT / "scripts/ci_repair_push.py").read_text(encoding="utf-8")
     assert '("rev-parse", "--abbrev-ref", "HEAD")' in pusher
-    assert 'f"HEAD:refs/heads/{branch}"' in (ROOT / "core/git_safe.py").read_text(encoding="utf-8")
+    # F5 v6: only the exact verified commit OID is pushed, never whatever HEAD is.
+    assert "push_verified_commit(" in pusher and "VerifiedCommitResult.from_handoff(" in pusher
+    git_safe_src = (ROOT / "core/git_safe.py").read_text(encoding="utf-8")
+    assert 'f"{source_ref}:refs/heads/{branch}"' in git_safe_src
+    assert 'f"HEAD:refs/heads/{branch}"' not in git_safe_src
     assert 'PUBLISHED_CANDIDATE_SHA=$candidate_sha' in block
     assert 'branch = f"aios/autorepair/{run_id}"' in publisher
     assert 'branch = source_branch' not in publisher

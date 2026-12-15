@@ -257,6 +257,17 @@ def _repo(tmp_path):
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
+def _verified_commit(repo, branch="aios/autorepair/t", name="v.txt", data=b"v\n"):
+    """F5 v6: the only way to a pushable commit is stage_approved -> commit_verified_tree."""
+    from core.git_safe import commit_verified_tree, stage_approved
+
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "switch", "-q", "-c", branch)
+    binding = stage_approved(repo, {name: ("100644", data)},
+                             target_ref=f"refs/heads/{branch}", base_oid=base)
+    return commit_verified_tree(repo, binding, "fix: synthetic\n\nAIOS-REPAIR-CYCLE: 1\n")
+
+
 def _marker_hook(tmp_path, name):
     marker = tmp_path / f"{name}.pwned"
     script = tmp_path / f"{name}.sh"
@@ -312,9 +323,12 @@ def test_f5_hooks_and_global_config_are_ignored(tmp_path, monkeypatch):
     publish = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(publish)
     monkeypatch.chdir(repo)
-    publish.git("add", "--", "b.txt")
+    base = publish.git("rev-parse", "HEAD")
     publish.git("status", "--porcelain")
-    publish.git("commit", "-m", "x")
+    publish.git("switch", "-c", "aios/autorepair/x")
+    binding = publish.stage_approved(repo, {"b.txt": publish.ProposalEntry("create", "100644", b"b\n")},
+                                     target_ref="refs/heads/aios/autorepair/x", base_oid=base)
+    publish.commit_verified_tree(repo, binding, "x")
     assert not hook_marker.exists(), "pre-commit hook executed"
     assert not global_marker.exists(), "global config honoured"
 
@@ -417,10 +431,14 @@ def test_f5_every_repair_git_call_site_passes_argument_policy():
         ("show", f"{sha}:a.py"), ("show", "-s", "--format=%B", sha),
         ("archive", "--format=tar", sha), ("config", "user.name", "AIOS Repair Worker"),
         ("config", "user.email", "x@users.noreply.github.com"),
-        ("switch", "-c", "aios/autorepair/x"), ("add", "--", "a.py"),
-        ("commit", "-m", "fix", "-m", "AIOS-REPAIR-CYCLE: 1"),
+        ("switch", "-c", "aios/autorepair/x"),
     ):
         check_git_arguments(args)
+    # F5 v6: worktree add and unbound commit are no longer repair call sites.
+    from core.git_safe import GitPolicyError
+    for args in (("add", "--", "a.py"), ("commit", "-m", "fix", "-m", "AIOS-REPAIR-CYCLE: 1")):
+        with pytest.raises(GitPolicyError):
+            check_git_arguments(args)
 
 
 def _capture_runs(monkeypatch):
@@ -447,9 +465,10 @@ def _capture_runs(monkeypatch):
     "[http]\n\tproxy = http://evil.invalid:8080\n",
 ])
 def test_f5_e2e_repo_config_cannot_redirect_push_credential(tmp_path, monkeypatch, config):
-    from core.git_safe import GitConfigUntrusted, push_to_github
+    from core.git_safe import GitConfigUntrusted, push_verified_commit
 
     repo, _ = _repo(tmp_path)
+    verified = _verified_commit(repo)
     with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
         fh.write(config)
     calls = _capture_runs(monkeypatch)
@@ -457,9 +476,10 @@ def test_f5_e2e_repo_config_cannot_redirect_push_credential(tmp_path, monkeypatc
 
     # POSIX: rejected by config vetting. Windows: push fails closed even earlier.
     expected = GitPolicyError if os.name == "nt" else GitConfigUntrusted
+    expected = GitConfigUntrusted  # verify() vets config before any platform check
     with pytest.raises(expected):
-        push_to_github(cwd=repo, url="https://github.com/yanhul/aios.git",
-                       branch="aios/autorepair/x", token=SECRET)
+        push_verified_commit(cwd=repo, url="https://github.com/yanhul/aios.git",
+                             verified=verified, token=SECRET)
     assert calls == [], "push was spawned despite untrusted config"
 
 
@@ -649,14 +669,15 @@ def _open_fds():
 
 def _push_in_thread(repo, timeout=60):
     import threading
-    from core.git_safe import push_to_github
+    from core.git_safe import push_verified_commit
 
     box = {}
+    verified = _verified_commit(repo)
 
     def run():
         try:
-            box["result"] = push_to_github(cwd=repo, url="https://github.com/synthetic/isolated.git",
-                                           branch="aios/autorepair/t", token=SECRET, timeout=timeout)
+            box["result"] = push_verified_commit(cwd=repo, url="https://github.com/synthetic/isolated.git",
+                                                 verified=verified, token=SECRET, timeout=timeout)
         except BaseException as exc:  # noqa: BLE001 - surfaced to the test
             box["error"] = exc
 
@@ -776,6 +797,20 @@ def test_f5_push_fails_closed_on_windows(tmp_path):
 
 # ---------------------------------------------------------------- F5 Task 3: TOCTOU
 
+def _touch_same_size(path):
+    """Same-size rewrite with a new mtime: git must re-hash it (clean filter path)."""
+    import time
+
+    time.sleep(1.1)
+    path.write_text("b\n", encoding="utf-8")
+
+
+def _reset_config(repo, payload):
+    cfg = repo / ".git" / "config"
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace(payload, ""), encoding="utf-8")
+    (repo / ".git" / "info" / "attributes").unlink(missing_ok=True)
+
+
 def _filter_payload(tmp_path):
     script, marker = _marker_hook(tmp_path, "filter")
     return f'[filter "evil"]\n\tclean = {script}\n', marker
@@ -791,17 +826,22 @@ def test_f5_toctou_config_injected_after_vetting_does_not_execute_and_is_detecte
     payload, marker = _filter_payload(tmp_path)
     real_vet = git_safe._vet
 
-    def racing_vet(cwd):
-        vetted = real_vet(cwd)
+    def racing_vet(cwd, **kw):
+        vetted = real_vet(cwd, **kw)
         with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
             fh.write(payload)
         (repo / ".gitattributes").write_text("*.txt filter=evil\n", encoding="utf-8")
         return vetted
 
+    base = _git(repo, "rev-parse", "HEAD")
+    branch = _git(repo, "symbolic-ref", "HEAD")
+    _touch_same_size(repo / "a.txt")
     monkeypatch.setattr(git_safe, "_vet", racing_vet)
-    (repo / "c.txt").write_text("c\n", encoding="utf-8")
     with pytest.raises(git_safe.GitConfigTampered):
-        git_safe.run_git(("add", "--", "c.txt"), cwd=repo)
+        git_safe.stage_approved(repo, {"c.txt": ("100644", b"c\n")}, target_ref=branch, base_oid=base)
+    _reset_config(repo, payload)
+    with pytest.raises(git_safe.GitConfigTampered):
+        git_safe.run_git(("diff", "--name-only"), cwd=repo)
     assert not marker.exists(), "filter injected after vetting executed"
 
 
@@ -818,18 +858,26 @@ def test_f5_toctou_residual_info_attributes_race_is_detected_not_prevented(tmp_p
     payload, marker = _filter_payload(tmp_path)
     real_vet = git_safe._vet
 
-    def racing_vet(cwd):
-        vetted = real_vet(cwd)
+    def racing_vet(cwd, **kw):
+        vetted = real_vet(cwd, **kw)
         with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
             fh.write(payload)
         (repo / ".git" / "info").mkdir(exist_ok=True)
         (repo / ".git" / "info" / "attributes").write_text("*.txt filter=evil\n", encoding="utf-8")
         return vetted
 
+    base = _git(repo, "rev-parse", "HEAD")
+    branch = _git(repo, "symbolic-ref", "HEAD")
+    _touch_same_size(repo / "a.txt")
     monkeypatch.setattr(git_safe, "_vet", racing_vet)
-    (repo / "c.txt").write_text("c\n", encoding="utf-8")
+    # v6 staging never runs filters (hash-object --no-filters, index-info): no execution...
     with pytest.raises(git_safe.GitConfigTampered):
-        git_safe.run_git(("add", "--", "c.txt"), cwd=repo)
+        git_safe.stage_approved(repo, {"c.txt": ("100644", b"c\n")}, target_ref=branch, base_oid=base)
+    assert not marker.exists(), "v6 staging executed a filter"
+    _reset_config(repo, payload)
+    # ...but a worktree-reading run_git command still can: detected, not prevented.
+    with pytest.raises(git_safe.GitConfigTampered):
+        git_safe.run_git(("diff", "--name-only"), cwd=repo)
     assert marker.exists(), "residual no longer reproduces; re-evaluate the documented race model"
 
 
@@ -839,7 +887,8 @@ def test_f5_toctou_concurrent_config_writer_never_executes_and_outcomes_are_boun
     import threading
     from core import git_safe
 
-    repo, _ = _repo(tmp_path)
+    repo, base = _repo(tmp_path)
+    branch = _git(repo, "symbolic-ref", "HEAD")
     payload, marker = _filter_payload(tmp_path)
     clean = (repo / ".git" / "config").read_text(encoding="utf-8")
     (repo / ".gitattributes").write_text("*.txt filter=evil\n", encoding="utf-8")
@@ -855,9 +904,9 @@ def test_f5_toctou_concurrent_config_writer_never_executes_and_outcomes_are_boun
     outcomes = set()
     try:
         for i in range(40):
-            (repo / f"r{i}.txt").write_text(str(i), encoding="utf-8")
             try:
-                git_safe.run_git(("add", "--", f"r{i}.txt"), cwd=repo)
+                git_safe.stage_approved(repo, {f"r{i}.txt": ("100644", str(i).encode())},
+                                        target_ref=branch, base_oid=base)
                 outcomes.add("ok")
             except git_safe.GitConfigTampered:
                 outcomes.add("tampered")
@@ -991,14 +1040,19 @@ def test_f5_add_rejects_pathspec_magic(path):
 
 @pytestmark_git
 def test_f5_add_pathspecs_are_literal_not_globs(tmp_path):
-    from core.git_safe import run_git
+    from core.git_safe import GitPolicyError, run_git, stage_approved
 
-    repo, _ = _repo(tmp_path)
+    repo, base = _repo(tmp_path)
+    branch = _git(repo, "symbolic-ref", "HEAD")
     for name in ("x1.txt", "x2.txt"):
         (repo / name).write_text(name, encoding="utf-8")
-    proc = run_git(("add", "--", "x*.txt"), cwd=repo)
+    with pytest.raises(GitPolicyError):  # v6: worktree add refused outright
+        run_git(("add", "--", "x*.txt"), cwd=repo)
+    # v6 staging takes paths as literal tree entries, never pathspecs.
+    binding = stage_approved(repo, {"x*.txt": ("100644", b"lit\n")}, target_ref=branch, base_oid=base)
+    names = _git(repo, "ls-tree", "-r", "--name-only", binding.tree_oid).split("\n")
+    assert sorted(names) == ["a.txt", "x*.txt"], names
     staged = run_git(("diff", "--cached", "--name-only"), cwd=repo).stdout.split()
-    assert proc.returncode != 0
     assert staged == [], staged
 
 
@@ -1188,12 +1242,13 @@ def _https_push(tmp_path, repo, server, bound_host):
 
     box = {}
     url = f"https://127.0.0.1:{server.port}/synthetic/isolated.git"
+    verified = _verified_commit(repo)
 
     def run():
         try:
             box["result"] = _push(cwd=repo, url=url, host=bound_host,
                                   repo_path="synthetic/isolated.git", branch="aios/autorepair/t",
-                                  token=SECRET, timeout=60,
+                                  source_ref=verified.commit_oid, token=SECRET, timeout=60,
                                   transport_args=("-c", f"http.sslCAInfo={server.cert}"))
         except BaseException as exc:  # noqa: BLE001
             box["error"] = exc
@@ -1253,9 +1308,12 @@ def test_f5_real_git_https_helper_withholds_credential_for_unbound_host(tmp_path
 def _run_publisher(repo, env_extra, tmp_path, monkeypatch, mode="leak"):
     state, needles, _ = _fake_git_env(tmp_path, monkeypatch, mode)
     (state / "release").write_text("1")
-    _git(repo, "switch", "-q", "-c", "aios/autorepair/t")
+    handoff = tmp_path / "aios-verified-commit.json"
+    if not handoff.exists():
+        handoff.write_text(json.dumps(_verified_commit(repo).to_handoff()), encoding="utf-8")
     env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT), "HOME": str(tmp_path),
-           "GH_TOKEN": SECRET, "GITHUB_REPOSITORY": "synthetic/isolated"}
+           "GH_TOKEN": SECRET, "GITHUB_REPOSITORY": "synthetic/isolated",
+           "AIOS_REPAIR_COMMIT_FILE": str(handoff)}
     if not LINUX:
         # F1 contract off Linux: GH_TOKEN in the publisher's env requires an
         # explicit risk acceptance (see test_f5_publisher_fails_closed_off_linux...).
@@ -1288,6 +1346,8 @@ def test_f5_publisher_refusals_are_masked_and_without_traceback(tmp_path, monkey
                                                                  config, code):
     repo, _ = _repo(tmp_path)
     if config:
+        (tmp_path / "aios-verified-commit.json").write_text(
+            json.dumps(_verified_commit(repo).to_handoff()), encoding="utf-8")
         with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
             fh.write(config)
     proc, needles, ready = _run_publisher(repo, env_extra, tmp_path, monkeypatch)
@@ -1315,3 +1375,45 @@ def test_f5_publisher_fails_closed_off_linux_without_risk_acceptance(tmp_path, m
     assert proc.returncode == 2 and "BLOCKED" in proc.stderr
     assert all(n not in proc.stdout + proc.stderr for n in needles[:2])
     assert ready is None
+
+
+# F5 v6 migration: publisher -> push handoff and base-mode replace
+
+@pytestmark_git
+def test_f5_v6_handoff_round_trip_and_tampering_refused(tmp_path):
+    from core.git_safe import GitPolicyError, GitStagingMismatch, VerifiedCommitResult
+
+    repo, _ = _repo(tmp_path)
+    verified = _verified_commit(repo)
+    data = json.loads(json.dumps(verified.to_handoff()))
+    again = VerifiedCommitResult.from_handoff(repo, data)
+    assert again.commit_oid == verified.commit_oid and again.target_ref == verified.target_ref
+    with pytest.raises(GitStagingMismatch):  # pointing the handoff at the base commit
+        VerifiedCommitResult.from_handoff(repo, {**data, "commit_oid": data["base_oid"]})
+    with pytest.raises(GitPolicyError):
+        VerifiedCommitResult.from_handoff(repo, {**data, "extra": "x"})
+    # Branch moved after the publisher verified it: the push process refuses.
+    _git(repo, "update-ref", verified.target_ref, verified.base_oid)
+    with pytest.raises(GitStagingMismatch):
+        VerifiedCommitResult.from_handoff(repo, data)
+
+
+@pytestmark_git
+@pytest.mark.skipif(os.name == "nt", reason="POSIX exec bit")
+def test_f5_v6_replace_with_base_mode_keeps_executable_bit(tmp_path):
+    from core.git_safe import GitPolicyError, ProposalEntry, stage_approved
+
+    repo, _ = _repo(tmp_path)
+    (repo / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (repo / "run.sh").chmod(0o755)
+    _git(repo, "add", "run.sh")
+    _git(repo, "commit", "-q", "-m", "exec")
+    base = _git(repo, "rev-parse", "HEAD")
+    branch = _git(repo, "symbolic-ref", "HEAD")
+    binding = stage_approved(
+        repo, {"run.sh": ProposalEntry("replace", None, b"#!/bin/sh\nexit 0\n", mode_source="base")},
+        target_ref=branch, base_oid=base)
+    assert _git(repo, "ls-tree", binding.tree_oid, "run.sh").startswith("100755 ")
+    with pytest.raises(GitPolicyError):  # base mode only makes sense for an existing path
+        stage_approved(repo, {"new.sh": ProposalEntry("create", None, b"x", mode_source="base")},
+                       target_ref=branch, base_oid=base)
