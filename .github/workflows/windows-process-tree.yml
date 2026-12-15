@@ -15,6 +15,10 @@ on:
       - tests/test_b09_remediation_f1_f3_f5.py
       - core/parent_hardening.py
       - core/git_safe.py
+      - core/git_credential_helper.py
+      - core/contained_process.py
+      - core/agent_repair_worker.py
+      - scripts/ci_repair_push.py
       - tests/test_audit_f05_f06_closure.py
       - adapters/pcb_eda/adapter.py
       - .github/workflows/windows-process-tree.yml

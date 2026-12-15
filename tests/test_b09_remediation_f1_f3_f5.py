@@ -312,9 +312,9 @@ def test_f5_hooks_and_global_config_are_ignored(tmp_path, monkeypatch):
     publish = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(publish)
     monkeypatch.chdir(repo)
-    publish.git("add", "b.txt")
+    publish.git("add", "--", "b.txt")
     publish.git("status", "--porcelain")
-    publish.git("commit", "-q", "-m", "x")
+    publish.git("commit", "-m", "x")
     assert not hook_marker.exists(), "pre-commit hook executed"
     assert not global_marker.exists(), "global config honoured"
 
@@ -371,6 +371,14 @@ def test_f5_untrusted_tests_run_in_disposable_copy_without_git_dir(tmp_path):
              "open(os.path.join('.git','config'),'a').write('[core]\\n\\tfsmonitor = /tmp/evil\\n')\n"
              "open('planted.txt','w').write('x')\n")
     cmd = (sys.executable, "-c", probe)
+    if os.name == "nt":
+        from core.agent_repair_worker import RepairWorkerError
+
+        # No verified process-tree containment on Windows: fail closed.
+        with pytest.raises(RepairWorkerError, match="containment"):
+            _worker(repo, allowed_test_commands=[cmd]).test()
+        assert (repo / ".git" / "config").read_bytes() == before
+        return
     evidence = _worker(repo, allowed_test_commands=[cmd]).test()
     assert evidence.status == "PASS", evidence
     assert (repo / ".git" / "config").read_bytes() == before
@@ -416,36 +424,19 @@ def test_f5_every_repair_git_call_site_passes_argument_policy():
 
 
 def _capture_runs(monkeypatch):
+    """Record any push process that would be spawned (raises before spawn expected)."""
     from core import git_safe
 
     calls = []
-    real = git_safe.subprocess.run
+    real_popen = git_safe.subprocess.Popen
 
-    def fake(argv, **kw):
+    def popen(argv, **kw):
         if "push" in argv:
-            calls.append((tuple(argv), dict(kw.get("env") or {})))
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        return real(argv, **kw)
+            calls.append(tuple(argv))
+        return real_popen(argv, **kw)
 
-    monkeypatch.setattr(git_safe.subprocess, "run", fake)
+    monkeypatch.setattr(git_safe.subprocess, "Popen", popen)
     return calls
-
-
-@pytestmark_git
-def test_f5_push_token_never_in_argv_and_scoped_to_exact_url(tmp_path, monkeypatch):
-    from core.git_safe import push_to_github
-
-    repo, _ = _repo(tmp_path)
-    calls = _capture_runs(monkeypatch)
-    url = "https://github.com/yanhul/aios.git"
-    push_to_github(cwd=repo, url=url, branch="aios/autorepair/x", token=SECRET)
-    (argv, env), = calls
-    assert all(SECRET not in a for a in argv)
-    assert url in argv and "--no-verify" in argv
-    assert "protocol.allow=never" in argv and "protocol.https.allow=always" in argv
-    assert "http.followRedirects=false" in argv
-    assert env["GIT_CONFIG_KEY_0"] == f"http.{url}.extraheader"
-    assert env["GIT_CONFIG_GLOBAL"] == os.devnull and env["GIT_CONFIG_NOSYSTEM"] == "1"
 
 
 @pytestmark_git
@@ -502,3 +493,806 @@ def test_f5_workflow_no_longer_embeds_token_in_push_url():
     assert "x-access-token:${GH_TOKEN}@" not in text
     assert "git push" not in text
     assert "scripts/ci_repair_push.py" in text
+
+
+# ---------------------------------------------------------------- F5 Task 1: grammar
+
+_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize("args", [
+    # config: any option, extra arg, or key outside user.name/email
+    ("config", "--file", "/tmp/x", "user.name", "x"), ("config", "user.name", "x", "--file=/tmp/x"),
+    ("config", "--unset", "user.name"), ("config", "--replace-all", "user.name", "x"),
+    ("config", "--global", "user.name", "x"), ("config", "--add", "user.name", "x"),
+    ("config", "--local", "user.name", "x"), ("config", "user.name"),
+    ("config", "user.name", "x", "y"), ("config", "user.name", "--file=/tmp/x"),
+    ("config", "user.name", "-x"), ("config", "core.hooksPath", "/tmp/e"),
+    ("config", "user.signingkey", "x"), ("config", "USER.NAME", "x"),
+    ("config", "user.name", "a\nb"), ("config", "user.email", "a\x00b"),
+    # commit: only -m MESSAGE pairs
+    ("commit",), ("commit", "-m"), ("commit", "--message=x"), ("commit", "-mx"),
+    ("commit", "-m", "x", "--amend"), ("commit", "--amend", "-m", "x"),
+    ("commit", "-m", "x", "-F", "/tmp/f"), ("commit", "-m", "--no-verify"),
+    ("commit", "-m", "x", "-S"), ("commit", "--all", "-m", "x"), ("commit", "-m", "a\nb"),
+    ("commit", "-m", "x", "--", "a.py"), ("commit", "-q", "-m", "x"),
+    # switch: only -c aios/autorepair/<name>
+    ("switch", "aios/autorepair/x"), ("switch", "-C", "aios/autorepair/x"),
+    ("switch", "--create=aios/autorepair/x"), ("switch", "-c", "main"),
+    ("switch", "-c", "aios/autorepair/x", "--force"), ("switch", "--force", "-c", "aios/autorepair/x"),
+    ("switch", "-c", "-aios/autorepair/x"), ("switch", "-c", "aios/autorepair/../main"),
+    ("switch", "--orphan", "aios/autorepair/x"), ("switch", "-c", "aios/autorepair/x", _SHA),
+    # add: '--' mandatory, safe relative paths only
+    ("add", "a.py"), ("add", "-A"), ("add", "--all", "--", "a.py"), ("add", "-f", "--", "a.py"),
+    ("add", "--"), ("add", "--", "/etc/passwd"), ("add", "--", "../x"), ("add", "--", "a\nb"),
+    ("add", "--pathspec-from-file=/tmp/x", "--", "a.py"),
+    # read-only: unknown/abbreviated/injected options, extra args, non-hex revs
+    ("rev-parse", "--verif", "HEAD"), ("rev-parse", "--git-dir"), ("rev-parse", "--show-toplevel"),
+    ("rev-parse", "HEAD", "--output=/tmp/x"), ("rev-parse", "main"), ("rev-parse", "--verify", "main"),
+    ("rev-parse", "--abbrev-ref=strict", "HEAD"), ("rev-parse", "HEAD~1"),
+    ("status",), ("status", "--porcelain", "--ignored"), ("status", "--porc"),
+    ("status", "--porcelain=v2"), ("status", "-uall", "--porcelain"),
+    ("diff",), ("diff", "--name-only", "--ext-diff"), ("diff", "--ext-diff", "--name-only"),
+    ("diff", "--name-only", "--output=/tmp/x"), ("diff", "--name-on"), ("diff", "--name-only", "HEAD"),
+    ("diff", "--name-only", "--cached"), ("diff", "--staged", "--name-only"),
+    ("ls-files", "--others"), ("ls-files", "--others", "--exclude-standard", "--exclude-from=/tmp/x"),
+    ("ls-tree", "-r", "--name-only", "HEAD"), ("ls-tree", "--name-only", "-r", _SHA),
+    ("ls-tree", "-r", "--name-only", _SHA, "--full-tree"),
+    ("show", "--textconv", f"{_SHA}:a.py"), ("show", f"{_SHA}:a.py", "--output=/tmp/x"),
+    ("show", f"{_SHA}:../x"), ("show", f"{_SHA}:/etc/passwd"), ("show", "HEAD:a.py"),
+    ("show", "-s", "--format=%B", "HEAD"), ("show", "--format=%B", "-s", _SHA),
+    ("show", "-s", "--pretty=%B", _SHA), ("show", "-s", "--format=%B", _SHA, "--ext-diff"),
+    ("archive", "--format=tar", _SHA, "--output=/tmp/x"), ("archive", "--remote=x", "--format=tar", _SHA),
+    ("archive", "--format=zip", _SHA), ("archive", "--format", "tar", _SHA), ("archive", "--format=tar", "HEAD"),
+    ("archive", "--exec=/tmp/e", "--format=tar", _SHA),
+    # subcommands outside the workflow
+    ("log", _SHA), ("cat-file", "-p", _SHA), ("gc",), ("filter-branch",), ("-c", "x=y", "status"),
+    ("--git-dir=/tmp", "status"), ("STATUS", "--porcelain"),
+])
+def test_f5_grammar_rejects_adversarial_argument_variants(args):
+    from core.git_safe import GitPolicyError, check_git_arguments
+
+    with pytest.raises(GitPolicyError):
+        check_git_arguments(args)
+
+
+# ---------------------------------------------------------------- F5 Task 2: credential process
+
+_FAKE_GIT = r'''#!__PY__
+import hashlib, json, os, subprocess, sys, time
+REAL, STATE = __REAL__, __STATE__
+args = sys.argv[1:]
+if "push" not in args:
+    os.execv(REAL, [REAL] + args)
+helper = None
+i = 0
+while i < len(args):
+    if args[i] == "-c" and i + 1 < len(args):
+        key, _, value = args[i + 1].partition("=")
+        if key == "credential.helper":
+            helper = value
+        i += 2
+    else:
+        i += 1
+url = next(a for a in args if a.startswith("https://"))
+got = None
+if helper and helper.startswith("!"):
+    req = "protocol=https\nhost=github.com\npath=%s\n\n" % url[len("https://github.com/"):]
+    r = subprocess.run(["sh", "-c", helper[1:] + ' "$@"', "helper", "get"], input=req,
+                       capture_output=True, text=True, close_fds=False)
+    fields = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    got = hashlib.sha256(fields.get("password", "").encode()).hexdigest()
+password = fields.get("password", "") if helper and helper.startswith("!") else ""
+env_blob = "\0".join(f"{k}={v}" for k, v in os.environ.items())
+with open(os.path.join(STATE, "ready.tmp"), "w") as fh:
+    json.dump({"pid": os.getpid(), "password_sha256": got, "gh_token_in_env": "GH_TOKEN" in os.environ,
+               "env_has_password": bool(password) and password in env_blob}, fh)
+os.replace(os.path.join(STATE, "ready.tmp"), os.path.join(STATE, "ready.json"))
+mode = open(os.path.join(STATE, "mode")).read()
+if mode == "hang":
+    time.sleep(600)
+deadline = time.time() + 30
+while not os.path.exists(os.path.join(STATE, "release")) and time.time() < deadline:
+    time.sleep(0.02)
+print("To " + url)
+print("fake git finished", file=sys.stderr)
+if mode == "leak":  # simulate a Git that echoes the credential
+    print("remote: password=" + password)
+    print("fatal: Authorization: basic " + password, file=sys.stderr)
+sys.exit(0 if mode in ("success", "leak") else 1)
+'''
+
+_OBSERVER = r'''
+import json, subprocess, sys
+pid = int(sys.argv[1])
+out = {}
+if sys.platform.startswith("linux"):
+    for name in ("environ", "cmdline"):
+        try:
+            out[name] = open("/proc/%d/%s" % (pid, name), "rb").read().decode("utf-8", "replace")
+        except OSError as e:
+            out[name] = "ERR:%d" % e.errno
+else:
+    r = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    out["environ"] = out["cmdline"] = r.stdout
+print(json.dumps(out))
+'''
+
+
+def _fake_git_env(tmp_path, monkeypatch, mode):
+    import base64
+    import hashlib
+    import shutil
+
+    real = shutil.which("git")
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "mode").write_text(mode)
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    fake = bindir / "git"
+    fake.write_text(_FAKE_GIT.replace("__PY__", sys.executable).replace("__REAL__", repr(real))
+                    .replace("__STATE__", repr(str(state))), encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    header = base64.b64encode(f"x-access-token:{SECRET}".encode()).decode()
+    return state, (SECRET, header, "AUTHORIZATION"), hashlib.sha256(SECRET.encode()).hexdigest()
+
+
+def _open_fds():
+    return set(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+
+
+def _push_in_thread(repo, timeout=60):
+    import threading
+    from core.git_safe import push_to_github
+
+    box = {}
+
+    def run():
+        try:
+            box["result"] = push_to_github(cwd=repo, url="https://github.com/synthetic/isolated.git",
+                                           branch="aios/autorepair/t", token=SECRET, timeout=timeout)
+        except BaseException as exc:  # noqa: BLE001 - surfaced to the test
+            box["error"] = exc
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    return th, box
+
+
+def _wait(path, seconds=30):
+    import time
+
+    deadline = time.time() + seconds
+    while not path.exists():
+        assert time.time() < deadline, f"timeout waiting for {path}"
+        time.sleep(0.02)
+
+
+posix_git = pytest.mark.skipif(os.name == "nt" or subprocess.run(
+    ["git", "--version"], capture_output=True).returncode, reason="POSIX + git")
+
+
+@posix_git
+@pytest.mark.parametrize("mode", ["success", "failure"])
+def test_f5_real_process_push_credential_not_observable_by_same_uid(tmp_path, monkeypatch, caplog, mode):
+    """Real processes: a live (fake) git is inspected by a separate same-UID process."""
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    repo, _ = _repo(tmp_path)
+    state, needles, token_sha = _fake_git_env(tmp_path, monkeypatch, mode)
+    fds_before = _open_fds()
+    th, box = _push_in_thread(repo)
+    _wait(state / "ready.json")
+    ready = json.loads((state / "ready.json").read_text())
+    observer = subprocess.run([sys.executable, "-c", _OBSERVER, str(ready["pid"])],
+                              capture_output=True, text=True, timeout=30)
+    seen = json.loads(observer.stdout)
+    (state / "release").write_text("1")
+    th.join(60)
+    for needle in needles:
+        assert needle not in seen["environ"], f"{needle[:6]}... visible in git environment"
+        assert needle not in seen["cmdline"], f"{needle[:6]}... visible in git argv"
+    # The helper protocol actually delivered the exact token to git.
+    assert ready["password_sha256"] == token_sha
+    assert "error" not in box, box.get("error")
+    result = box["result"]
+    assert result.returncode == (0 if mode == "success" else 1)
+    for needle in needles[:2]:
+        assert needle not in result.stdout + result.stderr + " ".join(result.args)
+        assert needle not in caplog.text
+    with pytest.raises(ProcessLookupError):
+        os.kill(ready["pid"], 0)
+    if fds_before is not None:
+        assert _open_fds() == fds_before, "credential pipe fd leaked in parent"
+
+
+@posix_git
+def test_f5_real_process_push_timeout_kills_git_and_closes_pipe(tmp_path, monkeypatch):
+    from core.git_safe import GitPushTimeout
+
+    repo, _ = _repo(tmp_path)
+    state, needles, _ = _fake_git_env(tmp_path, monkeypatch, "hang")
+    fds_before = _open_fds()
+    th, box = _push_in_thread(repo, timeout=3)
+    _wait(state / "ready.json")
+    pid = json.loads((state / "ready.json").read_text())["pid"]
+    th.join(60)
+    assert isinstance(box.get("error"), GitPushTimeout)
+    assert all(n not in str(box["error"]) for n in needles)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    if fds_before is not None:
+        assert _open_fds() == fds_before
+
+
+def _credential_fill(repo, path, token=SECRET):
+    """Run REAL git's credential machinery with push_to_github's exact helper wiring."""
+    from core.git_safe import CREDENTIAL_ARGS, HARDENING_ARGS, credential_environment, git_environment
+
+    r, w = os.pipe()
+    os.write(w, token.encode())
+    os.close(w)
+    env = git_environment()
+    env.update(credential_environment(r, "synthetic/isolated.git"))
+    try:
+        return subprocess.run(["git", *HARDENING_ARGS, *CREDENTIAL_ARGS, "credential", "fill"],
+                              input=f"protocol=https\nhost=github.com\npath={path}\n\n", cwd=repo,
+                              env=env, capture_output=True, text=True, pass_fds=(r,), timeout=30)
+    finally:
+        os.close(r)
+
+
+@posix_git
+def test_f5_real_git_invokes_helper_and_receives_token_via_pipe(tmp_path):
+    repo, _ = _repo(tmp_path)
+    proc = _credential_fill(repo, "synthetic/isolated.git")
+    assert proc.returncode == 0, proc.stderr
+    assert f"password={SECRET}" in proc.stdout and "username=x-access-token" in proc.stdout
+
+
+@posix_git
+@pytest.mark.parametrize("path", ["synthetic/other.git", "evil/isolated.git", ""])
+def test_f5_real_git_helper_refuses_other_repository_paths(tmp_path, path):
+    repo, _ = _repo(tmp_path)
+    proc = _credential_fill(repo, path)
+    assert SECRET not in proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows contract")
+def test_f5_push_fails_closed_on_windows(tmp_path):
+    from core.git_safe import GitPolicyError, push_to_github
+
+    with pytest.raises(GitPolicyError, match="POSIX-only"):
+        push_to_github(cwd=tmp_path, url="https://github.com/synthetic/isolated.git",
+                       branch="aios/autorepair/t", token=SECRET)
+
+
+# ---------------------------------------------------------------- F5 Task 3: TOCTOU
+
+def _filter_payload(tmp_path):
+    script, marker = _marker_hook(tmp_path, "filter")
+    return f'[filter "evil"]\n\tclean = {script}\n', marker
+
+
+@pytestmark_git
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell filter reproducer")
+def test_f5_toctou_config_injected_after_vetting_does_not_execute_and_is_detected(tmp_path, monkeypatch):
+    """Deterministic race: mutate .git/config + .gitattributes right after vetting."""
+    from core import git_safe
+
+    repo, _ = _repo(tmp_path)
+    payload, marker = _filter_payload(tmp_path)
+    real_vet = git_safe._vet
+
+    def racing_vet(cwd):
+        vetted = real_vet(cwd)
+        with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
+            fh.write(payload)
+        (repo / ".gitattributes").write_text("*.txt filter=evil\n", encoding="utf-8")
+        return vetted
+
+    monkeypatch.setattr(git_safe, "_vet", racing_vet)
+    (repo / "c.txt").write_text("c\n", encoding="utf-8")
+    with pytest.raises(git_safe.GitConfigTampered):
+        git_safe.run_git(("add", "--", "c.txt"), cwd=repo)
+    assert not marker.exists(), "filter injected after vetting executed"
+
+
+@pytestmark_git
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell filter reproducer")
+def test_f5_toctou_residual_info_attributes_race_is_detected_not_prevented(tmp_path, monkeypatch):
+    """Characterises the residual: $GIT_DIR/info/attributes cannot be overridden on
+    the command line, so a concurrent same-UID writer CAN trigger a filter. The
+    post-run integrity check detects it. This is why the guarantee is the
+    enforced trusted-workspace assumption, not race resistance."""
+    from core import git_safe
+
+    repo, _ = _repo(tmp_path)
+    payload, marker = _filter_payload(tmp_path)
+    real_vet = git_safe._vet
+
+    def racing_vet(cwd):
+        vetted = real_vet(cwd)
+        with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
+            fh.write(payload)
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "attributes").write_text("*.txt filter=evil\n", encoding="utf-8")
+        return vetted
+
+    monkeypatch.setattr(git_safe, "_vet", racing_vet)
+    (repo / "c.txt").write_text("c\n", encoding="utf-8")
+    with pytest.raises(git_safe.GitConfigTampered):
+        git_safe.run_git(("add", "--", "c.txt"), cwd=repo)
+    assert marker.exists(), "residual no longer reproduces; re-evaluate the documented race model"
+
+
+@pytestmark_git
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell filter reproducer")
+def test_f5_toctou_concurrent_config_writer_never_executes_and_outcomes_are_bounded(tmp_path):
+    import threading
+    from core import git_safe
+
+    repo, _ = _repo(tmp_path)
+    payload, marker = _filter_payload(tmp_path)
+    clean = (repo / ".git" / "config").read_text(encoding="utf-8")
+    (repo / ".gitattributes").write_text("*.txt filter=evil\n", encoding="utf-8")
+    stop = threading.Event()
+
+    def writer():
+        while not stop.is_set():
+            (repo / ".git" / "config").write_text(clean + payload, encoding="utf-8")
+            (repo / ".git" / "config").write_text(clean, encoding="utf-8")
+
+    th = threading.Thread(target=writer)
+    th.start()
+    outcomes = set()
+    try:
+        for i in range(40):
+            (repo / f"r{i}.txt").write_text(str(i), encoding="utf-8")
+            try:
+                git_safe.run_git(("add", "--", f"r{i}.txt"), cwd=repo)
+                outcomes.add("ok")
+            except git_safe.GitConfigTampered:
+                outcomes.add("tampered")
+            except git_safe.GitConfigUntrusted:
+                outcomes.add("untrusted")
+    finally:
+        stop.set()
+        th.join()
+    assert not marker.exists(), "concurrent config writer achieved filter execution"
+    assert outcomes <= {"ok", "tampered", "untrusted"} and outcomes - {"ok"}, outcomes
+
+
+@pytestmark_git
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_f5_trusted_workspace_assumption_rejects_shared_or_foreign_git_metadata(tmp_path):
+    from core.git_safe import GitConfigUntrusted, run_git
+
+    repo, _ = _repo(tmp_path)
+    (repo / ".git" / "config").chmod(0o666)
+    with pytest.raises(GitConfigUntrusted, match="writable"):
+        run_git(("rev-parse", "HEAD"), cwd=repo)
+    (repo / ".git" / "config").chmod(0o644)
+    (repo / ".git").chmod(0o777)
+    with pytest.raises(GitConfigUntrusted, match="writable"):
+        run_git(("rev-parse", "HEAD"), cwd=repo)
+    (repo / ".git").chmod(0o755)
+    if os.geteuid() == 0:
+        os.chown(repo / ".git" / "config", 65534, 65534)
+        with pytest.raises(GitConfigUntrusted, match="owned"):
+            run_git(("rev-parse", "HEAD"), cwd=repo)
+
+
+@pytestmark_git
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_f5_untrusted_test_descendants_are_killed_after_the_test_step(tmp_path):
+    import time
+
+    repo, _ = _repo(tmp_path)
+    pidfile = tmp_path / "bg.pid"
+    probe = ("import subprocess,sys\n"
+             f"p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],"
+             "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
+             f"open({str(pidfile)!r},'w').write(str(p.pid))\n")
+    cmd = (sys.executable, "-c", probe)
+    _worker(repo, allowed_test_commands=[cmd]).test()
+    pid = int(pidfile.read_text())
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        time.sleep(0.05)
+    else:
+        pytest.fail("untrusted test descendant survived the test step")
+
+
+# ================================================================ F5 round 3
+# 1. helper shell-escaping
+
+_NASTY_DIR = 'we ird $(touch INJECTED) `touch INJECTED2` "q" \'s\' ;x'
+
+
+def _nasty_helper(tmp_path):
+    import shutil
+    from core import git_safe
+
+    d = tmp_path / _NASTY_DIR
+    d.mkdir()
+    helper = d / "helper.py"
+    shutil.copy(git_safe._HELPER, helper)
+    py = d / "py"
+    py.symlink_to(os.path.realpath(sys.executable))
+    return d, py, helper
+
+
+def _fill_with(repo, args, workdir, path="synthetic/isolated.git"):
+    from core.git_safe import HARDENING_ARGS, credential_environment, git_environment
+
+    r, w = os.pipe()
+    os.write(w, SECRET.encode())
+    os.close(w)
+    env = git_environment()
+    env.update(credential_environment(r, "synthetic/isolated.git"))
+    try:
+        return subprocess.run(["git", *HARDENING_ARGS, *args, "credential", "fill"],
+                              input=f"protocol=https\nhost=github.com\npath={path}\n\n",
+                              cwd=workdir, env=env, capture_output=True, text=True,
+                              pass_fds=(r,), timeout=30)
+    finally:
+        os.close(r)
+
+
+@posix_git
+def test_f5_helper_paths_with_shell_metacharacters_are_quoted(tmp_path):
+    from core.git_safe import credential_helper_args
+
+    repo, _ = _repo(tmp_path)
+    d, py, helper = _nasty_helper(tmp_path)
+    proc = _fill_with(repo, credential_helper_args(str(py), str(helper)), d)
+    assert not (d / "INJECTED").exists() and not (d / "INJECTED2").exists()
+    assert not (tmp_path / "INJECTED").exists() and not (repo / "INJECTED").exists()
+    assert f"password={SECRET}" in proc.stdout, proc.stderr
+
+
+@posix_git
+def test_f5_characterise_previous_double_quoted_helper_format_was_injectable(tmp_path):
+    """Reproducer for the baseline format '!"<py>" -I "<helper>"' (602b758..pending)."""
+    repo, _ = _repo(tmp_path)
+    d, py, helper = _nasty_helper(tmp_path)
+    old = ("-c", f'credential.helper=!"{py.as_posix()}" -I "{helper.as_posix()}"',
+           "-c", "credential.useHttpPath=true")
+    _fill_with(repo, old, d)
+    assert (d / "INJECTED").exists() or (d / "INJECTED2").exists()
+
+
+# 2. pathspec magic
+
+@pytest.mark.parametrize("path", [":(exclude)a.py", ":!a.py", ":/a.py", ":(glob)*.py",
+                                  ":(icase)A.PY", ":(literal)a.py", ":(attr:x)a.py", ":^a.py"])
+def test_f5_add_rejects_pathspec_magic(path):
+    from core.git_safe import GitPolicyError, check_git_arguments
+
+    with pytest.raises(GitPolicyError):
+        check_git_arguments(("add", "--", path))
+
+
+@pytestmark_git
+def test_f5_add_pathspecs_are_literal_not_globs(tmp_path):
+    from core.git_safe import run_git
+
+    repo, _ = _repo(tmp_path)
+    for name in ("x1.txt", "x2.txt"):
+        (repo / name).write_text(name, encoding="utf-8")
+    proc = run_git(("add", "--", "x*.txt"), cwd=repo)
+    staged = run_git(("diff", "--cached", "--name-only"), cwd=repo).stdout.split()
+    assert proc.returncode != 0
+    assert staged == [], staged
+
+
+# 3. Windows containment: fail closed
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows contract")
+def test_f5_windows_contained_runner_and_worker_fail_closed(tmp_path):
+    from core.contained_process import run_contained
+
+    with pytest.raises(OSError, match="POSIX-only"):
+        run_contained([sys.executable, "-c", "pass"], cwd=None, env={}, timeout=5)
+
+
+# 4. bounded cleanup when a descendant escapes the group but keeps the pipe
+
+_ESCAPER = (
+    "import os, sys, time\n"
+    "pid = os.fork()\n"
+    "if pid == 0:\n"
+    "    os.setsid()\n"
+    "    if os.fork():\n"
+    "        os._exit(0)\n"
+    "    open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+    "    time.sleep(60)\n"
+    "    os._exit(0)\n"
+    "os.waitpid(pid, 0)\n"
+    "time.sleep(float(sys.argv[2]))\n"
+)
+
+
+def _reap_escaper(pidfile):
+    import signal
+    import time
+
+    deadline = time.time() + 5
+    while not pidfile.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    if pidfile.exists():
+        try:
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        except (ProcessLookupError, ValueError):
+            pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fork/setsid")
+@pytest.mark.parametrize("main_sleep,timeout", [(0, 30), (60, 2)])
+def test_f5_escaped_descendant_holding_pipe_is_bounded_and_reported(tmp_path, main_sleep, timeout):
+    import time
+    from core.contained_process import run_contained
+
+    pidfile = tmp_path / "escaper.pid"
+    start = time.monotonic()
+    try:
+        result = run_contained([sys.executable, "-c", _ESCAPER, str(pidfile), str(main_sleep)],
+                               cwd=None, env={"PATH": os.environ.get("PATH", "")},
+                               timeout=timeout, grace=1.0)
+    finally:
+        _reap_escaper(pidfile)
+    elapsed = time.monotonic() - start
+    assert elapsed < timeout + 5, elapsed
+    assert result.escaped is True
+    assert result.timed_out is (main_sleep > timeout)
+
+
+@pytestmark_git
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fork/setsid")
+def test_f5_worker_test_with_escaped_descendant_fails_closed_within_bound(tmp_path):
+    import threading
+    from core.agent_repair_worker import RepairWorkerError
+
+    repo, _ = _repo(tmp_path)
+    pidfile = tmp_path / "escaper.pid"
+    cmd = (sys.executable, "-c", _ESCAPER, str(pidfile), "0")
+    box = {}
+
+    def run():
+        try:
+            box["evidence"] = _worker(repo, allowed_test_commands=[cmd], timeout_seconds=30).test()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(15)
+    finished = not th.is_alive()
+    _reap_escaper(pidfile)
+    th.join(10)
+    assert finished, "worker.test blocked on a pipe held by an escaped descendant"
+    assert isinstance(box.get("error"), RepairWorkerError), box
+
+
+# 5. credential confidentiality across the real process tree and HTTPS transport
+
+def _tls_material(tmp_path):
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+                           critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                                           serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return cert_path, key_path
+
+
+class _GitHTTPS:
+    """TLS-only server speaking just enough smart-HTTP to obtain Git's credential."""
+
+    def __init__(self, tmp_path):
+        import http.server
+        import ssl
+        import threading
+
+        cert, key = _tls_material(tmp_path)
+        self.cert = cert
+        self.auth_headers = []
+        self.authenticated = threading.Event()
+        self.release = threading.Event()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):  # keep credentials out of logs
+                pass
+
+            def do_GET(self):
+                auth = self.headers.get("Authorization")
+                if not auth:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="aios-test"')
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                outer.auth_headers.append(auth)
+                outer.authenticated.set()
+                outer.release.wait(30)
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.release.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _scan_all_processes(needles):
+    """Every readable /proc/<pid>/{environ,cmdline} on the host (Linux)."""
+    hits = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        for name in ("environ", "cmdline"):
+            try:
+                data = open(f"/proc/{entry}/{name}", "rb").read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            hits.extend((entry, name, n[:6]) for n in needles if n in data)
+    return hits
+
+
+def _https_push(tmp_path, repo, server, bound_host):
+    import threading
+    from core.git_safe import _push
+
+    box = {}
+    url = f"https://127.0.0.1:{server.port}/synthetic/isolated.git"
+
+    def run():
+        try:
+            box["result"] = _push(cwd=repo, url=url, host=bound_host,
+                                  repo_path="synthetic/isolated.git", branch="aios/autorepair/t",
+                                  token=SECRET, timeout=60,
+                                  transport_args=("-c", f"http.sslCAInfo={server.cert}"))
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    return th, box
+
+
+https_git = pytest.mark.skipif(
+    os.name == "nt" or subprocess.run(["git", "--version"], capture_output=True).returncode,
+    reason="POSIX + git")
+
+
+@https_git
+def test_f5_real_git_https_push_sends_credential_only_over_tls_and_never_exposes_it(tmp_path):
+    import base64
+
+    repo, _ = _repo(tmp_path)
+    server = _GitHTTPS(tmp_path)
+    expected = "Basic " + base64.b64encode(f"x-access-token:{SECRET}".encode()).decode()
+    needles = (SECRET, expected.split(" ", 1)[1])
+    try:
+        th, box = _https_push(tmp_path, repo, server, f"127.0.0.1:{server.port}")
+        assert server.authenticated.wait(60), box.get("error") or "git never authenticated"
+        # The whole Git process tree is alive and mid-request: inspect it.
+        hits = _scan_all_processes(needles) if sys.platform.startswith("linux") else []
+        server.release.set()
+        th.join(60)
+    finally:
+        server.close()
+    assert hits == [], hits
+    assert server.auth_headers == [expected]
+    assert "error" not in box, box.get("error")
+    result = box["result"]
+    assert result.returncode != 0  # server refused after capturing the credential
+    for needle in needles:
+        assert needle not in result.stdout + result.stderr + " ".join(result.args)
+
+
+@https_git
+def test_f5_real_git_https_helper_withholds_credential_for_unbound_host(tmp_path):
+    repo, _ = _repo(tmp_path)
+    server = _GitHTTPS(tmp_path)
+    try:
+        th, box = _https_push(tmp_path, repo, server, "github.com")
+        th.join(60)
+    finally:
+        server.close()
+    assert server.auth_headers == []
+    assert "error" not in box, box.get("error")
+    assert box["result"].returncode != 0
+
+
+# Publisher (scripts/ci_repair_push.py): masking, exceptions, GH_TOKEN lifetime
+
+def _run_publisher(repo, env_extra, tmp_path, monkeypatch, mode="leak"):
+    state, needles, _ = _fake_git_env(tmp_path, monkeypatch, mode)
+    (state / "release").write_text("1")
+    _git(repo, "switch", "-q", "-c", "aios/autorepair/t")
+    env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT), "HOME": str(tmp_path),
+           "GH_TOKEN": SECRET, "GITHUB_REPOSITORY": "synthetic/isolated"}
+    env.update(env_extra)
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "ci_repair_push.py")], cwd=repo,
+                          env=env, capture_output=True, text=True, timeout=120)
+    ready = json.loads((state / "ready.json").read_text()) if (state / "ready.json").exists() else None
+    return proc, needles, ready
+
+
+@posix_git
+def test_f5_publisher_masks_credential_echoed_by_git_and_drops_gh_token(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    proc, needles, ready = _run_publisher(repo, {}, tmp_path, monkeypatch, mode="leak")
+    assert proc.returncode == 0, proc.stderr
+    for needle in needles[:2]:
+        assert needle not in proc.stdout + proc.stderr
+    assert "***" in proc.stdout and "***" in proc.stderr
+    assert ready["gh_token_in_env"] is False and ready["env_has_password"] is False
+
+
+@posix_git
+@pytest.mark.parametrize("env_extra,config,code", [
+    ({"GITHUB_REPOSITORY": "evil.invalid/x/y"}, None, 2),
+    ({"GH_TOKEN": ""}, None, 2),
+    ({}, "[url \"https://evil.invalid/\"]\n\tinsteadOf = https://github.com/\n", 2),
+])
+def test_f5_publisher_refusals_are_masked_and_without_traceback(tmp_path, monkeypatch, env_extra,
+                                                                 config, code):
+    repo, _ = _repo(tmp_path)
+    if config:
+        with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
+            fh.write(config)
+    proc, needles, ready = _run_publisher(repo, env_extra, tmp_path, monkeypatch)
+    assert proc.returncode == code, (proc.stdout, proc.stderr)
+    assert "Traceback" not in proc.stderr
+    for needle in needles[:2]:
+        assert needle not in proc.stdout + proc.stderr
+    assert ready is None  # git push never started
+
+
+@posix_git
+def test_f5_publisher_failed_push_exits_1_masked(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    proc, needles, ready = _run_publisher(repo, {}, tmp_path, monkeypatch, mode="failure")
+    assert proc.returncode == 1
+    assert all(n not in proc.stdout + proc.stderr for n in needles[:2])
