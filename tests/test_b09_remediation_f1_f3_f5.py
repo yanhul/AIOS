@@ -383,6 +383,8 @@ def test_f5_untrusted_tests_run_in_disposable_copy_without_git_dir(tmp_path):
     ("clone", "https://evil.invalid/x"), ("submodule", "update"), ("remote", "-v"),
     ("archive", "--remote=https://evil.invalid/x", "HEAD"),
     ("archive", "--output=/tmp/x", "HEAD"),
+    ("archive", "-o", "/tmp/x.tar", "HEAD"),
+    ("archive", "-o/tmp/x.tar", "HEAD"),
     ("diff", "--ext-diff"), ("show", "--textconv", "HEAD"),
     ("config", "core.fsmonitor", "/tmp/evil"), ("config", "--global", "user.name", "x"),
     ("gc",), ("filter-branch",),
