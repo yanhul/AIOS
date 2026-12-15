@@ -26,6 +26,14 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 15
+    # F1 platform contract: Windows/macOS have no parent-environ boundary and the
+    # hosted runner image itself exports credential-named variables (e.g.
+    # PGPASSWORD). Tests run under an explicit, recorded risk acceptance
+    # (status UNPROTECTED_RISK_ACCEPTED, never a security pass);
+    # test_f1_native_non_linux_spawn_refused_without_risk_acceptance removes it
+    # and proves the fail-closed default.
+    env:
+      AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON: "1"
     steps:
       # Full checkout with core.protectNTFS on: the repository no longer tracks
       # paths that are invalid on Windows (tests/test_repo_windows_portable_paths.py).
@@ -47,6 +55,14 @@ jobs:
     # F1/F3 platform contract evidence on macOS (no boundary claimed there).
     runs-on: macos-latest
     timeout-minutes: 15
+    # F1 platform contract: Windows/macOS have no parent-environ boundary and the
+    # hosted runner image itself exports credential-named variables (e.g.
+    # PGPASSWORD). Tests run under an explicit, recorded risk acceptance
+    # (status UNPROTECTED_RISK_ACCEPTED, never a security pass);
+    # test_f1_native_non_linux_spawn_refused_without_risk_acceptance removes it
+    # and proves the fail-closed default.
+    env:
+      AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
