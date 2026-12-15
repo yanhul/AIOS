@@ -28,7 +28,11 @@ def test_autonomous_repair_publishes_its_exact_candidate_branch():
     block = workflow.split("      - name: Push verified candidate branch", 1)[1]
     assert 'branch="$(git branch --show-current)"' in block
     assert 'branch="$SOURCE_BRANCH"' not in block
-    assert 'git push --set-upstream "$remote" "$branch"' in block
+    # F5: the exact current (candidate) branch is pushed by the hardened helper.
+    assert 'trusted/scripts/ci_repair_push.py' in block
+    pusher = (ROOT / "scripts/ci_repair_push.py").read_text(encoding="utf-8")
+    assert '("rev-parse", "--abbrev-ref", "HEAD")' in pusher
+    assert 'f"HEAD:refs/heads/{branch}"' in (ROOT / "core/git_safe.py").read_text(encoding="utf-8")
     assert 'PUBLISHED_CANDIDATE_SHA=$candidate_sha' in block
     assert 'branch = f"aios/autorepair/{run_id}"' in publisher
     assert 'branch = source_branch' not in publisher

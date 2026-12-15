@@ -131,6 +131,9 @@ def test_explicit_env_cannot_reintroduce_credentials():
 def test_subprocess_adapter_child_does_not_receive_provider_key(monkeypatch):
     from adapters.process import SubprocessAdapter
 
+    if not sys.platform.startswith("linux"):
+        # F1 contract: no parent-environ boundary off Linux; explicit risk acceptance.
+        monkeypatch.setenv("AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON", "1")
     monkeypatch.setenv(
         "AIOS_PROVIDER_SIGNING_KEYS",
         '{"provider-a":"synthetic-provider-signing-secret"}',
@@ -162,6 +165,9 @@ def test_gateway_receives_only_its_public_verifier_keys(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from core import gateway_effect_adapter as gateway
 
+    if not sys.platform.startswith("linux"):
+        # F1 contract: no parent-environ boundary off Linux; explicit risk acceptance.
+        monkeypatch.setenv("AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON", "1")
     monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", '{"key-1":"public-material"}')
     monkeypatch.setenv("GITHUB_TOKEN", "synthetic-parent-token")
     captured = {}
@@ -194,6 +200,9 @@ def test_signing_grant_is_explicit_and_provider_scoped(monkeypatch):
     from adapters.bounded_process import run_bounded
     from core.provider_authority import grant_provider_signing_key
 
+    if not sys.platform.startswith("linux"):
+        # F1 contract: no parent-environ boundary off Linux; explicit risk acceptance.
+        monkeypatch.setenv("AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON", "1")
     monkeypatch.setenv(
         "AIOS_PROVIDER_SIGNING_KEYS",
         json.dumps({
@@ -233,6 +242,9 @@ def test_signing_grant_rejects_mismatched_adapter_identity(monkeypatch):
     from adapters.process import SubprocessAdapter
     from core.provider_authority import grant_provider_signing_key
 
+    if not sys.platform.startswith("linux"):
+        # F1 contract: no parent-environ boundary off Linux; explicit risk acceptance.
+        monkeypatch.setenv("AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON", "1")
     monkeypatch.setenv(
         "AIOS_PROVIDER_SIGNING_KEYS",
         json.dumps({"provider-a": "synthetic-provider-a-secret"}),
@@ -290,6 +302,9 @@ def test_runtime_hook_detection_covers_git_and_jvm_execution_controls():
 def test_gateway_transport_spawns_real_child_with_only_public_retry_keys(monkeypatch, tmp_path):
     from core.gateway_effect_adapter import GatewayCLITransport
 
+    if not sys.platform.startswith("linux"):
+        # F1 contract: no parent-environ boundary off Linux; explicit risk acceptance.
+        monkeypatch.setenv("AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON", "1")
     monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", '{"key-1":"public-material"}')
     monkeypatch.setenv("GITHUB_TOKEN", "synthetic-parent-token")
     monkeypatch.setenv("AIOS_AUTHORITY_ATTESTATION_SECRET", "synthetic-private-secret")
