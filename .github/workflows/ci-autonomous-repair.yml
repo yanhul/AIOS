@@ -553,11 +553,11 @@ jobs:
             aios/autorepair/*) ;;
             *) echo "BLOCKED: publisher did not create an authorized candidate branch: $branch"; exit 1 ;;
           esac
-          candidate_sha="$(git rev-parse HEAD)"
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          if ! git push --set-upstream "$remote" "$branch"; then
-            git fetch origin "$branch"
-            remote_sha="$(git rev-parse "origin/$branch")"
+          candidate_sha="$(git -c core.fsmonitor=false rev-parse HEAD)"
+          # F5: hardened push (explicit https URL, token via env-scoped header,
+          # repo config vetted, no hooks/insteadOf/credential helpers).
+          if ! PYTHONPATH="${{ github.workspace }}/trusted" python "${{ github.workspace }}/trusted/scripts/ci_repair_push.py"; then
+            remote_sha="$(gh api "repos/${{ github.repository }}/git/ref/heads/$branch" --jq .object.sha || true)"
             [ "$remote_sha" = "$candidate_sha" ] || {
               echo "BLOCKED: candidate branch already exists with a different commit"
               exit 1

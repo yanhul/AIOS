@@ -153,7 +153,7 @@ def _require_clean_base(root: Path, base_sha: str, *, allowed_dirty_paths: froze
     if not isinstance(base_sha, str) or len(base_sha) != 40:
         raise ValueError("repair base must be a full commit SHA")
     try:
-        run_git(("rev-parse", "--git-dir"), cwd=root)
+        run_git(("rev-parse", "--is-inside-work-tree"), cwd=root)
     except GitConfigUntrusted as exc:
         raise RuntimeError(f"untrusted git configuration: {exc}") from exc
     head = run_git(("rev-parse", "--verify", "HEAD"), cwd=root)
