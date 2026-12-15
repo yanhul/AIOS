@@ -91,7 +91,7 @@ def test_f1_parent_is_nondumpable_after_preparing_child_env():
 def test_f1_contract_non_linux_fails_closed_with_credentials_present(platform):
     from core import parent_hardening as ph
 
-    with pytest.raises(ph.ParentEnvironExposureError, match="GITHUB_TOKEN"):
+    with pytest.raises(ph.ParentEnvironExposureError, match="no parent-environment confidentiality boundary"):
         ph.ensure_parent_environ_confidential(
             environ={"PATH": "x", "GITHUB_TOKEN": "t"}, platform=platform)
 
