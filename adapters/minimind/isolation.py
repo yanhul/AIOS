@@ -44,6 +44,8 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+from core.parent_hardening import ensure_parent_environ_confidential
+
 SUPPORTED_PLATFORM = "linux"
 _CAP_FIELDS = ("CapEff", "CapPrm", "CapAmb")
 _MINIMAL_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
@@ -336,6 +338,7 @@ class WorkloadIsolation:
         for extra in self.trusted_paths:  # optional extras only; never a substitute for the above
             check_trusted_path(extra, kind="trusted path")
 
+        ensure_parent_environ_confidential()  # F1: platform gate before every spawn
         try:
             listing = subprocess.run([self.sudo, "-n", "-l"], stdin=subprocess.DEVNULL, capture_output=True,
                                      timeout=self.sudo_timeout, env=dict(_MINIMAL_ENV), check=False)

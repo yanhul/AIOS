@@ -12,10 +12,18 @@ from collections.abc import Mapping
 
 from .parent_hardening import ensure_parent_environ_confidential
 
+# Locale categories by exact name only: an ``LC_`` prefix match would forward
+# opaque application variables (e.g. ``LC_DATABASE_URL``) to every child.
+_LOCALE_NAMES = frozenset({
+    "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY",
+    "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION", "LC_MEASUREMENT",
+    "LC_NAME", "LC_PAPER", "LC_TELEPHONE",
+})
+
 _BASE_ALLOWLIST = frozenset({
     "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME",
-    "TERM", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
-})
+    "TERM", "TZ",
+}) | _LOCALE_NAMES
 
 _WINDOWS_ALLOWLIST = frozenset({
     "SYSTEMROOT", "COMSPEC", "WINDIR", "PATHEXT", "USERPROFILE",
@@ -101,7 +109,7 @@ def child_process_environment(
         upper = key.upper()
         if is_sensitive_env_key(key) or is_runtime_control_env_key(key):
             continue
-        if key in allowed or (platform == "nt" and upper in allowed_upper) or key.startswith("LC_"):
+        if key in allowed or (platform == "nt" and upper in allowed_upper):
             result[key] = value
     return result
 

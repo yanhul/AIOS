@@ -441,10 +441,8 @@ def run_bounded(
         # F3: never put the secret in the child's environment (inherited by every
         # descendant). Deliver exactly the granted provider over a one-shot pipe;
         # the child consumes it with consume_inherited_provider_signing_keys().
-        grant_payload = json.dumps(
-            {provider_signing_grant.provider: provider_signing_grant.secret},
-            separators=(",", ":"),
-        ).encode("utf-8")
+        # Single use: the grant is retired here, before the spawn (fail closed).
+        grant_payload = provider_signing_grant.take_payload()
     else:
         grant_payload = None
     child_env.pop(PROVIDER_SIGNING_KEYS_ENV, None)

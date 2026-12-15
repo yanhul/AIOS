@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import threading
+import hmac
 import math
 import os
 import secrets
@@ -34,6 +36,14 @@ DEFAULT_RECEIPT_TTL_SECONDS = 300
 
 
 
+class ProviderGrantConsumed(PermissionError):
+    """A provider signing grant was already delivered, or was never issued."""
+
+
+_GRANT_LOCK = threading.Lock()
+_ISSUED_GRANTS: dict[str, bytes] = {}
+
+
 @dataclasses.dataclass(frozen=True)
 class ProviderSigningKeyGrant:
     """Explicit, provider-scoped permission to deliver one signing key to a child.
@@ -48,16 +58,39 @@ class ProviderSigningKeyGrant:
     user processes on Windows/macOS, and root on Linux, can still read it.
 
     The secret is intentionally excluded from repr. Grants are created through
-    grant_provider_signing_key(), which requires an explicit provider allowlist.
+    grant_provider_signing_key(), which requires an explicit provider allowlist,
+    and are single use: run_bounded() retires a grant (and every copy of it)
+    before spawning; reuse raises ProviderGrantConsumed. An adapter that must
+    run again needs a freshly issued grant.
     """
     provider: str
     secret: str = dataclasses.field(repr=False)
+    _nonce: str = dataclasses.field(default="", repr=False, compare=False)
+    _token: bytes = dataclasses.field(default=b"", repr=False, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.provider, str) or not self.provider.strip():
             raise ValueError("grant provider must be non-empty")
         if not isinstance(self.secret, str) or len(self.secret.strip()) < 16:
             raise ValueError("grant signing secret must be at least 16 characters")
+
+    def take_payload(self) -> bytes:
+        """Single use: return the one-provider pipe payload and retire the grant.
+
+        Copies (``copy.copy``, ``dataclasses.replace``) share the issuance
+        nonce, so the first delivery retires all of them; a grant constructed
+        directly (not via grant_provider_signing_key) was never issued. The
+        grant is retired before the spawn, so a failed spawn cannot be replayed.
+        """
+        with _GRANT_LOCK:
+            expected = _ISSUED_GRANTS.pop(self._nonce, None) if self._nonce else None
+            if expected is None or not self._token or not hmac.compare_digest(expected, self._token):
+                raise ProviderGrantConsumed(
+                    "provider signing grant was already delivered or was not issued by "
+                    "grant_provider_signing_key()")
+        payload = json.dumps({self.provider: self.secret}, separators=(",", ":")).encode("utf-8")
+        object.__setattr__(self, "secret", "")  # drop the parent's reference to the key
+        return payload
 
 
 def grant_provider_signing_key(provider: str, *, authorized_providers, environ=None):
@@ -83,7 +116,11 @@ def grant_provider_signing_key(provider: str, *, authorized_providers, environ=N
     secret = keys.get(provider)
     if secret is None:
         return None
-    return ProviderSigningKeyGrant(provider, secret)
+    nonce, token = secrets.token_hex(16), secrets.token_bytes(32)
+    grant = ProviderSigningKeyGrant(provider, secret, nonce, token)
+    with _GRANT_LOCK:
+        _ISSUED_GRANTS[nonce] = token
+    return grant
 
 
 def consume_inherited_provider_signing_keys():
