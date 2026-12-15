@@ -14,6 +14,32 @@ import shutil
 from typing import Mapping, Protocol, Sequence
 
 
+def _run_contained(command, *, cwd, env, timeout) -> subprocess.CompletedProcess:
+    """Run an untrusted test in its own session; bounded cleanup; fail closed.
+
+    Part of the F5 trusted-workspace assumption: no untrusted descendant may keep
+    running (and racing trusted Git calls) once the test step returns.
+    * Windows: no verified process-tree containment here -> refuse (fail closed).
+    * POSIX: core.contained_process kills the session group, bounds the wait for
+      pipes, and reports descendants that escaped the group while holding a
+      pipe; that is treated as a containment violation.
+    """
+    if os.name == "nt":
+        raise RepairWorkerError(
+            "untrusted test execution refused: no verified process-tree containment on Windows")
+    from core.contained_process import run_contained
+
+    result = run_contained(command, cwd=cwd, env=env, timeout=timeout)
+    if result.timed_out:
+        raise subprocess.TimeoutExpired(list(command), timeout)
+    if result.escaped:
+        raise RepairWorkerError(
+            "untrusted test left a descendant outside its process group holding output pipes")
+    return subprocess.CompletedProcess(list(command), result.returncode,
+                                       result.stdout.decode("utf-8", "replace"),
+                                       result.stderr.decode("utf-8", "replace"))
+
+
 class RepairWorkerError(RuntimeError):
     pass
 
@@ -275,8 +301,8 @@ class AgentRepairWorker:
                     test_env[name] = os.environ[name]
             results = []
             for i, command in enumerate(selected):
-                proc = subprocess.run(command, cwd=workdir, text=True, capture_output=True,
-                                      timeout=self.timeout_seconds, check=False, env=test_env)
+                proc = _run_contained(command, cwd=workdir, env=test_env,
+                                      timeout=self.timeout_seconds)
                 results.append({"command": list(command), "returncode": proc.returncode,
                                 "stdout_sha256": self._sha256_text(proc.stdout),
                                 "stderr_sha256": self._sha256_text(proc.stderr),
