@@ -453,7 +453,11 @@ def test_f5_e2e_repo_config_cannot_redirect_push_credential(tmp_path, monkeypatc
     with (repo / ".git" / "config").open("a", encoding="utf-8") as fh:
         fh.write(config)
     calls = _capture_runs(monkeypatch)
-    with pytest.raises(GitConfigUntrusted):
+    from core.git_safe import GitPolicyError
+
+    # POSIX: rejected by config vetting. Windows: push fails closed even earlier.
+    expected = GitPolicyError if os.name == "nt" else GitConfigUntrusted
+    with pytest.raises(expected):
         push_to_github(cwd=repo, url="https://github.com/yanhul/aios.git",
                        branch="aios/autorepair/x", token=SECRET)
     assert calls == [], "push was spawned despite untrusted config"
@@ -1252,6 +1256,10 @@ def _run_publisher(repo, env_extra, tmp_path, monkeypatch, mode="leak"):
     _git(repo, "switch", "-q", "-c", "aios/autorepair/t")
     env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT), "HOME": str(tmp_path),
            "GH_TOKEN": SECRET, "GITHUB_REPOSITORY": "synthetic/isolated"}
+    if not LINUX:
+        # F1 contract off Linux: GH_TOKEN in the publisher's env requires an
+        # explicit risk acceptance (see test_f5_publisher_fails_closed_off_linux...).
+        env["AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON"] = "1"
     env.update(env_extra)
     proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "ci_repair_push.py")], cwd=repo,
                           env=env, capture_output=True, text=True, timeout=120)
@@ -1296,3 +1304,14 @@ def test_f5_publisher_failed_push_exits_1_masked(tmp_path, monkeypatch):
     proc, needles, ready = _run_publisher(repo, {}, tmp_path, monkeypatch, mode="failure")
     assert proc.returncode == 1
     assert all(n not in proc.stdout + proc.stderr for n in needles[:2])
+
+
+@posix_git
+@pytest.mark.skipif(LINUX, reason="non-Linux F1 contract")
+def test_f5_publisher_fails_closed_off_linux_without_risk_acceptance(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    proc, needles, ready = _run_publisher(
+        repo, {"AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON": ""}, tmp_path, monkeypatch)
+    assert proc.returncode == 2 and "BLOCKED" in proc.stderr
+    assert all(n not in proc.stdout + proc.stderr for n in needles[:2])
+    assert ready is None
