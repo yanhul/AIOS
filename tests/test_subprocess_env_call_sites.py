@@ -148,6 +148,7 @@ def test_scanner_detects_import_aliases():
 import subprocess as sp
 from subprocess import Popen as spawn
 import os as operating
+import multiprocessing as mp
 from asyncio import create_subprocess_exec as create
 from adapters.bounded_process import run_bounded as bounded
 from multiprocessing import Process as Worker
