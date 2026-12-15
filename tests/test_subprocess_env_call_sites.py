@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SCANNED = ("adapters", "core", "scripts", "research")
+SCANNED = ("adapters", "core", "scripts", "research", "cli")
 SUBPROCESS = {"run", "Popen", "check_output", "check_call", "call", "getoutput", "getstatusoutput"}
 ASYNCIO = {"create_subprocess_exec", "create_subprocess_shell"}
 MODULES = {"subprocess", "asyncio", "os", "adapters.bounded_process"}
@@ -106,6 +106,11 @@ def _call_sites():
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
             sites.extend(_scan_tree(tree, rel))
+    # The top-level executable is outside every package directory above.
+    root_entry = ROOT / "aios.py"
+    if root_entry.is_file():
+        tree = ast.parse(root_entry.read_text(encoding="utf-8"), filename="aios.py")
+        sites.extend(_scan_tree(tree, "aios.py"))
     return sites
 
 
