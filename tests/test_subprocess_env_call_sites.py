@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCANNED = ("adapters", "core", "scripts", "research", "cli")
 SUBPROCESS = {"run", "Popen", "check_output", "check_call", "call", "getoutput", "getstatusoutput"}
 ASYNCIO = {"create_subprocess_exec", "create_subprocess_shell"}
-MODULES = {"subprocess", "asyncio", "os", "adapters.bounded_process"}
+MODULES = {"subprocess", "asyncio", "os", "adapters.bounded_process", "multiprocessing"}
 
 
 def _dotted_name(node):
@@ -40,6 +40,7 @@ def _is_unfiltered_env_expression(node, module_aliases):
 def _scan_tree(tree, rel):
     module_aliases = {}
     function_aliases = {}
+    context_aliases = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -48,6 +49,14 @@ def _scan_tree(tree, rel):
         elif isinstance(node, ast.ImportFrom) and node.module in MODULES:
             for alias in node.names:
                 function_aliases[alias.asname or alias.name] = (node.module, alias.name)
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            call = node.value
+            if isinstance(call.func, ast.Attribute) and call.func.attr == "get_context":
+                owner = _dotted_name(call.func.value)
+                if module_aliases.get(owner, owner) == "multiprocessing":
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            context_aliases.add(target.id)
 
     sites = []
     for node in ast.walk(tree):
@@ -75,13 +84,25 @@ def _scan_tree(tree, rel):
                     name in {"system", "popen"} or name.startswith(("exec", "spawn"))
                 ):
                     sites.append((rel, node.lineno, f"os.{name}", kws))
+                elif module == "multiprocessing" and name == "Process":
+                    sites.append((rel, node.lineno, "multiprocessing.Process", kws))
             continue
         if not isinstance(fn, ast.Attribute):
             continue
         owner = _dotted_name(fn.value)
         canonical = module_aliases.get(owner, owner)
         name = fn.attr
-        if canonical == "adapters.bounded_process" and name == "run_bounded":
+        if canonical == "multiprocessing" and name == "Process":
+            sites.append((rel, node.lineno, "multiprocessing.Process", kws))
+        elif owner in context_aliases and name == "Process":
+            sites.append((rel, node.lineno, "multiprocessing.context.Process", kws))
+        elif (isinstance(fn.value, ast.Call)
+              and isinstance(fn.value.func, ast.Attribute)
+              and fn.value.func.attr == "get_context"
+              and module_aliases.get(_dotted_name(fn.value.func.value), _dotted_name(fn.value.func.value)) == "multiprocessing"
+              and name == "Process"):
+            sites.append((rel, node.lineno, "multiprocessing.context.Process", kws))
+        elif canonical == "adapters.bounded_process" and name == "run_bounded":
             sites.append((rel, node.lineno, "run_bounded", kws))
         elif canonical == "subprocess" and name in SUBPROCESS:
             sites.append((rel, node.lineno, f"subprocess.{name}", kws))
@@ -129,6 +150,9 @@ from subprocess import Popen as spawn
 import os as operating
 from asyncio import create_subprocess_exec as create
 from adapters.bounded_process import run_bounded as bounded
+from multiprocessing import Process as Worker
+mp.get_context("spawn").Process(target=work)
+Worker(target=work)
 sp.run(["x"], env={})
 spawn(["x"], env={})
 operating.system("x")
@@ -139,6 +163,7 @@ bounded(["x"], env={})
     assert found == {
         "subprocess.run", "subprocess.Popen", "os.system",
         "asyncio.create_subprocess_exec", "run_bounded",
+        "multiprocessing.Process", "multiprocessing.context.Process",
     }
 
 
@@ -178,6 +203,15 @@ def test_no_os_level_process_launch_that_cannot_take_a_filtered_environment():
         if fn in ("os.system", "os.popen")
         or (fn.startswith("os.exec") and not fn.endswith("e"))
         or (fn.startswith("os.spawn") and not fn.endswith("e"))
+    ]
+    assert not raw, raw
+
+def test_no_direct_multiprocessing_process_launch():
+    # multiprocessing.Process has no env= parameter. Until an audited launcher
+    # sanitizes fork/spawn/forkserver state, direct launches are forbidden.
+    raw = [
+        f"{rel}:{line} {fn}" for rel, line, fn, _ in _call_sites()
+        if fn.startswith("multiprocessing.")
     ]
     assert not raw, raw
 
