@@ -36,7 +36,16 @@ DEFAULT_RECEIPT_TTL_SECONDS = 300
 
 @dataclasses.dataclass(frozen=True)
 class ProviderSigningKeyGrant:
-    """Explicit, provider-scoped permission to expose one signing key to one child.
+    """Explicit, provider-scoped permission to deliver one signing key to a child.
+
+    Scope (F3, proven by tests/test_b09_remediation_f1_f3_f5.py): the key never
+    enters any environment; it is written to a one-shot pipe whose read end is
+    passed only to the direct child. It reaches whichever process in the
+    child's tree reads the pipe first: a descendant that the child launches
+    with inherited fds/handles *before* consuming can read it. Once consumed
+    the pipe is empty and (Linux) the child is made non-dumpable so same-UID
+    descendants cannot read its memory. This is not process isolation: same-
+    user processes on Windows/macOS, and root on Linux, can still read it.
 
     The secret is intentionally excluded from repr. Grants are created through
     grant_provider_signing_key(), which requires an explicit provider allowlist.
@@ -87,6 +96,11 @@ def consume_inherited_provider_signing_keys():
     raw = os.environ.pop(PROVIDER_SIGNING_GRANT_FD_ENV, None)
     if raw is None:
         return None
+    from .parent_hardening import is_linux, make_process_nondumpable
+
+    if is_linux():
+        # Holding the key in memory: hide it from same-UID descendants (fail closed).
+        make_process_nondumpable()
     if raw.startswith("handle:"):
         if os.name != "nt":
             raise ValueError("Windows grant handle on non-Windows platform")
