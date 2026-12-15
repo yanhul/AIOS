@@ -787,11 +787,17 @@ def test_f5_real_git_helper_refuses_other_repository_paths(tmp_path, path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows contract")
+@pytestmark_git
 def test_f5_push_fails_closed_on_windows(tmp_path):
-    from core.git_safe import GitPolicyError, push_to_github
+    from core.git_safe import GitPolicyError, push_to_github, push_verified_commit
 
+    repo, _ = _repo(tmp_path)
+    verified = _verified_commit(repo)
     with pytest.raises(GitPolicyError, match="POSIX-only"):
-        push_to_github(cwd=tmp_path, url="https://github.com/synthetic/isolated.git",
+        push_verified_commit(cwd=repo, url="https://github.com/synthetic/isolated.git",
+                             verified=verified, token=SECRET)
+    with pytest.raises(GitPolicyError, match="unverified HEAD push"):
+        push_to_github(cwd=repo, url="https://github.com/synthetic/isolated.git",
                        branch="aios/autorepair/t", token=SECRET)
 
 
@@ -1048,10 +1054,11 @@ def test_f5_add_pathspecs_are_literal_not_globs(tmp_path):
         (repo / name).write_text(name, encoding="utf-8")
     with pytest.raises(GitPolicyError):  # v6: worktree add refused outright
         run_git(("add", "--", "x*.txt"), cwd=repo)
-    # v6 staging takes paths as literal tree entries, never pathspecs.
-    binding = stage_approved(repo, {"x*.txt": ("100644", b"lit\n")}, target_ref=branch, base_oid=base)
+    # v6 staging takes paths as literal tree entries, never pathspecs. "[12]" is a
+    # glob that would match x1/x2 and is also a valid NTFS name ("*" is not).
+    binding = stage_approved(repo, {"x[12].txt": ("100644", b"lit\n")}, target_ref=branch, base_oid=base)
     names = _git(repo, "ls-tree", "-r", "--name-only", binding.tree_oid).split("\n")
-    assert sorted(names) == ["a.txt", "x*.txt"], names
+    assert sorted(names) == ["a.txt", "x[12].txt"], names
     staged = run_git(("diff", "--cached", "--name-only"), cwd=repo).stdout.split()
     assert staged == [], staged
 
