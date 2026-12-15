@@ -645,14 +645,19 @@ def _verify_tree_recursive(
 ) -> tuple[str, dict[bytes, tuple[bytes, bytes, bytes]]]:
     """Recursively verify every tree and blob object reachable from commit_oid."""
     root_tree_oid, _parents = _verify_commit_object(root, env, commit_oid, object_format, timeout)
-    visited_trees: set[str] = set()
+    # Git dedups identical directories into one subtree OID, so a tree may be
+    # reached under several prefixes (a DAG). Only an OID already on the active
+    # recursion stack is a cycle; verified tree bytes are cached and re-expanded
+    # under every prefix.
+    active_trees: set[str] = set()
+    verified_trees: dict[str, bytes] = {}
     verified_blobs: set[str] = set()
     flat_entries: dict[bytes, tuple[bytes, bytes, bytes]] = {}
 
-    def walk(tree_oid: str, prefix: bytes) -> None:
-        if tree_oid in visited_trees:
-            raise GitConfigUntrusted(f"cycle detected in tree object {tree_oid!r}")
-        visited_trees.add(tree_oid)
+    def read_verified_tree(tree_oid: str) -> bytes:
+        cached = verified_trees.get(tree_oid)
+        if cached is not None:
+            return cached
         t = _run(("git", *HARDENING_ARGS, "cat-file", "-t", tree_oid),
                  cwd=root, env=env, check=False, text=True, timeout=timeout, stdout=None)
         if t.returncode != 0 or t.stdout.strip() != "tree":
@@ -665,8 +670,21 @@ def _verify_tree_recursive(
             raise GitConfigUntrusted(f"unable to read tree object {tree_oid!r}")
         if _hash_object_bytes("tree", cat.stdout, object_format) != tree_oid:
             raise GitConfigUntrusted(f"corrupt or poisoned tree object {tree_oid!r}")
+        verified_trees[tree_oid] = cat.stdout
+        return cat.stdout
 
-        for mode_6, name, oid_hex in _parse_raw_tree_object(cat.stdout, object_format):
+    def walk(tree_oid: str, prefix: bytes) -> None:
+        if tree_oid in active_trees:
+            raise GitConfigUntrusted(f"cycle detected in tree object {tree_oid!r}")
+        raw = read_verified_tree(tree_oid)
+        active_trees.add(tree_oid)
+        try:
+            expand(raw, prefix)
+        finally:
+            active_trees.discard(tree_oid)
+
+    def expand(raw: bytes, prefix: bytes) -> None:
+        for mode_6, name, oid_hex in _parse_raw_tree_object(raw, object_format):
             rel = prefix + name
             if mode_6 == b"040000":
                 walk(oid_hex, rel + b"/")

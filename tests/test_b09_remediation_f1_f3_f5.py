@@ -1424,3 +1424,74 @@ def test_f5_v6_replace_with_base_mode_keeps_executable_bit(tmp_path):
     with pytest.raises(GitPolicyError):  # base mode only makes sense for an existing path
         stage_approved(repo, {"new.sh": ProposalEntry("create", None, b"x", mode_source="base")},
                        target_ref=branch, base_oid=base)
+
+
+@pytestmark_git
+def test_f5_v6_shared_subtree_oid_at_two_paths_is_not_a_cycle(tmp_path):
+    """Git dedups identical directories into one subtree OID: a DAG, not a cycle."""
+    from core.git_safe import VerifiedCommitResult
+
+    repo, _ = _repo(tmp_path)
+    for side in ("left", "right"):
+        (repo / side).mkdir()
+        (repo / side / "x.txt").write_text("same\n", encoding="utf-8")
+    _git(repo, "add", "left", "right")
+    _git(repo, "commit", "-q", "-m", "dup dirs")
+    assert _git(repo, "rev-parse", "HEAD:left") == _git(repo, "rev-parse", "HEAD:right")
+    verified = _verified_commit(repo)  # stage_approved + commit_verified_tree walk the DAG
+    names = _git(repo, "ls-tree", "-r", "--name-only", verified.commit_oid).split("\n")
+    assert sorted(names) == ["a.txt", "left/x.txt", "right/x.txt", "v.txt"], names
+    again = VerifiedCommitResult.from_handoff(repo, json.loads(json.dumps(verified.to_handoff())))
+    assert again.commit_oid == verified.commit_oid
+    # Separate process (as ci_repair_push.py): rebuild from the handoff and verify().
+    code = ("import json,sys; from core.git_safe import VerifiedCommitResult as V; "
+            "r = V.from_handoff(sys.argv[1], json.loads(sys.argv[2])); r.verify(); print(r.commit_oid)")
+    proc = subprocess.run([sys.executable, "-c", code, str(repo), json.dumps(verified.to_handoff())],
+                          cwd=ROOT, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(ROOT)})
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == verified.commit_oid
+
+
+@pytestmark_git
+def test_f5_v6_real_tree_cycle_still_refused(tmp_path, monkeypatch):
+    """A real cycle needs a SHA collision, so simulate one: the root tree lists itself."""
+    from core import git_safe
+
+    repo, _ = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    root_tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    real_parse = git_safe._parse_raw_tree_object
+
+    def cyclic(raw, object_format):
+        return [*real_parse(raw, object_format), (b"040000", b"loop", root_tree)]
+
+    monkeypatch.setattr(git_safe, "_parse_raw_tree_object", cyclic)
+    env = git_safe.git_environment("sha1")
+    with pytest.raises(git_safe.GitConfigUntrusted, match="cycle detected"):
+        git_safe._verify_tree_recursive(repo, env, base, "sha1", 30)
+
+
+@pytestmark_git
+def test_f5_v6_poisoned_shared_subtree_refused_under_every_prefix(tmp_path):
+    """The verified-tree cache must not let a poisoned shared subtree through."""
+    import zlib
+    from core import git_safe
+
+    repo, _ = _repo(tmp_path)
+    for side in ("left", "right"):
+        (repo / side).mkdir()
+        (repo / side / "x.txt").write_text("same\n", encoding="utf-8")
+    _git(repo, "add", "left", "right")
+    _git(repo, "commit", "-q", "-m", "dup dirs")
+    base = _git(repo, "rev-parse", "HEAD")
+    sub = _git(repo, "rev-parse", "HEAD:left")
+    # Overwrite the loose subtree object with different (validly zlib'd) contents.
+    obj = repo / ".git" / "objects" / sub[:2] / sub[2:]
+    other = _git(repo, "rev-parse", "HEAD:a.txt")
+    fake = b"100644 y.txt\0" + bytes.fromhex(other)
+    obj.chmod(0o644)
+    obj.write_bytes(zlib.compress(b"tree %d\0" % len(fake) + fake))
+    env = git_safe.git_environment("sha1")
+    with pytest.raises(git_safe.GitConfigUntrusted, match="poisoned|invalid|unable"):
+        git_safe._verify_tree_recursive(repo, env, base, "sha1", 30)
