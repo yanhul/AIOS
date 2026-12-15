@@ -169,6 +169,10 @@ def check_git_arguments(args: Sequence[str]) -> None:
         low = arg.lower()
         if any(low == p or low.startswith(p + "=") for p in _FORBIDDEN_OPTION_PREFIXES):
             raise GitPolicyError(f"forbidden git option: {arg}")
+        # git archive writes an arbitrary output path with its short -o form;
+        # reject both "-o path" and the attached "-opath" spelling.
+        if sub == "archive" and (low == "-o" or (low.startswith("-o") and not low.startswith("--"))):
+            raise GitPolicyError(f"forbidden git archive output option: {arg}")
     if sub == "config":
         if len(rest) != 2 or rest[0].lower() not in _CONFIG_WRITABLE:
             raise GitPolicyError("git config may only set user.name or user.email")
