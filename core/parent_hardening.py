@@ -10,18 +10,12 @@ Status                                 Meaning / security pass?
                                        children cannot read
                                        ``/proc/<ppid>/environ`` or ``mem``.
                                        **Only status that is a security pass.**
-``UNPROTECTED_NO_SENSITIVE_ENV``       Windows/macOS/other: no boundary exists;
-                                       no credential-named variable was found
-                                       in the parent environment. NOT a pass:
-                                       secrets with unrecognised names would be
-                                       readable by same-user processes.
-``UNPROTECTED_RISK_ACCEPTED``          Windows/macOS/other with credential-named
-                                       variables present and the operator set
-                                       ``AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON=1``.
-                                       NOT a pass; an explicit risk acceptance.
+``UNPROTECTED_RISK_ACCEPTED``          Windows/macOS/other: no boundary exists;
+                                       operator explicitly accepts the risk.
+                                       NOT a security pass.
 (raises ParentEnvironExposureError)    Linux boundary could not be established,
-                                       or non-Linux with credential-named
-                                       variables and no risk acceptance.
+                                       or non-Linux without explicit risk
+                                       acceptance, regardless of variable names.
 =====================================  =========================================
 
 Why non-Linux is unprotected: on Windows a same-user process can open the
@@ -93,18 +87,16 @@ def ensure_parent_environ_confidential(
     if is_linux(platform):
         make_process_nondumpable()
         return LINUX_NONDUMPABLE
-    from .process_env import is_sensitive_env_key
-
     source = os.environ if environ is None else environ
-    sensitive = sorted(k for k in source if isinstance(k, str) and is_sensitive_env_key(k))
-    if not sensitive:
-        return UNPROTECTED_NO_SENSITIVE_ENV
+    # A name-based scan cannot establish that the parent environment contains
+    # no secrets: opaque application-specific names are equally readable by a
+    # same-user child on Windows/macOS. Require an explicit opt-in for every
+    # spawn on platforms without an OS-enforced confidentiality boundary.
     if source.get(RISK_ACCEPT_ENV) == "1":
         return UNPROTECTED_RISK_ACCEPTED
     raise ParentEnvironExposureError(
-        "parent environment holds credential-named variables "
-        f"({', '.join(sensitive)}) and this platform has no boundary hiding it "
-        f"from same-user children; set {RISK_ACCEPT_ENV}=1 to accept the risk"
+        "this platform has no parent-environment confidentiality boundary; "
+        f"set {RISK_ACCEPT_ENV}=1 to explicitly accept the risk"
     )
 
 
