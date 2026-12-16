@@ -295,15 +295,42 @@ def test_audit_f3_grant_fd_closed_when_nondumpable_fails(monkeypatch):
     assert provider_authority.PROVIDER_SIGNING_GRANT_FD_ENV not in os.environ
 
 
-def test_audit_f3_grant_handle_window_is_serialised_with_other_spawns():
-    """The inheritable grant handle exists only while run_bounded holds the spawn lock."""
-    import inspect
+def test_audit_f3_grant_handle_window_is_serialised_with_other_spawns(monkeypatch):
+    """From creating the grant pipe until Popen returns, no other run_bounded may spawn."""
+    import threading
+    import time
 
     from adapters import bounded_process
+    from adapters.bounded_process import run_bounded
 
-    assert isinstance(bounded_process.SPAWN_LOCK, type(__import__("threading").Lock()))
-    src = inspect.getsource(bounded_process.run_bounded)
-    assert "with SPAWN_LOCK:" in src
+    _accept_if_needed(monkeypatch)
+    grants = [_grant(monkeypatch) for _ in range(4)]
+    inside, overlaps = [], []
+    real_prepare, real_popen = bounded_process._prepare_grant_pipe, subprocess.Popen
+
+    def prepare(*args):
+        inside.append(1)
+        time.sleep(0.05)
+        overlaps.append(len(inside))
+        return real_prepare(*args)
+
+    def popen(*args, **kwargs):
+        try:
+            return real_popen(*args, **kwargs)
+        finally:
+            if inside:
+                inside.pop()
+
+    monkeypatch.setattr(bounded_process, "_prepare_grant_pipe", prepare)
+    monkeypatch.setattr(bounded_process, "child_process_environment", lambda *a, **k: dict(os.environ))
+    monkeypatch.setattr(bounded_process.subprocess, "Popen", popen)
+    threads = [threading.Thread(target=run_bounded, args=([sys.executable, "-c", "pass"],), kwargs=dict(
+        timeout=30, max_stdout_bytes=64, max_stderr_bytes=64, provider_signing_grant=g)) for g in grants]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert overlaps == [1, 1, 1, 1]
 
 
 @pytest.mark.parametrize("script", ["ci_repair_publish.py", "ci_repair_push.py"])

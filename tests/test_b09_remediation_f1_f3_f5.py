@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -596,6 +597,243 @@ def test_f3_pipe_cleanup_when_os_write_raises(monkeypatch, os_name):
         os.fstat(write_fd)
     if LINUX:
         assert set(os.listdir("/proc/self/fd")) == baseline_fds
+
+
+# ---------------------------------------------------------------- F3-2 child lifecycle
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
+
+
+class _F32:
+    """Runs run_bounded on a real child and reports whether that child is still alive."""
+
+    def __init__(self, monkeypatch):
+        from adapters import bounded_process
+
+        self.bp, self.mp, self.procs = bounded_process, monkeypatch, []
+        real = subprocess.Popen
+
+        def spy(command, *args, **kwargs):
+            proc = real(command, *args, **kwargs)
+            if kwargs.get("start_new_session") or kwargs.get("creationflags"):
+                self.procs.append(proc)
+                self.after_spawn()
+            return proc
+
+        self.after_spawn = lambda: None
+        monkeypatch.setattr(bounded_process.subprocess, "Popen", spy)
+
+    def run(self, code="import time; time.sleep(60)", timeout=20.0, **kw):
+        return self.bp.run_bounded([sys.executable, "-c", code], timeout=timeout, max_stdout_bytes=4096,
+                                   max_stderr_bytes=4096, cleanup_grace_seconds=1.0, **kw)
+
+    def assert_reaped(self, count=1):
+        assert len(self.procs) == count
+        for proc in self.procs:
+            assert proc.returncode is not None, "child was not reaped"
+
+
+@pytest.fixture
+def f32(monkeypatch):
+    import signal
+
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    helper = _F32(monkeypatch)
+    yield helper
+    signal.signal(signal.SIGINT, previous)
+    for proc in helper.procs:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def _interrupt():
+    """A real SIGINT; its handler runs in the main thread whichever thread calls this."""
+    import signal
+
+    signal.raise_signal(signal.SIGINT)
+
+
+def test_f3_2_grant_close_failure_after_spawn_kills_child(f32, monkeypatch):
+    real_close, armed = os.close, []
+    f32.after_spawn = lambda: armed.append(True)
+
+    def close(fd):
+        real_close(fd)
+        if armed:
+            armed.clear()
+            raise OSError(5, "injected close failure")
+
+    grant = _grant(monkeypatch)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    with pytest.raises(OSError, match="injected close failure") as info:
+        f32.run(provider_signing_grant=grant)
+    f32.assert_reaped()
+    assert info.value.cleanup["direct_child_exited"] is True
+
+
+def test_f3_2_spawn_error_is_not_masked_by_grant_close_error(f32, monkeypatch):
+    real_close, armed = os.close, []
+
+    def popen(*args, **kwargs):
+        armed.append(True)
+        raise RuntimeError("injected spawn failure")
+
+    def close(fd):
+        real_close(fd)
+        if armed:
+            armed.clear()
+            raise OSError(5, "injected close failure")
+
+    grant = _grant(monkeypatch)
+    f32.bp.child_process_environment({})  # hardening may itself spawn: do it before patching
+    monkeypatch.setattr(f32.bp, "child_process_environment", lambda *a, **k: dict(os.environ))
+    monkeypatch.setattr(f32.bp.subprocess, "Popen", popen)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    with pytest.raises(RuntimeError, match="injected spawn failure"):
+        f32.run(provider_signing_grant=grant)
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 3])
+def test_f3_2_thread_start_failure_kills_child(f32, monkeypatch, fail_at):
+    import threading
+
+    real_start, calls = threading.Thread.start, []
+
+    def start(self):
+        calls.append(self)
+        if len(calls) == fail_at:
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    with pytest.raises(RuntimeError, match="can't start new thread") as info:
+        f32.run(input=b"x")
+    f32.assert_reaped()
+    assert info.value.cleanup["direct_child_exited"] is True
+
+
+def test_f3_2_worker_start_failure_spawns_nothing(f32, monkeypatch):
+    def refuse(*args):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(f32.bp._thread, "start_new_thread", refuse)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        f32.run()
+    f32.assert_reaped(0)
+
+
+@posix_only
+def test_f3_2_interrupt_inside_popen_kills_child(f32):
+    f32.after_spawn = _interrupt  # child exists, Popen() has not returned to its caller
+    with pytest.raises(KeyboardInterrupt) as info:
+        f32.run()
+    f32.assert_reaped()
+    assert info.value.cleanup["status"] in f32.bp.CLEANUP_STATUSES
+
+
+@posix_only
+def test_f3_2_interrupt_while_supervising_kills_child(f32):
+    import threading
+
+    timer = threading.Timer(0.5, _interrupt)
+    timer.start()
+    began = time.monotonic()
+    with pytest.raises(KeyboardInterrupt) as info:
+        f32.run()
+    timer.join()
+    f32.assert_reaped()
+    assert time.monotonic() - began < 10
+    assert info.value.cleanup["direct_child_exited"] is True
+
+
+@posix_only
+@pytest.mark.parametrize("interrupts", [1, 3])
+def test_f3_2_interrupts_during_cleanup_neither_hang_nor_abandon(f32, monkeypatch, interrupts):
+    """An escaped descendant holds stdout while SIGINT lands inside the cleanup."""
+    real_cleanup = f32.bp._posix_cleanup
+
+    def cleanup(proc, grace):
+        for _ in range(interrupts):
+            _interrupt()
+            time.sleep(0.12)  # longer than the caller's wait slice: each one is delivered
+        return real_cleanup(proc, grace)
+
+    monkeypatch.setattr(f32.bp, "_posix_cleanup", cleanup)
+    code = ("import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'], start_new_session=True)\n"
+            "time.sleep(0.3)\n")
+    began = time.monotonic()
+    with pytest.raises(KeyboardInterrupt) as info:
+        f32.run(code)
+    assert time.monotonic() - began < 8, "cleanup blocked on a pipe held by a foreign process"
+    f32.assert_reaped()
+    assert info.value.cleanup["pipes_closed"] is False
+
+
+@posix_only
+def test_f3_2_interrupt_before_worker_claims_spawns_nothing(f32, monkeypatch):
+    import threading
+
+    real_start, late = f32.bp._thread.start_new_thread, []
+
+    def start(function, args):
+        late.append(function)
+        _interrupt()
+        return real_start(function, args)
+
+    monkeypatch.setattr(f32.bp._thread, "start_new_thread", start)
+    with pytest.raises(KeyboardInterrupt):
+        f32.run()
+    worker = threading.Thread(target=late[0])  # the worker is scheduled only now
+    worker.start()
+    worker.join(10)
+    f32.assert_reaped(0)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs a real CREATE_SUSPENDED child and Job Object")
+@pytest.mark.parametrize("failure,raised", [
+    (OSError(5, "injected assign failure"), "ProcessCleanupError"),
+    (RuntimeError("injected assign failure"), "RuntimeError"),
+])
+def test_f3_2_windows_native_suspended_child_is_killed(f32, monkeypatch, tmp_path, failure, raised):
+    """The real child is suspended and outside the job when containment fails."""
+    closed, real_close = [], f32.bp._WindowsJob.close
+
+    def fail(self, proc):
+        assert proc.poll() is None, "child must be alive (suspended) here"
+        raise failure
+
+    def close(self):
+        closed.append(self.handle)
+        real_close(self)
+
+    monkeypatch.setattr(f32.bp._WindowsJob, "assign_and_resume", fail)
+    monkeypatch.setattr(f32.bp._WindowsJob, "close", close)
+    marker = tmp_path / "ran"
+    with pytest.raises(Exception, match="injected assign failure") as info:
+        f32.run(f"open({str(marker)!r}, 'w').close(); import time; time.sleep(60)")
+    assert type(info.value).__name__ == raised
+    f32.assert_reaped()
+    assert len(closed) == 1 and closed[0]
+    assert not marker.exists(), "a child that was never contained must not run"
+    if raised == "ProcessCleanupError":
+        assert info.value.cleanup["status"] == f32.bp.CLEANUP_UNKNOWN
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs a real Job Object")
+def test_f3_2_windows_native_interrupt_kills_contained_child(f32, monkeypatch):
+    real = f32.bp._WindowsJob.assign_and_resume
+
+    def resume_then_interrupt(self, proc):
+        real(self, proc)
+        _interrupt()
+
+    monkeypatch.setattr(f32.bp._WindowsJob, "assign_and_resume", resume_then_interrupt)
+    with pytest.raises(KeyboardInterrupt) as info:
+        f32.run()
+    f32.assert_reaped()
+    assert info.value.cleanup["status"] == f32.bp.CLEANUP_CONFIRMED
 
 
 # ---------------------------------------------------------------- F5

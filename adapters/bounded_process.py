@@ -29,6 +29,14 @@ to the returned ``CompletedProcess`` (``.cleanup``). The original execution
 error (timeout / output overflow) is always the exception raised; cleanup
 status never replaces it. A normal exit whose cleanup is not confirmed raises
 ``ProcessCleanupError`` (fail closed).
+
+Ownership (audit F3-2): one worker thread owns the child from before ``Popen``
+until it is killed and reaped. ``KeyboardInterrupt`` and other signal-handler
+exceptions are only ever raised in the main thread, so they cannot separate the
+child from its owner. The caller only requests cancellation, waits for the
+worker, then re-raises the first interrupt with ``.cleanup`` attached. An
+interrupt therefore waits for a blocked ``Popen`` (or ``SPAWN_LOCK``) to return.
+If a second interrupt escapes that wait, the worker still finishes the cleanup.
 """
 
 from __future__ import annotations
@@ -37,9 +45,10 @@ import json
 import os
 import signal
 import subprocess
+import _thread
 import threading
 import time
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 _CHUNK = 64 * 1024
 
@@ -75,6 +84,10 @@ class ProcessCleanupError(RuntimeError):
         super().__init__(f"provider process tree cleanup not confirmed: {describe_cleanup(cleanup)}")
         self.cleanup = cleanup
         self.result = result
+
+
+class _RunCancelled(Exception):
+    """Internal: the caller was interrupted; the caller raises its own exception."""
 
 
 def describe_cleanup(cleanup: dict | None) -> str:
@@ -454,54 +467,151 @@ def run_bounded(
     child_env.pop(PROVIDER_SIGNING_KEYS_ENV, None)
     child_env.pop(PROVIDER_SIGNING_GRANT_FD_ENV, None)
 
-    popen_extra = _popen_kwargs()
-    grant_read_fd = None
-    job = _WindowsJob() if os.name == "nt" else None
-    with SPAWN_LOCK:
+    # Shared with the worker. Plain flags and a raw lock on purpose: an interrupt
+    # inside threading.Event/Thread.start can leave their internal lock held.
+    state: dict = {"claimed": False, "cancelled": False, "done": False,
+                   "result": None, "error": None, "cleanup": None}
+    gate = _thread.allocate_lock()
+    gate.acquire()
+
+    def _lifecycle() -> None:
+        state["claimed"] = True  # before reading "cancelled": see the wait loop
         try:
-            if grant_payload is not None:
-                grant_read_fd, child_env[PROVIDER_SIGNING_GRANT_FD_ENV] = _prepare_grant_pipe(
-                    grant_payload, popen_extra)
-            proc = subprocess.Popen(
-                list(command),
-                stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=cwd,
-                env=child_env,
-                shell=False,
-                **popen_extra,
-            )
-        except BaseException:
-            if job is not None:
-                job.close()
-            raise
+            if not state["cancelled"]:
+                result = _run_owned(
+                    command, input=input, timeout=timeout, max_stdout_bytes=max_stdout_bytes,
+                    max_stderr_bytes=max_stderr_bytes, cwd=cwd, child_env=child_env,
+                    grant_payload=grant_payload, grace=cleanup_grace_seconds,
+                    cancelled=lambda: state["cancelled"])
+                state["cleanup"] = getattr(result, "cleanup", None)
+                state["result"] = result
+        except BaseException as exc:
+            state["cleanup"] = getattr(exc, "cleanup", None)
+            state["error"] = exc
         finally:
+            state["done"] = True
+            gate.release()
+
+    started = False
+    interrupt: BaseException | None = None
+    try:
+        while True:
+            try:
+                if not started:
+                    started = True
+                    _thread.start_new_thread(_lifecycle, ())
+                while not state["done"]:
+                    gate.acquire(timeout=0.05)  # bounded: Windows cannot interrupt a lock wait
+                break
+            except BaseException as exc:
+                state["cancelled"] = True  # first: nothing can interrupt before this store
+                if interrupt is None:
+                    interrupt = exc
+                if not state["claimed"]:
+                    break  # no child exists, and a late worker sees "cancelled" and spawns none
+    finally:
+        state["cancelled"] = True
+
+    error = state["error"]
+    state["error"] = None
+    try:
+        if interrupt is not None:
+            _attach_cleanup(interrupt, state["cleanup"])
+            raise interrupt
+        if error is not None:
+            raise error
+        return state["result"]
+    finally:
+        interrupt = error = None  # break the exception <-> frame cycle
+
+
+def _attach_cleanup(exc: BaseException, cleanup: dict | None) -> None:
+    if cleanup is not None and getattr(exc, "cleanup", None) is None:
+        try:
+            exc.cleanup = cleanup  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+
+
+def _kill_spawned(proc: subprocess.Popen, job: _WindowsJob | None, grace: float) -> dict:
+    """Kill a child that may still be suspended and outside the job (Windows)."""
+    if os.name == "nt":
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    return kill_process_tree(proc, grace, job)
+
+
+def _run_owned(command, *, input, timeout, max_stdout_bytes, max_stderr_bytes, cwd, child_env,
+               grant_payload, grace, cancelled: Callable[[], bool]) -> subprocess.CompletedProcess:
+    """Spawn, supervise and clean up one child. Runs only on the worker thread."""
+    popen_extra = _popen_kwargs()
+    job = _WindowsJob() if os.name == "nt" else None
+    proc = None
+    supervised = False
+    try:
+        with SPAWN_LOCK:
+            if cancelled():
+                raise _RunCancelled()
+            grant_read_fd = None
+            try:
+                if grant_payload is not None:
+                    grant_read_fd, child_env[PROVIDER_SIGNING_GRANT_FD_ENV] = _prepare_grant_pipe(
+                        grant_payload, popen_extra)
+                proc = subprocess.Popen(
+                    list(command),
+                    stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=cwd,
+                    env=child_env,
+                    shell=False,
+                    **popen_extra,
+                )
+            except BaseException:
+                if grant_read_fd is not None:
+                    try:
+                        os.close(grant_read_fd)
+                    except OSError:
+                        pass  # the spawn error is the one to report
+                raise
             if grant_read_fd is not None:
                 os.close(grant_read_fd)
-    if job is not None:
-        try:
-            job.assign_and_resume(proc)
-        except OSError as exc:
-            # Fail closed: without containment, descendants cannot be verified.
+        if cancelled():
+            raise _RunCancelled()  # Windows: the child is never resumed
+        if job is not None:
             try:
-                proc.kill()
-                proc.wait(timeout=cleanup_grace_seconds)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            job.close()
-            raise ProcessCleanupError({"pid": proc.pid, "status": CLEANUP_UNKNOWN,
-                                       "error": f"process containment failed: {exc}"}) from exc
-
-    try:
+                job.assign_and_resume(proc)
+            except OSError as exc:
+                # Fail closed: without containment, descendants cannot be verified.
+                cleanup = _kill_spawned(proc, job, grace)
+                if cleanup["status"] == CLEANUP_CONFIRMED:
+                    cleanup["status"] = CLEANUP_UNKNOWN
+                _append_error(cleanup, f"process containment failed: {exc}")
+                raise ProcessCleanupError(cleanup) from exc
+        supervised = True
         return _supervise(proc, job, command, input, timeout, max_stdout_bytes, max_stderr_bytes,
-                          cleanup_grace_seconds)
+                          grace, cancelled)
+    except BaseException as exc:
+        if proc is not None:
+            if getattr(exc, "cleanup", None) is None:
+                _attach_cleanup(exc, _kill_spawned(proc, job, grace))
+            if not supervised:  # no reader threads exist, so close() cannot block
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+        raise
     finally:
         if job is not None:
             job.close()  # KILL_ON_JOB_CLOSE: last-resort kill of anything left in the job
 
 
-def _supervise(proc, job, command, input, timeout, max_stdout_bytes, max_stderr_bytes, grace):
+def _supervise(proc, job, command, input, timeout, max_stdout_bytes, max_stderr_bytes, grace,
+               cancelled: Callable[[], bool] = lambda: False):
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     limits = {"stdout": max_stdout_bytes, "stderr": max_stderr_bytes}
     overflow: list[str] = []
@@ -537,16 +647,25 @@ def _supervise(proc, job, command, input, timeout, max_stdout_bytes, max_stderr_
 
     readers = [threading.Thread(target=_reader, args=(n, getattr(proc, n)), daemon=True)
                for n in ("stdout", "stderr")]
-    threads = list(readers)
+    pending = list(readers)
     if input is not None:
-        threads.append(threading.Thread(target=_writer, daemon=True))
-    for t in threads:
-        t.start()
+        pending.append(threading.Thread(target=_writer, daemon=True))
+    threads = []
+    start_error: Exception | None = None
+    try:
+        for t in pending:
+            t.start()
+            threads.append(t)
+    except Exception as exc:  # e.g. "can't start new thread": still clean up below
+        start_error = exc
 
     deadline = time.monotonic() + timeout
-    timed_out = False
-    while True:
+    timed_out = was_cancelled = False
+    while start_error is None:
         if overflow_event.is_set():
+            break
+        if cancelled():
+            was_cancelled = True
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -580,6 +699,18 @@ def _supervise(proc, job, command, input, timeout, max_stdout_bytes, max_stderr_
         except OSError:
             pass
 
+    if start_error is not None:
+        if proc.stdin is not None:  # the writer is started last, so it never ran
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        _attach_cleanup(start_error, cleanup)
+        raise start_error
+    if was_cancelled:
+        stop = _RunCancelled()
+        _attach_cleanup(stop, cleanup)
+        raise stop
     if overflow:
         name = overflow[0]
         raise OutputLimitExceeded(name, limits[name], cleanup)
