@@ -695,45 +695,275 @@ def test_f3_2_spawn_error_is_not_masked_by_grant_close_error(f32, monkeypatch):
 
 
 def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, monkeypatch):
-    """A pre-release close error remains UNKNOWN and is never retried by fd number."""
-    from adapters import bounded_process
+    """The real close helper runs once; the injected OS close failure stays observable."""
+    real_close, pipes, attempts = os.close, [], []
 
-    real_close, read_fds, attempts = os.close, [], []
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
 
-    real_prepare = bounded_process._prepare_grant_pipe
+    real_pipe = os.pipe
 
-    def prepare(*args):
-        result = real_prepare(*args)
-        read_fds.append(result[0])
-        return result
-
-    def popen(*args, **kwargs):
-        raise RuntimeError("injected spawn failure")
-
-    def close_once(fd):
-        attempts.append(fd)
-        raise OSError(5, "injected close failure before release")
+    def close(fd):
+        if pipes and fd == pipes[0][0]:
+            attempts.append(fd)
+            raise OSError(5, "injected close failure before release")
+        return real_close(fd)
 
     grant = _grant(monkeypatch)
     f32.bp.child_process_environment({})
     monkeypatch.setattr(f32.bp, "child_process_environment", lambda *a, **k: dict(os.environ))
-    monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
-    monkeypatch.setattr(f32.bp.subprocess, "Popen", popen)
-    # Patch the narrow seam, not os.close: f32.bp.os is the process-global os module.
-    monkeypatch.setattr(f32.bp, "_close_grant_fd_once", close_once)
+    monkeypatch.setattr(f32.bp.os, "pipe", pipe)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    monkeypatch.setattr(f32.bp.subprocess, "Popen",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("injected spawn failure")))
     try:
         with pytest.raises(RuntimeError, match="injected spawn failure") as info:
             f32.run(provider_signing_grant=grant)
-        assert attempts == read_fds, "grant descriptor close must be attempted exactly once"
+        read_fd, write_fd = pipes[0]
+        assert attempts == [read_fd], "real grant close path must attempt exactly once"
         assert info.value.grant_fd_close_status == "UNKNOWN"
+        assert "injected close failure before release" in info.value.grant_fd_close_error
         assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
-        os.fstat(read_fds[0])  # injected failure happened before release; test owns cleanup
+        os.fstat(read_fd)  # failed close happened before release; test owns cleanup
     finally:
-        for fd in read_fds:
+        for pair in pipes:
+            for fd in pair:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
+
+
+def test_f3_2_successful_spawn_close_failure_is_annotated_and_child_reaped(f32, monkeypatch):
+    real_close, real_pipe = os.close, os.pipe
+    pipes, attempts = [], []
+
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
+
+    def close(fd):
+        if pipes and fd == pipes[0][0]:
+            attempts.append(fd)
+            raise OSError(5, "injected post-spawn close failure")
+        return real_close(fd)
+
+    monkeypatch.setattr(f32.bp.os, "pipe", pipe)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    with pytest.raises(OSError, match="injected post-spawn close failure") as info:
+        f32.run(provider_signing_grant=_grant(monkeypatch))
+    f32.assert_reaped()
+    assert attempts == [pipes[0][0]]
+    assert info.value.grant_fd_close_status == "UNKNOWN"
+    assert "injected post-spawn close failure" in info.value.grant_fd_close_error
+    assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
+    try:
+        os.fstat(pipes[0][0])
+    finally:
+        for pair in pipes:
+            for fd in pair:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
+
+
+def test_f3_2_interrupt_transfers_grant_close_evidence_to_keyboard_interrupt(f32, monkeypatch):
+    real_close, real_pipe = os.close, os.pipe
+    pipes, attempts = [], []
+
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
+
+    def close(fd):
+        if pipes and fd == pipes[0][0]:
+            attempts.append(fd)
+            raise OSError(5, "injected close failure during interrupt")
+        return real_close(fd)
+
+    f32.after_spawn = _interrupt
+    monkeypatch.setattr(f32.bp.os, "pipe", pipe)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    with pytest.raises(KeyboardInterrupt) as info:
+        f32.run(provider_signing_grant=_grant(monkeypatch))
+    f32.assert_reaped()
+    assert attempts == [pipes[0][0]]
+    assert info.value.grant_fd_close_status == "UNKNOWN"
+    assert "injected close failure during interrupt" in info.value.grant_fd_close_error
+    assert any("worker" in note and "UNKNOWN" in note for note in info.value.__notes__)
+    for pair in pipes:
+        for fd in pair:
             try:
                 real_close(fd)
             except OSError:
                 pass
+
+
+def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
+    real_close, real_pipe = os.close, os.pipe
+    pipes, attempts = [], []
+
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
+
+    def close(fd):
+        if pipes and fd == pipes[0][0]:
+            attempts.append(fd)
+            raise OSError(5, "injected close failure after spawn exception")
+        return real_close(fd)
+
+    def popen(*args, **kwargs):
+        _interrupt()
+        raise RuntimeError("injected Popen failure")
+
+    monkeypatch.setattr(f32.bp, "child_process_environment", lambda *a, **k: dict(os.environ))
+    monkeypatch.setattr(f32.bp.os, "pipe", pipe)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    monkeypatch.setattr(f32.bp.subprocess, "Popen", popen)
+    with pytest.raises(KeyboardInterrupt) as info:
+        f32.run(provider_signing_grant=_grant(monkeypatch))
+    f32.assert_reaped(0)
+    assert attempts == [pipes[0][0]]
+    assert info.value.grant_fd_close_status == "UNKNOWN"
+    assert "injected close failure after spawn exception" in info.value.grant_fd_close_error
+    assert any("worker" in note for note in info.value.__notes__)
+    for pair in pipes:
+        for fd in pair:
+            try:
+                real_close(fd)
+            except OSError:
+                pass
+
+
+def test_f3_2_prepare_pipe_setup_error_keeps_primary_and_reports_read_close(monkeypatch):
+    from adapters import bounded_process
+
+    real_close, real_pipe, real_write = os.close, os.pipe, os.write
+    pipes, attempts = [], []
+
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
+
+    def write(fd, data):
+        raise RuntimeError("injected pipe write failure")
+
+    def close(fd):
+        if pipes and fd == pipes[0][0]:
+            attempts.append(fd)
+            raise OSError(5, "injected read close failure")
+        return real_close(fd)
+
+    monkeypatch.setattr(bounded_process.os, "pipe", pipe)
+    monkeypatch.setattr(bounded_process.os, "write", write)
+    monkeypatch.setattr(bounded_process.os, "close", close)
+    try:
+        with pytest.raises(RuntimeError, match="injected pipe write failure") as info:
+            bounded_process._prepare_grant_pipe(b"synthetic-secret", {})
+        read_fd, write_fd = pipes[0]
+        assert attempts == [read_fd]
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        assert "injected read close failure" in info.value.grant_fd_close_error
+        assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
+        os.fstat(read_fd)
+    finally:
+        for pair in pipes:
+            for fd in pair:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
+
+
+def test_f3_2_prepare_pipe_write_close_error_is_unknown_without_retry(monkeypatch):
+    from adapters import bounded_process
+
+    real_close, real_pipe = os.close, os.pipe
+    pipes, attempts = [], []
+
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
+
+    def close(fd):
+        if pipes and fd == pipes[0][1]:
+            attempts.append(fd)
+            raise OSError(5, "injected write close failure")
+        return real_close(fd)
+
+    monkeypatch.setattr(bounded_process.os, "pipe", pipe)
+    monkeypatch.setattr(bounded_process.os, "close", close)
+    try:
+        with pytest.raises(OSError, match="injected write close failure") as info:
+            bounded_process._prepare_grant_pipe(b"synthetic-secret", {})
+        read_fd, write_fd = pipes[0]
+        assert attempts == [write_fd]
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        assert "injected write close failure" in info.value.grant_fd_close_error
+        with pytest.raises(OSError):
+            os.fstat(read_fd)
+        os.fstat(write_fd)
+    finally:
+        for pair in pipes:
+            for fd in pair:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
+
+
+def test_f3_2_prepare_pipe_late_setup_error_keeps_primary_and_reports_read_close(monkeypatch):
+    import types
+    from adapters import bounded_process
+
+    real_close, real_pipe = os.close, os.pipe
+    pipes, attempts = [], []
+
+    class InjectedFault(RuntimeError):
+        pass
+
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
+
+    def close(fd):
+        if pipes and fd == pipes[0][0]:
+            attempts.append(fd)
+            raise OSError(5, "injected late read close failure")
+        return real_close(fd)
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: 9000 + fd))
+    monkeypatch.setattr(bounded_process.os, "name", "nt")
+    monkeypatch.setattr(bounded_process.os, "pipe", pipe)
+    monkeypatch.setattr(bounded_process.os, "close", close)
+    monkeypatch.setattr(bounded_process.os, "set_handle_inheritable",
+                        lambda *a: (_ for _ in ()).throw(InjectedFault("injected handle setup failure")),
+                        raising=False)
+    try:
+        with pytest.raises(InjectedFault, match="injected handle setup failure") as info:
+            bounded_process._prepare_grant_pipe(b"synthetic-secret", {})
+        read_fd, write_fd = pipes[0]
+        assert attempts == [read_fd]
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        assert "injected late read close failure" in info.value.grant_fd_close_error
+        assert os.fstat(read_fd)
+    finally:
+        for pair in pipes:
+            for fd in pair:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
 
 
 @pytest.mark.parametrize("fail_at", [1, 2, 3, 4])  # owner, stdout, stderr, stdin
