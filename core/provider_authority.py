@@ -133,11 +133,8 @@ def consume_inherited_provider_signing_keys():
     raw = os.environ.pop(PROVIDER_SIGNING_GRANT_FD_ENV, None)
     if raw is None:
         return None
-    from .parent_hardening import is_linux, make_process_nondumpable
+    from . import parent_hardening
 
-    if is_linux():
-        # Holding the key in memory: hide it from same-UID descendants (fail closed).
-        make_process_nondumpable()
     if raw.startswith("handle:"):
         if os.name != "nt":
             raise ValueError("Windows grant handle on non-Windows platform")
@@ -146,6 +143,13 @@ def consume_inherited_provider_signing_keys():
         fd = msvcrt.open_osfhandle(int(raw[len("handle:"):]), os.O_RDONLY)
     else:
         fd = int(raw)
+    if parent_hardening.is_linux():
+        # Holding the key in memory: hide it from same-UID descendants (fail closed).
+        try:
+            parent_hardening.make_process_nondumpable()
+        except BaseException:
+            os.close(fd)  # never leave the pipe holding the key open
+            raise
     chunks, total = [], 0
     with os.fdopen(fd, "rb", closefd=True) as stream:
         while True:

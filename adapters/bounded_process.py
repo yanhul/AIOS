@@ -351,6 +351,11 @@ def _windows_cleanup(proc: subprocess.Popen, job: _WindowsJob, grace: float) -> 
 # --- Public API ------------------------------------------------------------
 
 _MAX_GRANT_BYTES = 4096
+# Windows: the grant handle must be inheritable for STARTUPINFO's handle_list.
+# Hold this lock from making it inheritable until it is closed, so another
+# run_bounded spawn in this process cannot inherit it in that window. Spawns
+# that bypass run_bounded with close_fds=False are not covered (see docstring).
+SPAWN_LOCK = threading.Lock()
 
 
 def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
@@ -450,29 +455,29 @@ def run_bounded(
 
     popen_extra = _popen_kwargs()
     grant_read_fd = None
-    if grant_payload is not None:
-        grant_read_fd, child_env[PROVIDER_SIGNING_GRANT_FD_ENV] = _prepare_grant_pipe(
-            grant_payload, popen_extra)
-
     job = _WindowsJob() if os.name == "nt" else None
-    try:
-        proc = subprocess.Popen(
-            list(command),
-            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=cwd,
-            env=child_env,
-            shell=False,
-            **popen_extra,
-        )
-    except BaseException:
-        if job is not None:
-            job.close()
-        raise
-    finally:
-        if grant_read_fd is not None:
-            os.close(grant_read_fd)
+    with SPAWN_LOCK:
+        try:
+            if grant_payload is not None:
+                grant_read_fd, child_env[PROVIDER_SIGNING_GRANT_FD_ENV] = _prepare_grant_pipe(
+                    grant_payload, popen_extra)
+            proc = subprocess.Popen(
+                list(command),
+                stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=cwd,
+                env=child_env,
+                shell=False,
+                **popen_extra,
+            )
+        except BaseException:
+            if job is not None:
+                job.close()
+            raise
+        finally:
+            if grant_read_fd is not None:
+                os.close(grant_read_fd)
     if job is not None:
         try:
             job.assign_and_resume(proc)

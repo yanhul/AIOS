@@ -551,12 +551,15 @@ jobs:
           set -euo pipefail
           # ci_repair_publish.py creates a unique branch bound to source + repair run.
           # Push that exact branch; never substitute SOURCE_BRANCH (the failed input).
-          branch="$(git branch --show-current)"
+          # Branch and SHA come from the publisher's verified commit handoff, not
+          # from raw git in this shell (ci_repair_push.py re-verifies both).
+          handoff="$RUNNER_TEMP/aios-verified-commit.json"
+          branch="$(python -I -c 'import json,sys; r=json.load(open(sys.argv[1]))["target_ref"]; print(r[11:] if r.startswith("refs/heads/") else "")' "$handoff")"
           case "$branch" in
             aios/autorepair/*) ;;
             *) echo "BLOCKED: publisher did not create an authorized candidate branch: $branch"; exit 1 ;;
           esac
-          candidate_sha="$(git -c core.fsmonitor=false rev-parse HEAD)"
+          candidate_sha="$(python -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit_oid"])' "$handoff")"
           # F5: hardened push (explicit https URL, token via env-scoped header,
           # repo config vetted, no hooks/insteadOf/credential helpers).
           if ! PYTHONPATH="${{ github.workspace }}/trusted" python "${{ github.workspace }}/trusted/scripts/ci_repair_push.py"; then

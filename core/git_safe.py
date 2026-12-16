@@ -375,6 +375,8 @@ def _vet(cwd: Path, *, timeout: float | None = None) -> _VettedRepository:
         return _VettedRepository(None, "sha1", ())
     for path in (git_dir, git_dir / "config", git_dir / "info"):
         _require_owned_not_shared(path)
+    if (git_dir / "info").is_symlink():
+        raise GitConfigUntrusted("refusing repository with symlinked .git/info")
     for extra in ("config.worktree", "commondir", "info/attributes", "modules"):
         if (git_dir / extra).exists():
             raise GitConfigUntrusted(f"refusing repository with {extra}")
@@ -1128,6 +1130,9 @@ def push_verified_commit(
         raise GitPolicyError(f"invalid verified target_ref: {verified.target_ref!r}")
     branch = verified.target_ref[len("refs/heads/"):]
     m = _GITHUB_URL.match(url) if isinstance(url, str) else None
+    if m and any(part in (".", "..") or ".." in part
+                 for part in m.group(1)[: -len(".git")].split("/")):
+        m = None  # no dot-only or '..' owner/repo segments
     if not m:
         raise GitPolicyError("push URL must be https://github.com/<owner>/<repo>.git")
     return _push(cwd=cwd, url=url, host="github.com", repo_path=m.group(1), branch=branch,

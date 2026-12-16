@@ -19,7 +19,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 from core.git_safe import (
@@ -29,6 +28,23 @@ from core.git_safe import (
 from core.parent_hardening import ParentEnvironExposureError, ensure_parent_environ_confidential
 
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def valid_repository(value: str) -> bool:
+    """owner/repo with no dot-only or '..' segments."""
+    return (isinstance(value, str) and bool(_REPOSITORY.match(value))
+            and all(part not in (".", "..") and ".." not in part for part in value.split("/")))
+
+
+def handoff_path() -> Path:
+    """Same rule as ci_repair_publish.handoff_path: never a shared /tmp fallback."""
+    explicit = os.environ.get("AIOS_REPAIR_COMMIT_FILE")
+    if explicit:
+        return Path(explicit)
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if not runner_temp:
+        raise SystemExit("BLOCKED: set AIOS_REPAIR_COMMIT_FILE or RUNNER_TEMP for the verified commit handoff")
+    return Path(runner_temp) / "aios-verified-commit.json"
 
 
 def _masker(token: str):
@@ -56,7 +72,7 @@ def main() -> int:
     mask = _masker(token)
     try:
         repository = os.environ.get("GITHUB_REPOSITORY", "")
-        if not _REPOSITORY.match(repository):
+        if not valid_repository(repository):
             print("BLOCKED: GITHUB_REPOSITORY is not owner/repo", file=sys.stderr)
             return 2
         if not token:
@@ -68,8 +84,11 @@ def main() -> int:
             return 2
         # F5 v6: push only the exact commit ci_repair_publish.py verified, re-verified
         # here (ref, tree/parent, object graph) in this separate process.
-        handoff = Path(os.environ.get("AIOS_REPAIR_COMMIT_FILE") or Path(
-            os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / "aios-verified-commit.json")
+        try:
+            handoff = handoff_path()
+        except SystemExit as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         try:
             data = json.loads(handoff.read_text(encoding="utf-8"))
         except (OSError, ValueError):

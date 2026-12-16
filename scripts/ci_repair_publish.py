@@ -25,7 +25,10 @@ def handoff_path() -> Path:
     explicit = os.environ.get("AIOS_REPAIR_COMMIT_FILE")
     if explicit:
         return Path(explicit)
-    return Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / "aios-verified-commit.json"
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if not runner_temp:  # never a shared, predictable path such as /tmp
+        raise SystemExit("BLOCKED: set AIOS_REPAIR_COMMIT_FILE or RUNNER_TEMP for the verified commit handoff")
+    return Path(runner_temp) / "aios-verified-commit.json"
 
 
 def atomic_write(target: Path, content: str) -> None:
@@ -48,6 +51,7 @@ PUBLISH_AUTHORITY_ENABLED = False  # Re-enable only after F3/F4/F6/F7 independen
 def main() -> int:
     if not PUBLISH_AUTHORITY_ENABLED:
         raise SystemExit("BLOCKED: autonomous repair publish authority is disabled pending F3/F4/F6/F7 closure")
+    handoff = handoff_path()  # fail closed before any repository change
     base = os.environ["AIOS_REPAIR_SHA"]
     run_id = int(os.environ["AIOS_REPAIR_RUN_ID"])
     repository = os.environ["GITHUB_REPOSITORY"]
@@ -140,7 +144,6 @@ def main() -> int:
     verified = commit_verified_tree(
         Path.cwd(), binding,
         f"fix: autonomous repair for CI run {run_id}\n\nAIOS-REPAIR-CYCLE: {cycle}\n")
-    handoff = handoff_path()
     handoff.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".aios-verified-commit-", dir=handoff.parent)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:

@@ -59,6 +59,10 @@ def run_contained(
         raise OSError("run_contained is POSIX-only")
     if timeout <= 0 or grace <= 0:
         raise ValueError("timeout and grace must be positive")
+    # F1: enforce the platform gate here too, so a direct caller cannot skip it.
+    from .parent_hardening import ensure_parent_environ_confidential
+
+    ensure_parent_environ_confidential()
     proc = subprocess.Popen(
         list(argv), cwd=None if cwd is None else str(cwd), env=dict(env),
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

@@ -256,3 +256,111 @@ def test_f5_handoff_naming_another_commit_is_refused(tmp_path, monkeypatch):
         VerifiedCommitResult.from_handoff(repo, {**data, "commit_oid": base})
     with pytest.raises(GitStagingMismatch):  # tree swapped: seal no longer matches
         VerifiedCommitResult.from_handoff(repo, {**data, "tree_oid": _git(repo, "rev-parse", f"{base}^{{tree}}")})
+
+
+# ---------------------------------------------------------------- audit @885cbf9b reproducers
+
+@pytest.mark.skipif(os.name == "nt", reason="run_contained is POSIX-only")
+def test_audit_f1_run_contained_enforces_the_platform_gate(monkeypatch):
+    """A direct run_contained() caller must not be able to skip the F1 gate."""
+    from core import contained_process, parent_hardening
+
+    monkeypatch.setattr(parent_hardening.sys, "platform", "darwin")
+    monkeypatch.delenv("AIOS_ACCEPT_UNPROTECTED_PARENT_ENVIRON", raising=False)
+    spawned = []
+    monkeypatch.setattr(contained_process.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    with pytest.raises(parent_hardening.ParentEnvironExposureError):
+        contained_process.run_contained(["/bin/true"], cwd=None, env={"PATH": "/bin"}, timeout=5)
+    assert spawned == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fd table")
+def test_audit_f3_grant_fd_closed_when_nondumpable_fails(monkeypatch):
+    from core import parent_hardening, provider_authority
+
+    r, w = os.pipe()
+    os.write(w, json.dumps({"p": SECRET}).encode())
+    os.close(w)
+    monkeypatch.setenv(provider_authority.PROVIDER_SIGNING_GRANT_FD_ENV, str(r))
+
+    def boom():
+        raise parent_hardening.ParentEnvironExposureError("synthetic")
+
+    monkeypatch.setattr(parent_hardening, "is_linux", lambda *a: True)
+    monkeypatch.setattr(parent_hardening, "make_process_nondumpable", boom)
+    with pytest.raises(parent_hardening.ParentEnvironExposureError):
+        provider_authority.consume_inherited_provider_signing_keys()
+    with pytest.raises(OSError):
+        os.fstat(r)  # the pipe holding the key must be closed, not left open
+    assert provider_authority.PROVIDER_SIGNING_GRANT_FD_ENV not in os.environ
+
+
+def test_audit_f3_grant_handle_window_is_serialised_with_other_spawns():
+    """The inheritable grant handle exists only while run_bounded holds the spawn lock."""
+    import inspect
+
+    from adapters import bounded_process
+
+    assert isinstance(bounded_process.SPAWN_LOCK, type(__import__("threading").Lock()))
+    src = inspect.getsource(bounded_process.run_bounded)
+    assert "with SPAWN_LOCK:" in src
+
+
+@pytest.mark.parametrize("script", ["ci_repair_publish.py", "ci_repair_push.py"])
+def test_audit_f5_handoff_never_falls_back_to_shared_tmp(monkeypatch, script):
+    import importlib.util
+
+    monkeypatch.delenv("AIOS_REPAIR_COMMIT_FILE", raising=False)
+    monkeypatch.delenv("RUNNER_TEMP", raising=False)
+    spec = importlib.util.spec_from_file_location("_m", ROOT / "scripts" / script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with pytest.raises(SystemExit):
+        mod.handoff_path()
+
+
+def test_audit_f5_workflow_takes_candidate_from_verified_handoff_not_raw_git():
+    workflow = (ROOT / ".github/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
+    block = workflow.split("      - name: Push verified candidate branch", 1)[1].split("      - name:", 1)[0]
+    assert "rev-parse HEAD" not in block and "git branch --show-current" not in block
+    assert "aios-verified-commit.json" in block
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/a/../b.git", "https://github.com/../b.git", "https://github.com/./b.git",
+    "https://github.com/a/..git", "https://github.com/a/.git", "https://github.com/a..b/c.git",
+])
+def test_audit_f5_dot_segments_refused_in_push_url(tmp_path, monkeypatch, url):
+    from core.git_safe import GitPolicyError, push_verified_commit
+
+    _accept_if_needed(monkeypatch)
+    repo, base, verified = _verified(tmp_path)
+    with pytest.raises(GitPolicyError, match="push URL"):
+        push_verified_commit(cwd=repo, url=url, verified=verified, token=SECRET)
+
+
+@pytest.mark.parametrize("repo_name", ["a/..", "../b", "./b", "a/.", "a..b/c"])
+def test_audit_f5_dot_segments_refused_in_github_repository(repo_name):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_push", ROOT / "scripts" / "ci_repair_push.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert not mod.valid_repository(repo_name)
+    assert mod.valid_repository("yanhul/AIOS")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink")
+def test_audit_f5_symlinked_git_info_refused(tmp_path, monkeypatch):
+    from core.git_safe import GitConfigUntrusted, run_git
+
+    _accept_if_needed(monkeypatch)
+    repo, base, _ = _verified(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    info = repo / ".git" / "info"
+    import shutil
+    shutil.rmtree(info, ignore_errors=True)
+    info.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(GitConfigUntrusted, match="info"):
+        run_git(("rev-parse", "HEAD"), cwd=repo)

@@ -26,7 +26,8 @@ def test_autonomous_repair_publishes_its_exact_candidate_branch():
     workflow = (ROOT / ".github/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
     publisher = (ROOT / "scripts/ci_repair_publish.py").read_text(encoding="utf-8")
     block = workflow.split("      - name: Push verified candidate branch", 1)[1]
-    assert 'branch="$(git branch --show-current)"' in block
+    assert 'handoff="$RUNNER_TEMP/aios-verified-commit.json"' in block
+    assert '["target_ref"]' in block and '["commit_oid"]' in block
     assert 'branch="$SOURCE_BRANCH"' not in block
     # F5: the exact current (candidate) branch is pushed by the hardened helper.
     assert 'trusted/scripts/ci_repair_push.py' in block
