@@ -916,7 +916,7 @@ def test_f3_2_prepare_pipe_setup_error_keeps_primary_and_reports_read_close(monk
 def test_f3_2_prepare_pipe_preserves_write_and_both_close_failures(monkeypatch):
     from adapters import bounded_process
 
-    real_pipe = os.pipe
+    real_close, real_pipe = os.close, os.pipe
     pipes, attempts, helper_calls = [], [], []
     real_helper = bounded_process._close_grant_fd_once
 
