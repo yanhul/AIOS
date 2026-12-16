@@ -84,11 +84,26 @@ def test_isolated_adapter_rejects_custom_command():
 
 
 @pytest.mark.skipif(not LINUX, reason="Linux UID check")
-def test_same_uid_workload_is_not_isolation():
+def test_same_uid_workload_is_not_isolation(monkeypatch):
+    # Exercise the same-UID guard without requiring this container UID to have
+    # a passwd entry. The production check must reject the resolved UID before
+    # any later identity, filesystem, or sudo checks are reached.
     import pwd
-    me = pwd.getpwuid(os.geteuid()).pw_name
-    with pytest.raises(IsolationError, match="root|own UID"):
-        WorkloadIsolation(workload_user=me, launcher=LAUNCHER, key_path="/nonexistent/key").verify()
+    from types import SimpleNamespace
+
+    current_uid = os.geteuid()
+    current_gid = os.getegid()
+    monkeypatch.setattr(
+        pwd,
+        "getpwnam",
+        lambda _name: SimpleNamespace(pw_uid=current_uid, pw_gid=current_gid),
+    )
+    with pytest.raises(IsolationError, match="own UID"):
+        WorkloadIsolation(
+            workload_user="synthetic-same-uid",
+            launcher=LAUNCHER,
+            key_path="/nonexistent/key",
+        ).verify()
 
 
 def test_unsupported_platform_is_blocked(monkeypatch):
