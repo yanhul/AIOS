@@ -698,6 +698,12 @@ def test_f3_2_spawn_error_is_not_masked_by_grant_close_error(f32, monkeypatch):
 def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, monkeypatch):
     """The real close helper runs once; the injected OS close failure stays observable."""
     real_close, pipes, attempts = os.close, [], []
+    real_helper = f32.bp._close_grant_fd_once
+    helper_calls = []
+
+    def helper(fd, **kwargs):
+        helper_calls.append(fd)
+        return real_helper(fd, **kwargs)
 
     def pipe():
         pair = real_pipe()
@@ -715,6 +721,7 @@ def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, 
     grant = _grant(monkeypatch)
     f32.bp.child_process_environment({})
     monkeypatch.setattr(f32.bp, "child_process_environment", lambda *a, **k: dict(os.environ))
+    monkeypatch.setattr(f32.bp, "_close_grant_fd_once", helper)
     monkeypatch.setattr(f32.bp.os, "pipe", pipe)
     monkeypatch.setattr(f32.bp.os, "close", close)
     monkeypatch.setattr(f32.bp.subprocess, "Popen",
@@ -724,6 +731,7 @@ def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, 
             f32.run(provider_signing_grant=grant)
         read_fd, write_fd = pipes[0]
         assert attempts == [read_fd], "real grant close path must attempt exactly once"
+        assert helper_calls == [read_fd], "spawn-failure close must traverse the audited helper"
         assert info.value.grant_fd_close_status == "UNKNOWN"
         assert "injected close failure before release" in info.value.grant_fd_close_error
         assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
@@ -822,7 +830,12 @@ def test_f3_2_interrupt_transfers_grant_close_evidence_to_keyboard_interrupt(f32
 
 def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
     real_close, real_pipe = os.close, os.pipe
-    pipes, attempts = [], []
+    real_helper = f32.bp._close_grant_fd_once
+    pipes, attempts, helper_calls = [], [], []
+
+    def helper(fd, **kwargs):
+        helper_calls.append(fd)
+        return real_helper(fd, **kwargs)
 
     def pipe():
         pair = real_pipe()
@@ -840,6 +853,7 @@ def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
         raise RuntimeError("injected Popen failure")
 
     monkeypatch.setattr(f32.bp, "child_process_environment", lambda *a, **k: dict(os.environ))
+    monkeypatch.setattr(f32.bp, "_close_grant_fd_once", helper)
     monkeypatch.setattr(f32.bp.os, "pipe", pipe)
     monkeypatch.setattr(f32.bp.os, "close", close)
     monkeypatch.setattr(f32.bp.subprocess, "Popen", popen)
@@ -847,6 +861,7 @@ def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped(0)
     assert attempts == [pipes[0][0]]
+    assert helper_calls == [pipes[0][0]], "interrupt spawn cleanup must traverse the helper"
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected close failure after spawn exception" in info.value.grant_fd_close_error
     assert isinstance(info.value.__cause__, RuntimeError)
