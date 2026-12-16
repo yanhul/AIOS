@@ -51,6 +51,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import _thread
 import threading
 import time
@@ -554,27 +555,27 @@ def _attach_cleanup(exc: BaseException, cleanup: dict | None) -> None:
             pass
 
 
-def _grant_fd_identity(fd: int):
-    if os.name == "nt":
-        import msvcrt
-
-        return msvcrt.get_osfhandle(fd)
-    info = os.fstat(fd)
-    return info.st_dev, info.st_ino
-
-
 def _close_grant_fd(fd: int) -> None:
-    """Close the parent's grant end. If close() fails, retry once, but only when
-    ``fd`` is provably still this pipe: the number may already belong to another thread."""
-    identity = _grant_fd_identity(fd)
+    """Close the parent's grant end and report any error.
+
+    Only Linux retries (once) after an error, and only if ``fd`` still has the same
+    pipe inode: those numbers come from a counter, so a stranger's pipe that took
+    over the descriptor number does not match. The check and the second close are
+    not atomic; a mix-up would need another thread to close this private fd.
+    Windows handles and macOS pipe inodes can be recycled at once, so a retry there
+    could close a stranger's descriptor: the error is reported, nothing is retried.
+    """
+    before = os.fstat(fd) if sys.platform.startswith("linux") else None
     try:
         os.close(fd)
     except OSError:
-        try:
-            if _grant_fd_identity(fd) == identity:
-                os.close(fd)
-        except OSError:
-            pass
+        if before is not None:
+            try:
+                now = os.fstat(fd)
+                if (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino):
+                    os.close(fd)
+            except OSError:
+                pass
         raise
 
 
