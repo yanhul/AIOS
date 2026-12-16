@@ -708,18 +708,17 @@ def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, 
     def popen(*args, **kwargs):
         raise RuntimeError("injected spawn failure")
 
-    def close(fd):
-        if read_fds and fd == read_fds[0]:
-            attempts.append(fd)
-            raise OSError(5, "injected close failure before release")
-        return real_close(fd)
+    def close_once(fd):
+        attempts.append(fd)
+        raise OSError(5, "injected close failure before release")
 
     grant = _grant(monkeypatch)
     f32.bp.child_process_environment({})
     monkeypatch.setattr(f32.bp, "child_process_environment", lambda *a, **k: dict(os.environ))
     monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
     monkeypatch.setattr(f32.bp.subprocess, "Popen", popen)
-    monkeypatch.setattr(f32.bp.os, "close", close)
+    # Patch the narrow seam, not os.close: f32.bp.os is the process-global os module.
+    monkeypatch.setattr(f32.bp, "_close_grant_fd_once", close_once)
     try:
         with pytest.raises(RuntimeError, match="injected spawn failure") as info:
             f32.run(provider_signing_grant=grant)
