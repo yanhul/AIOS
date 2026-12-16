@@ -378,6 +378,34 @@ _MAX_GRANT_BYTES = 4096
 SPAWN_LOCK = threading.Lock()
 
 
+def _close_grant_fd_once(fd: int) -> None:
+    """Close a grant descriptor exactly once.
+
+    Retrying close() after an error is unsafe: on several supported kernels the
+    descriptor may already have been released and its number reused. Therefore
+    an error is reported as UNKNOWN; callers must not retry or probe the number.
+    """
+    try:
+        os.close(fd)
+    except OSError as exc:
+        try:
+            exc.grant_fd_close_status = "UNKNOWN"  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        raise
+
+
+def _record_grant_fd_close_failure(primary: BaseException, close_error: OSError) -> None:
+    """Preserve a spawn failure while making the failed FD cleanup observable."""
+    detail = f"{type(close_error).__name__}: {close_error}; descriptor state UNKNOWN; close not retried"
+    try:
+        primary.grant_fd_close_status = "UNKNOWN"  # type: ignore[attr-defined]
+        primary.grant_fd_close_error = detail  # type: ignore[attr-defined]
+        primary.add_note(f"grant FD cleanup failed: {detail}")
+    except (AttributeError, TypeError):
+        pass
+
+
 def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
     """Fill a pipe with the grant and arrange for only its read end to reach the child."""
     if len(payload) > _MAX_GRANT_BYTES:
@@ -590,17 +618,19 @@ def _run_owned(command, *, input, timeout, max_stdout_bytes, max_stderr_bytes, c
                     shell=False,
                     **popen_extra,
                 )
-            except BaseException:
+            except BaseException as spawn_error:
                 if grant_read_fd is not None:
                     try:
-                        os.close(grant_read_fd)
-                    except OSError:
-                        pass  # the spawn error is the one to report
+                        _close_grant_fd_once(grant_read_fd)
+                    except OSError as close_error:
+                        # Keep the spawn failure primary, but never silently discard
+                        # evidence that the parent-side grant descriptor may remain open.
+                        _record_grant_fd_close_failure(spawn_error, close_error)
                 raise
             if grant_read_fd is not None:
-                # Never retried: the OS releases the descriptor even when close()
-                # reports an error, so its number may already belong to another thread.
-                os.close(grant_read_fd)
+                # One attempt only. On error the outer handler kills/reaps the child;
+                # the descriptor state is UNKNOWN and must never be retried by number.
+                _close_grant_fd_once(grant_read_fd)
         if cancelled():
             raise _RunCancelled()  # Windows: the child is never resumed
         if job is not None:
