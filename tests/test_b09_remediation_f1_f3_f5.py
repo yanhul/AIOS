@@ -796,11 +796,14 @@ def test_f3_2_interrupt_transfers_grant_close_evidence_to_keyboard_interrupt(f32
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected close failure during interrupt" in info.value.grant_fd_close_error
     assert any("worker" in note and "UNKNOWN" in note for note in info.value.__notes__)
-    for fd in read_fds:
-        try:
-            real_close(fd)
-        except OSError:
-            pass
+    try:
+        os.fstat(read_fds[0])
+    finally:
+        for fd in read_fds:
+            try:
+                real_close(fd)
+            except OSError:
+                pass
 
 
 def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
@@ -832,20 +835,32 @@ def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
     assert attempts == [pipes[0][0]]
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected close failure after spawn exception" in info.value.grant_fd_close_error
+    assert isinstance(info.value.__cause__, RuntimeError)
+    assert str(info.value.__cause__) == "injected Popen failure"
+    assert any("worker operation also failed" in note and "injected Popen failure" in note
+               for note in info.value.__notes__)
     assert any("worker" in note for note in info.value.__notes__)
-    for pair in pipes:
-        for fd in pair:
-            try:
-                real_close(fd)
-            except OSError:
-                pass
+    try:
+        assert os.fstat(pipes[0][0])
+    finally:
+        for pair in pipes:
+            for fd in pair:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
 
 
 def test_f3_2_prepare_pipe_setup_error_keeps_primary_and_reports_read_close(monkeypatch):
     from adapters import bounded_process
 
     real_close, real_pipe, real_write = os.close, os.pipe, os.write
-    pipes, attempts = [], []
+    pipes, attempts, helper_calls = [], [], []
+    real_helper = bounded_process._close_grant_fd_once
+
+    def helper(fd, **kwargs):
+        helper_calls.append(fd)
+        return real_helper(fd, **kwargs)
 
     def pipe():
         pair = real_pipe()
@@ -861,6 +876,7 @@ def test_f3_2_prepare_pipe_setup_error_keeps_primary_and_reports_read_close(monk
             raise OSError(5, "injected read close failure")
         return real_close(fd)
 
+    monkeypatch.setattr(bounded_process, "_close_grant_fd_once", helper)
     monkeypatch.setattr(bounded_process.os, "pipe", pipe)
     monkeypatch.setattr(bounded_process.os, "write", write)
     monkeypatch.setattr(bounded_process.os, "close", close)
@@ -869,6 +885,7 @@ def test_f3_2_prepare_pipe_setup_error_keeps_primary_and_reports_read_close(monk
             bounded_process._prepare_grant_pipe(b"synthetic-secret", {})
         read_fd, write_fd = pipes[0]
         assert attempts == [read_fd]
+        assert helper_calls == [write_fd, read_fd], "every owned setup FD must use the close helper"
         assert info.value.grant_fd_close_status == "UNKNOWN"
         assert "injected read close failure" in info.value.grant_fd_close_error
         assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
@@ -878,6 +895,52 @@ def test_f3_2_prepare_pipe_setup_error_keeps_primary_and_reports_read_close(monk
             for fd in pair:
                 try:
                     real_close(fd)
+                except OSError:
+                    pass
+
+
+def test_f3_2_prepare_pipe_preserves_write_and_both_close_failures(monkeypatch):
+    from adapters import bounded_process
+
+    real_pipe = os.pipe
+    pipes, attempts, helper_calls = [], [], []
+    real_helper = bounded_process._close_grant_fd_once
+
+    def pipe():
+        pair = real_pipe()
+        pipes.append(pair)
+        return pair
+
+    def helper(fd, **kwargs):
+        helper_calls.append(fd)
+        return real_helper(fd, **kwargs)
+
+    def fail_write(fd, data):
+        raise RuntimeError("primary write failure")
+
+    def fail_both_closes(fd):
+        attempts.append(fd)
+        raise OSError(5, "close failure fd " + str(fd))
+
+    monkeypatch.setattr(bounded_process.os, "pipe", pipe)
+    monkeypatch.setattr(bounded_process.os, "write", fail_write)
+    monkeypatch.setattr(bounded_process, "_close_grant_fd_once", helper)
+    monkeypatch.setattr(bounded_process.os, "close", fail_both_closes)
+    try:
+        with pytest.raises(RuntimeError, match="primary write failure") as info:
+            bounded_process._prepare_grant_pipe(b"synthetic-secret", {})
+        read_fd, write_fd = pipes[0]
+        assert attempts == [write_fd, read_fd]
+        assert helper_calls == [write_fd, read_fd]
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        detail = info.value.grant_fd_close_error
+        assert f"close failure fd {write_fd}" in detail
+        assert f"close failure fd {read_fd}" in detail
+    finally:
+        for pair in pipes:
+            for fd in pair:
+                try:
+                    os.close(fd) if fd not in attempts else None
                 except OSError:
                     pass
 
@@ -1119,14 +1182,125 @@ def test_f3_2_windows_protected_grant_handle_is_noninheritable_before_close(f32,
         )
         assert flags.value & protect_from_close
     finally:
+        # The CRT fd number is ambiguous after _close reports failure. Never
+        # call os.close/real_close on it again; retire only the captured HANDLE.
         if handles:
             kernel32.SetHandleInformation(handles[0], protect_from_close, 0)
-        for fd in read_fds:
-            try:
-                real_close(fd)
-            except OSError:
-                if handles:
-                    kernel32.CloseHandle(handles[0])
+            assert kernel32.CloseHandle(handles[0]), "test-owned HANDLE cleanup failed"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows HANDLE semantics")
+def test_f3_2_windows_spawn_failure_clears_inheritance_before_single_close(monkeypatch):
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    from adapters import bounded_process as bp
+
+    real_close = os.close
+    handles, fds, attempts = [], [], []
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    k32.SetHandleInformation.restype = wintypes.BOOL
+    k32.GetHandleInformation.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetHandleInformation.restype = wintypes.BOOL
+    protect = 0x2
+
+    def close(fd):
+        if fds and fd == fds[0]:
+            attempts.append(fd)
+            h = msvcrt.get_osfhandle(fd)
+            handles.append(h)
+            assert os.get_handle_inheritable(h) is False, "spawn-failure path must clear inheritance"
+            assert k32.SetHandleInformation(h, protect, protect)
+        return real_close(fd)
+
+    def fail_spawn(*args, **kwargs):
+        raise RuntimeError("native spawn failure")
+
+    real_pipe = os.pipe
+    def track_pipe():
+        pair = real_pipe()
+        fds.append(pair[0])
+        return pair
+
+    grant = _grant(monkeypatch)
+    monkeypatch.setattr(bp.os, "pipe", track_pipe)
+    monkeypatch.setattr(bp.os, "close", close)
+    monkeypatch.setattr(bp.subprocess, "Popen", fail_spawn)
+    try:
+        with pytest.raises(RuntimeError, match="native spawn failure") as info:
+            bp.run_bounded([sys.executable, "-c", "pass"], provider_signing_grant=grant,
+                           timeout=5, max_stdout_bytes=64, max_stderr_bytes=64,
+                           cleanup_grace_seconds=1)
+        assert attempts == [fds[0]]
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        flags = wintypes.DWORD()
+        assert k32.GetHandleInformation(handles[0], ctypes.byref(flags))
+        assert flags.value & protect
+    finally:
+        if handles:
+            k32.SetHandleInformation(handles[0], protect, 0)
+            assert k32.CloseHandle(handles[0]), "test-owned HANDLE cleanup failed"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows HANDLE semantics")
+def test_f3_2_windows_inheritability_clear_error_is_reported(monkeypatch):
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    from adapters import bounded_process as bp
+
+    real_close, real_set = os.close, os.set_handle_inheritable
+    handles, fds, attempts = [], [], []
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    k32.SetHandleInformation.restype = wintypes.BOOL
+    k32.GetHandleInformation.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetHandleInformation.restype = wintypes.BOOL
+    protect = 0x2
+
+    def set_inheritable(handle, inheritable):
+        if not inheritable:
+            raise OSError(5, "injected inheritance clear failure")
+        return real_set(handle, inheritable)
+
+    def close(fd):
+        if fds and fd == fds[0]:
+            attempts.append(fd)
+            h = msvcrt.get_osfhandle(fd)
+            handles.append(h)
+            assert k32.SetHandleInformation(h, protect, protect)
+        return real_close(fd)
+
+    def fail_spawn(*args, **kwargs):
+        raise RuntimeError("spawn failed for inheritability test")
+
+    real_pipe = os.pipe
+    def track_pipe():
+        pair = real_pipe()
+        fds.append(pair[0])
+        return pair
+
+    grant = _grant(monkeypatch)
+    monkeypatch.setattr(bp.os, "pipe", track_pipe)
+    monkeypatch.setattr(bp.os, "set_handle_inheritable", set_inheritable)
+    monkeypatch.setattr(bp.os, "close", close)
+    monkeypatch.setattr(bp.subprocess, "Popen", fail_spawn)
+    try:
+        with pytest.raises(RuntimeError, match="spawn failed for inheritability test") as info:
+            bp.run_bounded([sys.executable, "-c", "pass"], provider_signing_grant=grant,
+                           timeout=5, max_stdout_bytes=64, max_stderr_bytes=64,
+                           cleanup_grace_seconds=1)
+        assert attempts == [fds[0]]
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        assert "injected inheritance clear failure" in info.value.grant_fd_close_error
+        flags = wintypes.DWORD()
+        assert k32.GetHandleInformation(handles[0], ctypes.byref(flags))
+        assert flags.value & protect
+    finally:
+        if handles:
+            k32.SetHandleInformation(handles[0], protect, 0)
+            assert k32.CloseHandle(handles[0]), "test-owned HANDLE cleanup failed"
 
 
 def test_f3_2_failed_grant_close_never_closes_a_reused_number(f32, monkeypatch):
