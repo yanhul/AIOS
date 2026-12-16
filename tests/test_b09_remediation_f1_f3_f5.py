@@ -724,7 +724,6 @@ def test_f3_2_worker_start_failure_spawns_nothing(f32, monkeypatch):
     f32.assert_reaped(0)
 
 
-@posix_only
 def test_f3_2_interrupt_inside_popen_kills_child(f32):
     f32.after_spawn = _interrupt  # child exists, Popen() has not returned to its caller
     with pytest.raises(KeyboardInterrupt) as info:
@@ -733,7 +732,6 @@ def test_f3_2_interrupt_inside_popen_kills_child(f32):
     assert info.value.cleanup["status"] in f32.bp.CLEANUP_STATUSES
 
 
-@posix_only
 def test_f3_2_interrupt_while_supervising_kills_child(f32):
     import threading
 
@@ -782,7 +780,6 @@ def test_f3_2_interrupts_during_cleanup_neither_hang_nor_abandon(f32, monkeypatc
     assert info.value.cleanup["pipes_closed"] is False
 
 
-@posix_only
 def test_f3_2_interrupt_before_worker_claims_spawns_nothing(f32, monkeypatch):
     import threading
 
@@ -805,53 +802,102 @@ def test_f3_2_interrupt_before_worker_claims_spawns_nothing(f32, monkeypatch):
     f32.assert_reaped(0)
 
 
-@pytest.mark.skipif(not LINUX, reason="only Linux can tell that the fd is still ours")
-def test_f3_2_grant_fd_is_reclaimed_when_close_fails_before_closing(f32, monkeypatch):
-    """close() raises and the fd is still open: retried once, the error still surfaces."""
-    real_close, grant_fds, calls, spawned = os.close, [], [], []
-    real_prepare = f32.bp._prepare_grant_pipe
+def test_f3_2_failed_grant_close_never_closes_a_reused_number(f32, monkeypatch):
+    """close() releases the fd, then reports an error; another thread takes the number at once."""
+    real_close, real_prepare, grant_fd, stranger = os.close, f32.bp._prepare_grant_pipe, [], []
 
     def prepare(*args):
         result = real_prepare(*args)
-        grant_fds.append(result[0])
+        grant_fd.append(result[0])
         return result
 
     def close(fd):
-        if spawned and fd == grant_fds[0]:
-            calls.append(fd)
-            if len(calls) == 1:
-                raise OSError(5, "injected failure before close")
         real_close(fd)
+        if grant_fd and fd == grant_fd[0] and not stranger:
+            stranger.append(os.dup2(keep[0], fd))
+            raise OSError(5, "injected failure after close")
 
-    f32.after_spawn = lambda: spawned.append(True)
+    keep = os.pipe()
     grant = _grant(monkeypatch)
     monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
     monkeypatch.setattr(f32.bp.os, "close", close)
-    with pytest.raises(OSError, match="injected failure before close"):
-        f32.run(provider_signing_grant=grant)
-    assert len(calls) == 2, "the still-open grant fd was not reclaimed"
-    f32.assert_reaped()
+    try:
+        with pytest.raises(OSError, match="injected failure after close"):
+            f32.run(provider_signing_grant=grant)
+        assert stranger == grant_fd, "the test needs the number to be reused"
+        os.fstat(stranger[0])  # still open: it belongs to someone else
+        f32.assert_reaped()
+    finally:
+        for fd in (*stranger, *keep):
+            real_close(fd)
 
 
-def test_f3_2_grant_fd_retry_never_closes_a_reused_number(f32, monkeypatch):
-    """close() releases the fd, then fails, and the number is reused before the retry check."""
-    real_close, r, w = os.close, *os.pipe()
-    stranger = []
+_SIGNALLED = """
+import os, signal, subprocess, sys, time
+sys.path.insert(0, {root!r})
+from adapters import bounded_process as bp
+signal.signal(signal.SIGBREAK if os.name == "nt" else signal.SIGINT, signal.default_int_handler)
+phase, ready, procs = {phase!r}, {ready!r}, []
+def mark():
+    with open(ready, "w") as f:
+        f.write("1")
+    time.sleep(1.5)  # the signals arrive while the owner thread is inside this phase
+real_popen, real_kill = subprocess.Popen, bp.kill_process_tree
+def popen(command, *a, **k):
+    proc = real_popen(command, *a, **k)
+    if command[0] == sys.executable:
+        procs.append(proc)
+        if phase == "popen":
+            mark()
+    return proc
+def kill(*a):
+    if phase == "cleanup":
+        mark()
+    return real_kill(*a)
+real_supervise = bp._supervise
+def supervise(*a):
+    if phase == "supervise":
+        with open(ready, "w") as f:
+            f.write("1")
+    return real_supervise(*a)
+subprocess.Popen, bp.kill_process_tree, bp._supervise = popen, kill, supervise
+try:
+    bp.run_bounded([sys.executable, "-c", "import time; time.sleep({sleep})"], timeout=30,
+                   max_stdout_bytes=64, max_stderr_bytes=64)
+    outcome = "returned"
+except BaseException as exc:
+    outcome = type(exc).__name__ + " " + str((getattr(exc, "cleanup", None) or {{}}).get("status"))
+print(outcome, len(procs), procs[0].returncode is not None, bp.SPAWN_LOCK.locked())
+"""
 
-    def close(fd):
-        real_close(fd)
-        if not stranger:
-            other_r, other_w = os.pipe()
-            stranger.append((other_r, other_w))
-            assert other_r == fd, "the test needs the number to be reused"
-            raise OSError(5, "injected failure after close")
 
-    monkeypatch.setattr(f32.bp.os, "close", close)
-    with pytest.raises(OSError, match="injected failure after close"):
-        f32.bp._close_grant_fd(r)
-    os.fstat(stranger[0][0])  # still open: it belongs to someone else
-    for fd in (*stranger[0], w):
-        real_close(fd)
+@pytest.mark.parametrize("phase,count", [("popen", 1), ("popen", 4), ("supervise", 1), ("cleanup", 1), ("cleanup", 4)])
+def test_f3_2_real_os_interrupt_from_another_process(tmp_path, phase, count):
+    """A real SIGINT (POSIX) or console CTRL_BREAK event (Windows), sent by this process."""
+    import signal
+
+    ready = tmp_path / "ready"
+    script = _SIGNALLED.format(root=str(ROOT), phase=phase, ready=str(ready), sleep=0.2 if phase == "cleanup" else 60)
+    nt = os.name == "nt"
+    proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if nt else 0)
+    try:
+        deadline = time.monotonic() + 30
+        while not (ready.exists() and ready.stat().st_size) and time.monotonic() < deadline:
+            assert proc.poll() is None, proc.communicate()
+            time.sleep(0.02)
+        for _ in range(count):
+            time.sleep(0.15)
+            proc.send_signal(signal.CTRL_BREAK_EVENT if nt else signal.SIGINT)
+        out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    expected = "CLEANUP_CONFIRMED" if nt or LINUX else "CLEANUP_"
+    assert proc.returncode == 0, err
+    assert out.startswith(f"KeyboardInterrupt {expected}"), out
+    assert out.split()[2:] == ["1", "True", "False"], out  # one child, reaped, lock free
 
 
 @pytest.mark.parametrize("count", [1, 2, 3, 4])
@@ -966,6 +1012,26 @@ def _open_descriptors():
     return count.value
 
 
+def _settled_growth(before):
+    """Growth once asynchronous releases (exiting threads, processes) are done. A leak never settles."""
+    deadline = time.monotonic() + 10
+    while (growth := _open_descriptors() - before) > 0 and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return growth
+
+
+def test_f3_2_descriptor_count_sees_a_single_leak():
+    """Positive control for the leak tests: one leaked pipe must be visible."""
+    before = _open_descriptors()
+    r, w = os.pipe()
+    try:
+        assert _open_descriptors() - before == 2
+    finally:
+        os.close(r)
+        os.close(w)
+    assert _settled_growth(before) <= 0
+
+
 @pytest.mark.parametrize("outcome", ["success", "timeout", "stdout_cap", "stderr_cap", "spawn_failure",
                                      "cleanup_failure", "supervise_failure", "interrupt"])
 def test_f3_2_no_descriptor_leak(f32, monkeypatch, outcome):
@@ -1035,11 +1101,7 @@ def test_f3_2_no_descriptor_leak(f32, monkeypatch, outcome):
     for _ in range(rounds):
         once()
     f32.procs.clear()
-    growth = _open_descriptors() - before
-    if os.name == "nt":  # unrelated runtime handles may move by a few; a leak adds one per round
-        assert growth < rounds
-    else:
-        assert growth == 0
+    assert _settled_growth(before) <= 0, "descriptors grew over {} runs".format(rounds)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="needs a real Job Object")
@@ -1079,21 +1141,6 @@ def test_f3_2_windows_native_resume_failure_after_real_assignment(f32, monkeypat
 
 @pytest.mark.skipif(os.name != "nt", reason="GetProcessHandleCount")
 def test_f3_2_windows_native_failures_do_not_leak_handles(f32, monkeypatch):
-    import ctypes
-    import gc
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-
-    def handles():
-        f32.procs.clear()
-        gc.collect()
-        count = wintypes.DWORD()
-        assert kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(count))
-        return count.value
-
     def fail(self, proc):
         raise RuntimeError("injected assign failure")
 
@@ -1105,10 +1152,12 @@ def test_f3_2_windows_native_failures_do_not_leak_handles(f32, monkeypatch):
 
     for _ in range(3):
         once()
-    before = handles()
+    f32.procs.clear()
+    before = _open_descriptors()
     for _ in range(15):
         once()
-    assert handles() - before < 15, "at least one handle leaks per failed spawn"
+    f32.procs.clear()
+    assert _settled_growth(before) <= 0
 
 
 @pytest.mark.skipif(os.name != "nt", reason="needs a real CREATE_SUSPENDED child and Job Object")

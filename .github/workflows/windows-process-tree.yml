@@ -76,3 +76,21 @@ jobs:
         run: python -m pip install pytest PyYAML cryptography
       - name: B09 isolation + remediation tests (macOS)
         run: python -m pytest -q -rs tests/test_b09_process_env_isolation.py tests/test_b09_remediation_f1_f3_f5.py tests/test_b09_f1_f3_f5_followup.py
+
+  linux:
+    # Same suites on the exact SHA; Linux is the only platform with the F1 boundary.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install test dependencies
+        run: python -m pip install pytest PyYAML cryptography
+      - name: B09 isolation + remediation + process-tree tests (Linux)
+        run: python -m pytest -q -rs --durations=5 tests/test_b09_process_env_isolation.py tests/test_b09_remediation_f1_f3_f5.py tests/test_b09_f1_f3_f5_followup.py tests/test_audit_f05_f06_closure.py tests/test_audit_p1_p2_hardening.py

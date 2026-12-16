@@ -51,7 +51,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import _thread
 import threading
 import time
@@ -555,30 +554,6 @@ def _attach_cleanup(exc: BaseException, cleanup: dict | None) -> None:
             pass
 
 
-def _close_grant_fd(fd: int) -> None:
-    """Close the parent's grant end and report any error.
-
-    Only Linux retries (once) after an error, and only if ``fd`` still has the same
-    pipe inode: those numbers come from a counter, so a stranger's pipe that took
-    over the descriptor number does not match. The check and the second close are
-    not atomic; a mix-up would need another thread to close this private fd.
-    Windows handles and macOS pipe inodes can be recycled at once, so a retry there
-    could close a stranger's descriptor: the error is reported, nothing is retried.
-    """
-    before = os.fstat(fd) if sys.platform.startswith("linux") else None
-    try:
-        os.close(fd)
-    except OSError:
-        if before is not None:
-            try:
-                now = os.fstat(fd)
-                if (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino):
-                    os.close(fd)
-            except OSError:
-                pass
-        raise
-
-
 def _kill_spawned(proc: subprocess.Popen, job: _WindowsJob | None, grace: float) -> dict:
     """Kill a child that may still be suspended and outside the job (Windows)."""
     if os.name == "nt":
@@ -618,12 +593,14 @@ def _run_owned(command, *, input, timeout, max_stdout_bytes, max_stderr_bytes, c
             except BaseException:
                 if grant_read_fd is not None:
                     try:
-                        _close_grant_fd(grant_read_fd)
+                        os.close(grant_read_fd)
                     except OSError:
                         pass  # the spawn error is the one to report
                 raise
             if grant_read_fd is not None:
-                _close_grant_fd(grant_read_fd)
+                # Never retried: the OS releases the descriptor even when close()
+                # reports an error, so its number may already belong to another thread.
+                os.close(grant_read_fd)
         if cancelled():
             raise _RunCancelled()  # Windows: the child is never resumed
         if job is not None:
