@@ -694,7 +694,7 @@ def test_f3_2_spawn_error_is_not_masked_by_grant_close_error(f32, monkeypatch):
         f32.run(provider_signing_grant=grant)
 
 
-@pytest.mark.parametrize("fail_at", [1, 2, 3])
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4])  # owner, stdout, stderr, stdin
 def test_f3_2_thread_start_failure_kills_child(f32, monkeypatch, fail_at):
     import threading
 
@@ -709,8 +709,9 @@ def test_f3_2_thread_start_failure_kills_child(f32, monkeypatch, fail_at):
     monkeypatch.setattr(threading.Thread, "start", start)
     with pytest.raises(RuntimeError, match="can't start new thread") as info:
         f32.run(input=b"x")
-    f32.assert_reaped()
-    assert info.value.cleanup["direct_child_exited"] is True
+    f32.assert_reaped(0 if fail_at == 1 else 1)
+    if fail_at > 1:
+        assert info.value.cleanup["direct_child_exited"] is True
 
 
 def test_f3_2_worker_start_failure_spawns_nothing(f32, monkeypatch):
@@ -748,9 +749,11 @@ def test_f3_2_interrupt_while_supervising_kills_child(f32):
 
 
 @posix_only
-@pytest.mark.parametrize("interrupts", [1, 3])
-def test_f3_2_interrupts_during_cleanup_neither_hang_nor_abandon(f32, monkeypatch, interrupts):
+@pytest.mark.parametrize("interrupts", [1, 2, 3, 4])
+def test_f3_2_interrupts_during_cleanup_neither_hang_nor_abandon(f32, monkeypatch, tmp_path, interrupts):
     """An escaped descendant holds stdout while SIGINT lands inside the cleanup."""
+    import threading
+
     real_cleanup = f32.bp._posix_cleanup
 
     def cleanup(proc, grace):
@@ -760,13 +763,21 @@ def test_f3_2_interrupts_during_cleanup_neither_hang_nor_abandon(f32, monkeypatc
         return real_cleanup(proc, grace)
 
     monkeypatch.setattr(f32.bp, "_posix_cleanup", cleanup)
+    escaped = tmp_path / "escaped"
     code = ("import subprocess, sys, time\n"
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'], start_new_session=True)\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)\n"
+            f"open({str(escaped)!r}, 'w').write(str(p.pid))\n"
             "time.sleep(0.3)\n")
     began = time.monotonic()
     with pytest.raises(KeyboardInterrupt) as info:
         f32.run(code)
-    assert time.monotonic() - began < 8, "cleanup blocked on a pipe held by a foreign process"
+    elapsed = time.monotonic() - began
+    # Release the pipe now: otherwise its fds close later, under another test's fd count.
+    os.kill(int(escaped.read_text()), 9)
+    for thread in threading.enumerate():
+        if "_reader" in thread.name:
+            thread.join(10)
+    assert elapsed < 8, "cleanup blocked on a pipe held by a foreign process"
     f32.assert_reaped()
     assert info.value.cleanup["pipes_closed"] is False
 
@@ -788,7 +799,220 @@ def test_f3_2_interrupt_before_worker_claims_spawns_nothing(f32, monkeypatch):
     worker = threading.Thread(target=late[0])  # the worker is scheduled only now
     worker.start()
     worker.join(10)
+    for thread in threading.enumerate():
+        if thread.name == "bounded-process-owner":
+            thread.join(10)
     f32.assert_reaped(0)
+
+
+def test_f3_2_grant_fd_is_reclaimed_when_close_fails_before_closing(f32, monkeypatch):
+    """close() raises and the fd is still open: retried once, the error still surfaces."""
+    real_close, grant_fds, calls, spawned = os.close, [], [], []
+    real_prepare = f32.bp._prepare_grant_pipe
+
+    def prepare(*args):
+        result = real_prepare(*args)
+        grant_fds.append(result[0])
+        return result
+
+    def close(fd):
+        if spawned and fd == grant_fds[0]:
+            calls.append(fd)
+            if len(calls) == 1:
+                raise OSError(5, "injected failure before close")
+        real_close(fd)
+
+    f32.after_spawn = lambda: spawned.append(True)
+    grant = _grant(monkeypatch)
+    monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    with pytest.raises(OSError, match="injected failure before close"):
+        f32.run(provider_signing_grant=grant)
+    assert len(calls) == 2, "the still-open grant fd was not reclaimed"
+    f32.assert_reaped()
+
+
+@posix_only
+def test_f3_2_grant_fd_retry_never_closes_a_reused_number(f32, monkeypatch):
+    """close() releases the fd, then fails, and the number is reused before the retry check."""
+    real_close, r, w = os.close, *os.pipe()
+    stranger = []
+
+    def close(fd):
+        real_close(fd)
+        if not stranger:
+            other_r, other_w = os.pipe()
+            stranger.append((other_r, other_w))
+            assert other_r == fd, "the test needs the number to be reused"
+            raise OSError(5, "injected failure after close")
+
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    with pytest.raises(OSError, match="injected failure after close"):
+        f32.bp._close_grant_fd(r)
+    os.fstat(stranger[0][0])  # still open: it belongs to someone else
+    for fd in (*stranger[0], w):
+        real_close(fd)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_f3_2_interrupts_in_the_callers_wait_keep_the_first_one(f32, monkeypatch, count):
+    import _thread
+
+    real_allocate, raised = _thread.allocate_lock, []
+
+    class Gate:
+        def __init__(self):
+            self.real, self.waits = real_allocate(), 0
+
+        def acquire(self, *args, **kwargs):
+            if kwargs.get("timeout") is not None:
+                self.waits += 1
+                if f32.procs and len(raised) < count:
+                    raised.append(KeyboardInterrupt(f"wait interrupt {len(raised) + 1}"))
+                    raise raised[-1]
+            return self.real.acquire(*args, **kwargs)
+
+        def release(self):
+            self.real.release()
+
+    monkeypatch.setattr(f32.bp, "_thread", type("T", (), {
+        "allocate_lock": staticmethod(Gate), "start_new_thread": staticmethod(_thread.start_new_thread)}))
+    with pytest.raises(KeyboardInterrupt) as info:
+        f32.run()
+    assert len(raised) == count and info.value is raised[0]
+    f32.assert_reaped()
+    assert info.value.cleanup["direct_child_exited"] is True
+    assert not f32.bp.SPAWN_LOCK.locked()
+
+
+@posix_only
+@pytest.mark.parametrize("daemon", [True, False])
+def test_f3_2_interpreter_exit_does_not_abandon_the_child(tmp_path, daemon):
+    """The main thread returns while another thread is still inside run_bounded()."""
+    pid_file = tmp_path / "pid"
+    child = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(40)"
+    script = textwrap.dedent(f"""
+        import os, sys, threading, time
+        sys.path.insert(0, {str(ROOT)!r})
+        from adapters.bounded_process import run_bounded
+        def call():
+            try:
+                run_bounded([sys.executable, "-c", {child!r}], timeout={20 if daemon else 3},
+                            max_stdout_bytes=64, max_stderr_bytes=64)
+            except Exception as exc:
+                print(type(exc).__name__)
+        threading.Thread(target=call, daemon={daemon}).start()
+        while not (os.path.exists({str(pid_file)!r}) and os.path.getsize({str(pid_file)!r})):
+            time.sleep(0.02)
+    """)
+    began = time.monotonic()
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    elapsed = time.monotonic() - began
+    assert proc.returncode == 0, proc.stderr
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+    if daemon:
+        assert elapsed < 12, "exit must cancel the run, not wait for its timeout"
+    else:
+        assert proc.stdout.strip() == "TimeoutExpired"  # a live caller keeps its full timeout
+
+
+@pytest.mark.skipif(not LINUX, reason="/proc/self/fd")
+def test_f3_2_no_fd_leak_on_any_outcome(f32, monkeypatch):
+    import gc
+
+    def outcomes():
+        f32.run("print(1)", provider_signing_grant=_grant(monkeypatch))
+        with pytest.raises(subprocess.TimeoutExpired):
+            f32.run(timeout=0.2, provider_signing_grant=_grant(monkeypatch))
+        with pytest.raises(f32.bp.OutputLimitExceeded):
+            f32.run("print('x' * 100000)", input=b"y")
+        with pytest.raises(OSError):
+            f32.bp.run_bounded(["/does/not/exist"], timeout=5, max_stdout_bytes=9, max_stderr_bytes=9,
+                               provider_signing_grant=_grant(monkeypatch))
+        with monkeypatch.context() as patch:
+            patch.setattr(f32.bp, "_supervise", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+            with pytest.raises(RuntimeError, match="boom"):
+                f32.run(provider_signing_grant=_grant(monkeypatch))
+
+    outcomes()
+    f32.procs.clear()
+    gc.collect()
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(3):
+        outcomes()
+    f32.procs.clear()
+    gc.collect()
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs a real Job Object")
+def test_f3_2_windows_native_resume_failure_after_real_assignment(f32, monkeypatch, tmp_path):
+    """AssignProcessToJobObject is real and succeeds; only NtResumeProcess fails."""
+    import types
+
+    real_init, real_close, jobs, active = f32.bp._WindowsJob.__init__, f32.bp._WindowsJob.close, [], []
+
+    def init(self):
+        real_init(self)
+        jobs.append(self)
+
+        def refuse(handle):
+            active.append(self.active_processes())
+            return -1073741823  # STATUS_UNSUCCESSFUL
+
+        self.ntdll = types.SimpleNamespace(NtResumeProcess=refuse)
+
+    closed = []
+
+    def close(self):
+        closed.append(bool(self.handle))
+        real_close(self)
+
+    monkeypatch.setattr(f32.bp._WindowsJob, "__init__", init)
+    monkeypatch.setattr(f32.bp._WindowsJob, "close", close)
+    marker = tmp_path / "ran"
+    with pytest.raises(f32.bp.ProcessCleanupError, match="NtResumeProcess failed") as info:
+        f32.run(f"open({str(marker)!r}, 'w').close(); import time; time.sleep(60)")
+    assert active == [1], "the suspended child must really be inside the job"
+    f32.assert_reaped()
+    assert not marker.exists(), "the child ran although it was never resumed"
+    assert closed == [True] and jobs[0].handle is None
+    assert info.value.cleanup["status"] == f32.bp.CLEANUP_UNKNOWN
+
+
+@pytest.mark.skipif(os.name != "nt", reason="GetProcessHandleCount")
+def test_f3_2_windows_native_failures_do_not_leak_handles(f32, monkeypatch):
+    import ctypes
+    import gc
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+
+    def handles():
+        f32.procs.clear()
+        gc.collect()
+        count = wintypes.DWORD()
+        assert kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(count))
+        return count.value
+
+    def fail(self, proc):
+        raise RuntimeError("injected assign failure")
+
+    monkeypatch.setattr(f32.bp._WindowsJob, "assign_and_resume", fail)
+
+    def once():
+        with pytest.raises(RuntimeError, match="injected assign failure"):
+            f32.run(provider_signing_grant=_grant(monkeypatch))
+
+    for _ in range(3):
+        once()
+    before = handles()
+    for _ in range(15):
+        once()
+    assert handles() - before < 15, "at least one handle leaks per failed spawn"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="needs a real CREATE_SUSPENDED child and Job Object")

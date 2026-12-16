@@ -37,6 +37,12 @@ child from its owner. The caller only requests cancellation, waits for the
 worker, then re-raises the first interrupt with ``.cleanup`` attached. An
 interrupt therefore waits for a blocked ``Popen`` (or ``SPAWN_LOCK``) to return.
 If a second interrupt escapes that wait, the worker still finishes the cleanup.
+
+The worker is a non-daemon thread even for a daemon caller, so a normal
+interpreter exit waits for it; a run whose daemon caller is gone is cancelled
+instead of being kept until its timeout. Hard termination of this process
+(SIGKILL, default SIGTERM, ``os._exit``) runs no cleanup: on Windows the Job
+Object still kills the tree, on POSIX the child survives.
 """
 
 from __future__ import annotations
@@ -87,7 +93,8 @@ class ProcessCleanupError(RuntimeError):
 
 
 class _RunCancelled(Exception):
-    """Internal: the caller was interrupted; the caller raises its own exception."""
+    """Internal: the caller was interrupted (it raises its own exception instead),
+    or the interpreter is exiting under a daemon caller."""
 
 
 def describe_cleanup(cleanup: dict | None) -> str:
@@ -473,16 +480,30 @@ def run_bounded(
                    "result": None, "error": None, "cleanup": None}
     gate = _thread.allocate_lock()
     gate.acquire()
+    daemon_caller = threading.current_thread().daemon
 
-    def _lifecycle() -> None:
+    def _cancelled() -> bool:
+        # At interpreter exit a daemon caller is frozen and nobody reads the result.
+        return state["cancelled"] or (daemon_caller and not threading.main_thread().is_alive())
+
+    def _launch() -> None:
+        # Runs on a bare thread, which no interrupt can reach, so Thread.start() is safe here.
         state["claimed"] = True  # before reading "cancelled": see the wait loop
         try:
-            if not state["cancelled"]:
+            threading.Thread(target=_lifecycle, name="bounded-process-owner", daemon=False).start()
+        except BaseException as exc:
+            state["error"] = exc
+            state["done"] = True
+            gate.release()
+
+    def _lifecycle() -> None:
+        try:
+            if not _cancelled():
                 result = _run_owned(
                     command, input=input, timeout=timeout, max_stdout_bytes=max_stdout_bytes,
                     max_stderr_bytes=max_stderr_bytes, cwd=cwd, child_env=child_env,
                     grant_payload=grant_payload, grace=cleanup_grace_seconds,
-                    cancelled=lambda: state["cancelled"])
+                    cancelled=_cancelled)
                 state["cleanup"] = getattr(result, "cleanup", None)
                 state["result"] = result
         except BaseException as exc:
@@ -499,7 +520,7 @@ def run_bounded(
             try:
                 if not started:
                     started = True
-                    _thread.start_new_thread(_lifecycle, ())
+                    _thread.start_new_thread(_launch, ())
                 while not state["done"]:
                     gate.acquire(timeout=0.05)  # bounded: Windows cannot interrupt a lock wait
                 break
@@ -508,7 +529,7 @@ def run_bounded(
                 if interrupt is None:
                     interrupt = exc
                 if not state["claimed"]:
-                    break  # no child exists, and a late worker sees "cancelled" and spawns none
+                    break  # no child exists, and a late launch sees "cancelled" and spawns none
     finally:
         state["cancelled"] = True
 
@@ -531,6 +552,30 @@ def _attach_cleanup(exc: BaseException, cleanup: dict | None) -> None:
             exc.cleanup = cleanup  # type: ignore[attr-defined]
         except AttributeError:
             pass
+
+
+def _grant_fd_identity(fd: int):
+    if os.name == "nt":
+        import msvcrt
+
+        return msvcrt.get_osfhandle(fd)
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
+def _close_grant_fd(fd: int) -> None:
+    """Close the parent's grant end. If close() fails, retry once, but only when
+    ``fd`` is provably still this pipe: the number may already belong to another thread."""
+    identity = _grant_fd_identity(fd)
+    try:
+        os.close(fd)
+    except OSError:
+        try:
+            if _grant_fd_identity(fd) == identity:
+                os.close(fd)
+        except OSError:
+            pass
+        raise
 
 
 def _kill_spawned(proc: subprocess.Popen, job: _WindowsJob | None, grace: float) -> dict:
@@ -572,12 +617,12 @@ def _run_owned(command, *, input, timeout, max_stdout_bytes, max_stderr_bytes, c
             except BaseException:
                 if grant_read_fd is not None:
                     try:
-                        os.close(grant_read_fd)
+                        _close_grant_fd(grant_read_fd)
                     except OSError:
                         pass  # the spawn error is the one to report
                 raise
             if grant_read_fd is not None:
-                os.close(grant_read_fd)
+                _close_grant_fd(grant_read_fd)
         if cancelled():
             raise _RunCancelled()  # Windows: the child is never resumed
         if job is not None:
