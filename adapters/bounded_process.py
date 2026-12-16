@@ -37,7 +37,8 @@ retried or probed. This applies during pipe setup, spawn failure, and successful
 spawn. If another exception is already primary, close failure metadata and a note
 are attached without replacing that exception. A caller interrupt also receives
 the worker's grant-close evidence and the worker's original exception as its
-``__cause__`` before it is re-raised. ``UNKNOWN`` is not a claim that the
+``__cause__`` before it is re-raised, including when ``Popen`` and descriptor
+cleanup both fail. ``UNKNOWN`` is not a claim that the
 descriptor was released. The process-tree ``cleanup.status`` is a separate
 dimension: ``CLEANUP_CONFIRMED`` confirms only the process-tree scope recorded
 there and never confirms grant-FD release. On Windows, the grant read handle is
