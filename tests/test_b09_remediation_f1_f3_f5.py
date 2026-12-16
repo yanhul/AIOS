@@ -545,7 +545,8 @@ def test_f3_windows_native_handle_invalidated_on_startupinfo_failure(monkeypatch
     with pytest.raises(OSError, match="injected STARTUPINFO failure"):
         bounded_process._prepare_grant_pipe(b'{"provider-a":"secret"}', {})
 
-    assert len(captured_handles) == 1
+    assert len(captured_handles) == 2
+    assert captured_handles[0] == captured_handles[1]
     handle = captured_handles[0]
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetHandleInformation.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
