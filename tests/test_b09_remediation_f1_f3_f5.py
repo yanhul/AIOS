@@ -700,8 +700,10 @@ def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, 
 
     real_close, read_fds, attempts = os.close, [], []
 
+    real_prepare = bounded_process._prepare_grant_pipe
+
     def prepare(*args):
-        result = bounded_process._prepare_grant_pipe(*args)
+        result = real_prepare(*args)
         read_fds.append(result[0])
         return result
 
