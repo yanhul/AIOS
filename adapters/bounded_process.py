@@ -30,6 +30,22 @@ error (timeout / output overflow) is always the exception raised; cleanup
 status never replaces it. A normal exit whose cleanup is not confirmed raises
 ``ProcessCleanupError`` (fail closed).
 
+Grant descriptor close contract (F3-2): each parent-side grant descriptor is
+closed at most once. A close error is reported as ``grant_fd_close_status=UNKNOWN``;
+the OS may or may not have released the descriptor, so its numeric value is never
+retried or probed. This applies during pipe setup, spawn failure, and successful
+spawn. If another exception is already primary, close failure metadata and a note
+are attached without replacing that exception. A caller interrupt also receives
+the worker's grant-close evidence and the worker's original exception as its
+``__cause__`` before it is re-raised, including when ``Popen`` and descriptor
+cleanup both fail. ``UNKNOWN`` is not a claim that the
+descriptor was released. The process-tree ``cleanup.status`` is a separate
+dimension: ``CLEANUP_CONFIRMED`` confirms only the process-tree scope recorded
+there and never confirms grant-FD release. On Windows, the grant read handle is
+made inheritable only for the explicit child handle list and is made
+non-inheritable before the parent's single close attempt; if close fails, the
+underlying HANDLE may remain open and its state is UNKNOWN.
+
 Ownership (audit F3-2): one worker thread owns the child from before ``Popen``
 until it is killed and reaped. ``KeyboardInterrupt`` and other signal-handler
 exceptions are only ever raised in the main thread, so they cannot separate the
@@ -105,6 +121,10 @@ def describe_cleanup(cleanup: dict | None) -> str:
         text += f" survivors={cleanup['survivors']}"
     if cleanup.get("error"):
         text += f" error={cleanup['error']}"
+    if cleanup.get("grant_fd_close_status"):
+        text += f" grant_fd_close_status={cleanup['grant_fd_close_status']}"
+    if cleanup.get("grant_fd_close_error"):
+        text += f" grant_fd_close_error={cleanup['grant_fd_close_error']}"
     return text
 
 
@@ -378,23 +398,119 @@ _MAX_GRANT_BYTES = 4096
 SPAWN_LOCK = threading.Lock()
 
 
+def _grant_fd_close_detail(close_error: OSError) -> str:
+    return (f"{type(close_error).__name__}: {close_error}; "
+            "descriptor state UNKNOWN; close not retried")
+
+
+def _close_grant_fd_once(fd: int, *, clear_inheritability: bool = False) -> None:
+    """Optionally clear Windows inheritance, then make exactly one close attempt."""
+    inheritance_error = None
+    if clear_inheritability and os.name == "nt":
+        try:
+            import msvcrt
+
+            os.set_handle_inheritable(msvcrt.get_osfhandle(fd), False)
+        except Exception as exc:
+            # Still make the one close attempt. A successful close retires the
+            # resource; if close also fails, preserve both errors as UNKNOWN.
+            inheritance_error = exc
+    try:
+        os.close(fd)
+    except OSError as exc:
+        detail = _grant_fd_close_detail(exc)
+        if inheritance_error is not None:
+            detail += (f"; could not clear handle inheritance: "
+                       f"{type(inheritance_error).__name__}: {inheritance_error}")
+        try:
+            exc.grant_fd_close_status = "UNKNOWN"  # type: ignore[attr-defined]
+            exc.grant_fd_close_error = detail  # type: ignore[attr-defined]
+            exc.add_note(f"grant FD cleanup failed: {detail}")
+        except (AttributeError, TypeError):
+            pass
+        raise
+
+
+def _record_grant_fd_close_failure(primary: BaseException, close_error: OSError) -> None:
+    """Preserve an existing failure while attaching grant-FD close evidence."""
+    detail = getattr(close_error, "grant_fd_close_error", _grant_fd_close_detail(close_error))
+    try:
+        primary.grant_fd_close_status = "UNKNOWN"  # type: ignore[attr-defined]
+        previous = getattr(primary, "grant_fd_close_error", None)
+        primary.grant_fd_close_error = (f"{previous}; {detail}" if previous else detail)  # type: ignore[attr-defined]
+        primary.add_note(f"grant FD cleanup failed: {detail}")
+    except (AttributeError, TypeError):
+        pass
+
+
+def _attach_worker_error(target: BaseException, source: BaseException | None) -> None:
+    """Keep the worker's original failure diagnosable when the caller was interrupted."""
+    if source is None or source is target or isinstance(source, _RunCancelled):
+        return
+    if target.__cause__ is None:
+        target.__cause__ = source
+        target.__suppress_context__ = True
+    try:
+        target.add_note(
+            f"worker operation also failed: {type(source).__name__}: {source}"
+        )
+    except (AttributeError, TypeError):
+        pass
+
+
+def _attach_grant_fd_failure(target: BaseException, source: BaseException | None) -> None:
+    """Copy worker-side grant close evidence to the exception raised to the caller."""
+    if source is None or getattr(source, "grant_fd_close_status", None) != "UNKNOWN":
+        return
+    try:
+        target.grant_fd_close_status = "UNKNOWN"  # type: ignore[attr-defined]
+        detail = getattr(source, "grant_fd_close_error", "grant descriptor state UNKNOWN")
+        target.grant_fd_close_error = detail  # type: ignore[attr-defined]
+        target.add_note(f"grant FD cleanup failed in worker: {detail}")
+    except (AttributeError, TypeError):
+        pass
+
+
 def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
-    """Fill a pipe with the grant and arrange for only its read end to reach the child."""
+    """Fill the grant pipe; preserve setup errors and report every close failure."""
     if len(payload) > _MAX_GRANT_BYTES:
         raise ValueError("provider signing grant too large for one-shot pipe delivery")
     read_fd, write_fd = os.pipe()
+    read_inheritable = False
+
     try:
+        written = 0
+        while written < len(payload):
+            written += os.write(write_fd, payload[written:])
+    except BaseException as primary:
         try:
-            written = 0
-            while written < len(payload):
-                written += os.write(write_fd, payload[written:])
-        finally:
-            os.close(write_fd)
+            _close_grant_fd_once(write_fd)
+        except OSError as close_error:
+            _record_grant_fd_close_failure(primary, close_error)
+        try:
+            _close_grant_fd_once(read_fd)
+        except OSError as close_error:
+            _record_grant_fd_close_failure(primary, close_error)
+        raise
+    else:
+        try:
+            _close_grant_fd_once(write_fd)
+        except OSError as primary:
+            # The write end also contains the grant. Retire the read end once,
+            # but do not let its close error replace the first close failure.
+            try:
+                _close_grant_fd_once(read_fd)
+            except OSError as close_error:
+                _record_grant_fd_close_failure(primary, close_error)
+            raise
+
+    try:
         if os.name == "nt":
             import msvcrt
 
             handle = msvcrt.get_osfhandle(read_fd)
             os.set_handle_inheritable(handle, True)
+            read_inheritable = True
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.lpAttributeList = {"handle_list": [handle]}
             popen_extra["startupinfo"] = startupinfo
@@ -402,8 +518,11 @@ def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
             return read_fd, f"handle:{handle}"
         popen_extra["pass_fds"] = (read_fd,)
         return read_fd, str(read_fd)
-    except BaseException:
-        os.close(read_fd)
+    except BaseException as primary:
+        try:
+            _close_grant_fd_once(read_fd, clear_inheritability=read_inheritable)
+        except OSError as close_error:
+            _record_grant_fd_close_failure(primary, close_error)
         raise
 
 
@@ -538,6 +657,9 @@ def run_bounded(
     try:
         if interrupt is not None:
             _attach_cleanup(interrupt, state["cleanup"])
+            _attach_worker_error(interrupt, error)
+            _attach_grant_fd_failure(interrupt, error)
+            _attach_cleanup(interrupt, state["cleanup"])
             raise interrupt
         if error is not None:
             raise error
@@ -547,11 +669,20 @@ def run_bounded(
 
 
 def _attach_cleanup(exc: BaseException, cleanup: dict | None) -> None:
-    if cleanup is not None and getattr(exc, "cleanup", None) is None:
-        try:
-            exc.cleanup = cleanup  # type: ignore[attr-defined]
-        except AttributeError:
-            pass
+    if cleanup is not None:
+        # Process-tree status and grant-FD status are independent dimensions:
+        # CLEANUP_CONFIRMED never implies that an ambiguously closed FD was released.
+        if getattr(exc, "cleanup", None) is None:
+            try:
+                exc.cleanup = cleanup  # type: ignore[attr-defined]
+            except AttributeError:
+                pass
+        record = getattr(exc, "cleanup", None)
+        if isinstance(record, dict) and getattr(exc, "grant_fd_close_status", None) == "UNKNOWN":
+            record["grant_fd_close_status"] = "UNKNOWN"
+            detail = getattr(exc, "grant_fd_close_error", None)
+            if detail:
+                record["grant_fd_close_error"] = detail
 
 
 def _kill_spawned(proc: subprocess.Popen, job: _WindowsJob | None, grace: float) -> dict:
@@ -590,17 +721,19 @@ def _run_owned(command, *, input, timeout, max_stdout_bytes, max_stderr_bytes, c
                     shell=False,
                     **popen_extra,
                 )
-            except BaseException:
+            except BaseException as spawn_error:
                 if grant_read_fd is not None:
                     try:
-                        os.close(grant_read_fd)
-                    except OSError:
-                        pass  # the spawn error is the one to report
+                        _close_grant_fd_once(grant_read_fd, clear_inheritability=(os.name == "nt"))
+                    except OSError as close_error:
+                        # Keep the spawn failure primary, but never silently discard
+                        # evidence that the parent-side grant descriptor may remain open.
+                        _record_grant_fd_close_failure(spawn_error, close_error)
                 raise
             if grant_read_fd is not None:
-                # Never retried: the OS releases the descriptor even when close()
-                # reports an error, so its number may already belong to another thread.
-                os.close(grant_read_fd)
+                # One attempt only. On error the outer handler kills/reaps the child;
+                # the descriptor state is UNKNOWN and must never be retried by number.
+                _close_grant_fd_once(grant_read_fd, clear_inheritability=(os.name == "nt"))
         if cancelled():
             raise _RunCancelled()  # Windows: the child is never resumed
         if job is not None:
