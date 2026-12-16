@@ -737,71 +737,69 @@ def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, 
 
 
 def test_f3_2_successful_spawn_close_failure_is_annotated_and_child_reaped(f32, monkeypatch):
-    real_close, real_pipe = os.close, os.pipe
-    pipes, attempts = [], []
+    real_close, real_prepare = os.close, f32.bp._prepare_grant_pipe
+    read_fds, attempts = [], []
 
-    def pipe():
-        pair = real_pipe()
-        pipes.append(pair)
-        return pair
+    def prepare(*args, **kwargs):
+        result = real_prepare(*args, **kwargs)
+        read_fds.append(result[0])
+        return result
 
     def close(fd):
-        if pipes and fd == pipes[0][0]:
+        if read_fds and fd == read_fds[0]:
             attempts.append(fd)
             raise OSError(5, "injected post-spawn close failure")
         return real_close(fd)
 
-    monkeypatch.setattr(f32.bp.os, "pipe", pipe)
+    monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
     monkeypatch.setattr(f32.bp.os, "close", close)
     with pytest.raises(OSError, match="injected post-spawn close failure") as info:
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped()
-    assert attempts == [pipes[0][0]]
+    assert attempts == read_fds
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected post-spawn close failure" in info.value.grant_fd_close_error
     assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
     try:
-        os.fstat(pipes[0][0])
+        os.fstat(read_fds[0])
     finally:
-        for pair in pipes:
-            for fd in pair:
-                try:
-                    real_close(fd)
-                except OSError:
-                    pass
+        for fd in read_fds:
+            try:
+                real_close(fd)
+            except OSError:
+                pass
 
 
 def test_f3_2_interrupt_transfers_grant_close_evidence_to_keyboard_interrupt(f32, monkeypatch):
-    real_close, real_pipe = os.close, os.pipe
-    pipes, attempts = [], []
+    real_close, real_prepare = os.close, f32.bp._prepare_grant_pipe
+    read_fds, attempts = [], []
 
-    def pipe():
-        pair = real_pipe()
-        pipes.append(pair)
-        return pair
+    def prepare(*args, **kwargs):
+        result = real_prepare(*args, **kwargs)
+        read_fds.append(result[0])
+        return result
 
     def close(fd):
-        if pipes and fd == pipes[0][0]:
+        if read_fds and fd == read_fds[0]:
             attempts.append(fd)
             raise OSError(5, "injected close failure during interrupt")
         return real_close(fd)
 
     f32.after_spawn = _interrupt
-    monkeypatch.setattr(f32.bp.os, "pipe", pipe)
+    monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
     monkeypatch.setattr(f32.bp.os, "close", close)
     with pytest.raises(KeyboardInterrupt) as info:
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped()
-    assert attempts == [pipes[0][0]]
+    assert attempts == read_fds
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected close failure during interrupt" in info.value.grant_fd_close_error
     assert any("worker" in note and "UNKNOWN" in note for note in info.value.__notes__)
-    for pair in pipes:
-        for fd in pair:
-            try:
-                real_close(fd)
-            except OSError:
-                pass
+    for fd in read_fds:
+        try:
+            real_close(fd)
+        except OSError:
+            pass
 
 
 def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
