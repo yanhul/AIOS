@@ -694,6 +694,47 @@ def test_f3_2_spawn_error_is_not_masked_by_grant_close_error(f32, monkeypatch):
         f32.run(provider_signing_grant=grant)
 
 
+def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, monkeypatch):
+    """A pre-release close error remains UNKNOWN and is never retried by fd number."""
+    from adapters import bounded_process
+
+    real_close, read_fds, attempts = os.close, [], []
+
+    def prepare(*args):
+        result = bounded_process._prepare_grant_pipe(*args)
+        read_fds.append(result[0])
+        return result
+
+    def popen(*args, **kwargs):
+        raise RuntimeError("injected spawn failure")
+
+    def close(fd):
+        if read_fds and fd == read_fds[0]:
+            attempts.append(fd)
+            raise OSError(5, "injected close failure before release")
+        return real_close(fd)
+
+    grant = _grant(monkeypatch)
+    f32.bp.child_process_environment({})
+    monkeypatch.setattr(f32.bp, "child_process_environment", lambda *a, **k: dict(os.environ))
+    monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
+    monkeypatch.setattr(f32.bp.subprocess, "Popen", popen)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    try:
+        with pytest.raises(RuntimeError, match="injected spawn failure") as info:
+            f32.run(provider_signing_grant=grant)
+        assert attempts == read_fds, "grant descriptor close must be attempted exactly once"
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
+        os.fstat(read_fds[0])  # injected failure happened before release; test owns cleanup
+    finally:
+        for fd in read_fds:
+            try:
+                real_close(fd)
+            except OSError:
+                pass
+
+
 @pytest.mark.parametrize("fail_at", [1, 2, 3, 4])  # owner, stdout, stderr, stdin
 def test_f3_2_thread_start_failure_kills_child(f32, monkeypatch, fail_at):
     import threading
