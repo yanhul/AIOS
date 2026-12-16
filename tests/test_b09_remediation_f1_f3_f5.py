@@ -739,7 +739,12 @@ def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, 
 
 def test_f3_2_successful_spawn_close_failure_is_annotated_and_child_reaped(f32, monkeypatch):
     real_close, real_prepare = os.close, f32.bp._prepare_grant_pipe
-    read_fds, attempts = [], []
+    real_helper = f32.bp._close_grant_fd_once
+    read_fds, attempts, helper_calls = [], [], []
+
+    def helper(fd, **kwargs):
+        helper_calls.append(fd)
+        return real_helper(fd, **kwargs)
 
     def prepare(*args, **kwargs):
         result = real_prepare(*args, **kwargs)
@@ -753,11 +758,13 @@ def test_f3_2_successful_spawn_close_failure_is_annotated_and_child_reaped(f32, 
         return real_close(fd)
 
     monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
+    monkeypatch.setattr(f32.bp, "_close_grant_fd_once", helper)
     monkeypatch.setattr(f32.bp.os, "close", close)
     with pytest.raises(OSError, match="injected post-spawn close failure") as info:
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped()
     assert attempts == read_fds
+    assert helper_calls == read_fds, "grant close must traverse the audited helper"
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected post-spawn close failure" in info.value.grant_fd_close_error
     assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
@@ -773,7 +780,12 @@ def test_f3_2_successful_spawn_close_failure_is_annotated_and_child_reaped(f32, 
 
 def test_f3_2_interrupt_transfers_grant_close_evidence_to_keyboard_interrupt(f32, monkeypatch):
     real_close, real_prepare = os.close, f32.bp._prepare_grant_pipe
-    read_fds, attempts = [], []
+    real_helper = f32.bp._close_grant_fd_once
+    read_fds, attempts, helper_calls = [], [], []
+
+    def helper(fd, **kwargs):
+        helper_calls.append(fd)
+        return real_helper(fd, **kwargs)
 
     def prepare(*args, **kwargs):
         result = real_prepare(*args, **kwargs)
@@ -788,11 +800,13 @@ def test_f3_2_interrupt_transfers_grant_close_evidence_to_keyboard_interrupt(f32
 
     f32.after_spawn = _interrupt
     monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
+    monkeypatch.setattr(f32.bp, "_close_grant_fd_once", helper)
     monkeypatch.setattr(f32.bp.os, "close", close)
     with pytest.raises(KeyboardInterrupt) as info:
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped()
     assert attempts == read_fds
+    assert helper_calls == read_fds, "interrupt close must traverse the audited helper"
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected close failure during interrupt" in info.value.grant_fd_close_error
     assert any("worker" in note and "UNKNOWN" in note for note in info.value.__notes__)
@@ -937,10 +951,12 @@ def test_f3_2_prepare_pipe_preserves_write_and_both_close_failures(monkeypatch):
         assert f"close failure fd {write_fd}" in detail
         assert f"close failure fd {read_fd}" in detail
     finally:
+        # Both injected failures occur before the underlying close; this test
+        # still owns both descriptors and may retire them with the saved real close.
         for pair in pipes:
             for fd in pair:
                 try:
-                    os.close(fd) if fd not in attempts else None
+                    real_close(fd)
                 except OSError:
                     pass
 
@@ -949,7 +965,12 @@ def test_f3_2_prepare_pipe_write_close_error_is_unknown_without_retry(monkeypatc
     from adapters import bounded_process
 
     real_close, real_pipe = os.close, os.pipe
-    pipes, attempts = [], []
+    pipes, attempts, helper_calls = [], [], []
+    real_helper = bounded_process._close_grant_fd_once
+
+    def helper(fd, **kwargs):
+        helper_calls.append(fd)
+        return real_helper(fd, **kwargs)
 
     def pipe():
         pair = real_pipe()
@@ -962,6 +983,7 @@ def test_f3_2_prepare_pipe_write_close_error_is_unknown_without_retry(monkeypatc
             raise OSError(5, "injected write close failure")
         return real_close(fd)
 
+    monkeypatch.setattr(bounded_process, "_close_grant_fd_once", helper)
     monkeypatch.setattr(bounded_process.os, "pipe", pipe)
     monkeypatch.setattr(bounded_process.os, "close", close)
     try:
@@ -969,6 +991,7 @@ def test_f3_2_prepare_pipe_write_close_error_is_unknown_without_retry(monkeypatc
             bounded_process._prepare_grant_pipe(b"synthetic-secret", {})
         read_fd, write_fd = pipes[0]
         assert attempts == [write_fd]
+        assert helper_calls == [write_fd, read_fd], "both cleanup closes must traverse the helper"
         assert info.value.grant_fd_close_status == "UNKNOWN"
         assert "injected write close failure" in info.value.grant_fd_close_error
         with pytest.raises(OSError):
