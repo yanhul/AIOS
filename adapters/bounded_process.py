@@ -392,15 +392,15 @@ def _grant_fd_close_detail(close_error: OSError) -> str:
             "descriptor state UNKNOWN; close not retried")
 
 
-def _close_grant_fd_once(fd: int) -> None:
-    """Clear Windows inheritance, then make exactly one close attempt."""
+def _close_grant_fd_once(fd: int, *, clear_inheritability: bool = False) -> None:
+    """Optionally clear Windows inheritance, then make exactly one close attempt."""
     inheritance_error = None
-    if os.name == "nt":
+    if clear_inheritability and os.name == "nt":
         try:
             import msvcrt
 
             os.set_handle_inheritable(msvcrt.get_osfhandle(fd), False)
-        except OSError as exc:
+        except Exception as exc:
             # Still make the one close attempt. A successful close retires the
             # resource; if close also fails, preserve both errors as UNKNOWN.
             inheritance_error = exc
@@ -450,6 +450,7 @@ def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
     if len(payload) > _MAX_GRANT_BYTES:
         raise ValueError("provider signing grant too large for one-shot pipe delivery")
     read_fd, write_fd = os.pipe()
+    read_inheritable = False
 
     try:
         written = 0
@@ -483,6 +484,7 @@ def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
 
             handle = msvcrt.get_osfhandle(read_fd)
             os.set_handle_inheritable(handle, True)
+            read_inheritable = True
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.lpAttributeList = {"handle_list": [handle]}
             popen_extra["startupinfo"] = startupinfo
@@ -492,7 +494,7 @@ def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
         return read_fd, str(read_fd)
     except BaseException as primary:
         try:
-            _close_grant_fd_once(read_fd)
+            _close_grant_fd_once(read_fd, clear_inheritability=read_inheritable)
         except OSError as close_error:
             _record_grant_fd_close_failure(primary, close_error)
         raise
@@ -685,7 +687,7 @@ def _run_owned(command, *, input, timeout, max_stdout_bytes, max_stderr_bytes, c
             except BaseException as spawn_error:
                 if grant_read_fd is not None:
                     try:
-                        _close_grant_fd_once(grant_read_fd)
+                        _close_grant_fd_once(grant_read_fd, clear_inheritability=(os.name == "nt"))
                     except OSError as close_error:
                         # Keep the spawn failure primary, but never silently discard
                         # evidence that the parent-side grant descriptor may remain open.
@@ -694,7 +696,7 @@ def _run_owned(command, *, input, timeout, max_stdout_bytes, max_stderr_bytes, c
             if grant_read_fd is not None:
                 # One attempt only. On error the outer handler kills/reaps the child;
                 # the descriptor state is UNKNOWN and must never be retried by number.
-                _close_grant_fd_once(grant_read_fd)
+                _close_grant_fd_once(grant_read_fd, clear_inheritability=(os.name == "nt"))
         if cancelled():
             raise _RunCancelled()  # Windows: the child is never resumed
         if job is not None:
