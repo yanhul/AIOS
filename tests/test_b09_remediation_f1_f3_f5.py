@@ -1341,6 +1341,21 @@ def test_f3_2_windows_inheritability_clear_error_is_reported(monkeypatch):
             assert k32.CloseHandle(handles[0]), "test-owned HANDLE cleanup failed"
 
 
+def test_f3_2_cleanup_description_keeps_process_and_fd_status_separate():
+    from adapters import bounded_process as bp
+
+    error = RuntimeError("synthetic cleanup failure")
+    error.grant_fd_close_status = "UNKNOWN"
+    error.grant_fd_close_error = "synthetic descriptor close error"
+    cleanup = {"status": bp.CLEANUP_CONFIRMED, "survivors": [], "error": None}
+
+    bp._attach_cleanup(error, cleanup)
+    rendered = bp.describe_cleanup(error.cleanup)
+    assert "cleanup_status=CLEANUP_CONFIRMED" in rendered
+    assert "grant_fd_close_status=UNKNOWN" in rendered
+    assert "synthetic descriptor close error" in rendered
+
+
 def test_f3_2_failed_grant_close_never_closes_a_reused_number(f32, monkeypatch):
     """close() releases the fd, then reports an error; another thread takes the number at once."""
     real_close, real_prepare, grant_fd, stranger = os.close, f32.bp._prepare_grant_pipe, [], []
