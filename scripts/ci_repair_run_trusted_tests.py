@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+from core.git_safe import run_git
 from core.process_env import child_process_environment
 import sys
 import tarfile
@@ -107,18 +108,12 @@ def main() -> int:
         # Export only the trusted base tree, not a Git worktree. The test process
         # therefore has no .git pointer into the secret-bearing apply checkout.
         archive_path = temp_root / "base.tar"
-        git_env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(home),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_TERMINAL_PROMPT": "0",
-        }
-        base_tree = subprocess.run(["git", "rev-parse", f"{base}^{{tree}}"], cwd=repo_root, env=git_env,
-                                   text=True, capture_output=True, check=True).stdout.strip()
+        # F5: hardened Git (no system/global config, no hooks/fsmonitor,
+        # repository .git/config vetted against an allowlist).
+        base_tree = run_git(("rev-parse", f"{base}^{{tree}}"), cwd=repo_root, check=True).stdout.strip()
         with archive_path.open("wb") as archive_file:
-            subprocess.run(["git", "archive", "--format=tar", base], cwd=repo_root,
-                           env=git_env, stdout=archive_file, check=True)
+            run_git(("archive", "--format=tar", base), cwd=repo_root, stdout=archive_file,
+                    text=False, check=True)
         for target_root in (base_root, test_root):
             with tarfile.open(archive_path, "r:") as archive:
                 archive.extractall(target_root, filter="data")

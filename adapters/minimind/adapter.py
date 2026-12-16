@@ -17,6 +17,7 @@ from pathlib import Path
 
 if not __package__:  # run as a script (check_minimind_capability.py): make the repository's core importable
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.git_safe import GitConfigUntrusted, run_git
 from core.process_env import child_process_environment  # noqa: E402
 
 CAPABILITY = "minimind.model@1"
@@ -48,15 +49,10 @@ def sha256_file(path: Path) -> str:
 
 def git_head(root: Path) -> str | None:
     try:
-        value = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-            env=child_process_environment(),
-        ).strip()
+        proc = run_git(("rev-parse", "HEAD"), cwd=root, timeout=5)
+        value = proc.stdout.strip() if proc.returncode == 0 else ""
         return value or None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, GitConfigUntrusted):
         return None
 
 

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from adapters.bounded_process import OutputLimitExceeded, output_limit_error, run_bounded, timeout_error
+from core.process_env import child_process_environment
 from core.pcb_eda import (
     PcbEdaRequest,
     validate_kit_receipt,
@@ -185,7 +186,8 @@ def _read_receipt_at(dir_fd: int, name: str, max_bytes: int) -> dict:
 
 def run_kit(request: PcbEdaRequest, *, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
             max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
-            max_receipt_bytes: int = DEFAULT_MAX_RECEIPT_BYTES) -> tuple[int, dict]:
+            max_receipt_bytes: int = DEFAULT_MAX_RECEIPT_BYTES,
+            env_profile: str = "untrusted") -> tuple[int, dict]:
     request.validate()
     _require_dirfd_support()
     if not timeout_seconds or timeout_seconds <= 0:
@@ -211,13 +213,13 @@ def run_kit(request: PcbEdaRequest, *, timeout_seconds: float = DEFAULT_TIMEOUT_
     dir_fd, identity = _open_output_dir(request.output_dir, output_dir, input_dir, kit_root)
     try:
         return _run_bound(request, dir_fd, identity, kit_root, input_dir, output_dir,
-                          timeout_seconds, max_output_bytes, max_receipt_bytes)
+                          timeout_seconds, max_output_bytes, max_receipt_bytes, env_profile)
     finally:
         os.close(dir_fd)
 
 
 def _run_bound(request, dir_fd, identity, kit_root, input_dir, output_dir,
-               timeout_seconds, max_output_bytes, max_receipt_bytes):
+               timeout_seconds, max_output_bytes, max_receipt_bytes, env_profile="untrusted"):
     # Never accept a stale receipt from an earlier run as this run's result.
     for stale in RECEIPT_NAMES:
         _remove_stale(dir_fd, stale)
@@ -247,7 +249,9 @@ def _run_bound(request, dir_fd, identity, kit_root, input_dir, output_dir,
 
     try:
         proc = run_bounded(command, timeout=timeout_seconds,
-                           max_stdout_bytes=max_output_bytes, max_stderr_bytes=max_output_bytes)
+                           max_stdout_bytes=max_output_bytes, max_stderr_bytes=max_output_bytes,
+                           env=child_process_environment(profile=env_profile),
+                           env_profile=env_profile)
     except subprocess.TimeoutExpired as exc:
         raise timeout_error(f"Audit Kit timed out after {timeout_seconds}s", exc) from exc
     except OutputLimitExceeded as exc:

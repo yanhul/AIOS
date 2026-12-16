@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from core.git_safe import run_git
+from core.git_safe import ProposalEntry, commit_verified_tree, stage_approved
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
 from core.effect_authority import ProviderKeyring
 from core.repair_reconcile import reconcile_repair
@@ -14,9 +16,19 @@ from core.process_env import child_process_environment
 
 
 def git(*args: str) -> str:
-    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,
-                        env=child_process_environment())
+    p = run_git(args, check=True)
     return p.stdout.strip()
+
+
+def handoff_path() -> Path:
+    """Where the verified commit is handed to ci_repair_push.py (same job, separate process)."""
+    explicit = os.environ.get("AIOS_REPAIR_COMMIT_FILE")
+    if explicit:
+        return Path(explicit)
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if not runner_temp:  # never a shared, predictable path such as /tmp
+        raise SystemExit("BLOCKED: set AIOS_REPAIR_COMMIT_FILE or RUNNER_TEMP for the verified commit handoff")
+    return Path(runner_temp) / "aios-verified-commit.json"
 
 
 def atomic_write(target: Path, content: str) -> None:
@@ -39,6 +51,7 @@ PUBLISH_AUTHORITY_ENABLED = False  # Re-enable only after F3/F4/F6/F7 independen
 def main() -> int:
     if not PUBLISH_AUTHORITY_ENABLED:
         raise SystemExit("BLOCKED: autonomous repair publish authority is disabled pending F3/F4/F6/F7 closure")
+    handoff = handoff_path()  # fail closed before any repository change
     base = os.environ["AIOS_REPAIR_SHA"]
     run_id = int(os.environ["AIOS_REPAIR_RUN_ID"])
     repository = os.environ["GITHUB_REPOSITORY"]
@@ -85,12 +98,14 @@ def main() -> int:
 
     worker = AgentRepairWorker(Path("."), object())
     expected = set()
+    approved: dict[str, str] = {}
     for proposal in proposals:
         files = tuple(ProposedFile(x["path"], x["content"]) for x in proposal["files"])
         for item in files:
             target = worker._safe_path(item.path)
             atomic_write(target, item.content)
             expected.add(item.path)
+            approved[item.path] = item.content  # later attempts are cumulative: last one wins
 
     actual = set(git("diff", "--name-only").splitlines())
     if actual != expected:
@@ -116,9 +131,25 @@ def main() -> int:
     git("config", "user.name", "AIOS Repair Worker")
     git("config", "user.email", "aios-repair-worker@users.noreply.github.com")
     git("switch", "-c", branch)
-    git("add", "--", *sorted(expected))
-    git("commit", "-m", f"fix: autonomous repair for CI run {run_id}", "-m", f"AIOS-REPAIR-CYCLE: {cycle}")
-    print(json.dumps({"status": "PUBLISHED_CANDIDATE", "branch": branch,
+    # F5 v6: no worktree ``git add`` / unbound ``git commit``. The tree is built
+    # from the approved proposal bytes on top of the verified base, never from
+    # whatever the worktree holds now; the commit is bound to base + branch.
+    base_paths = set(git("ls-tree", "-r", "--name-only", base).splitlines())
+    changes = {
+        path: (ProposalEntry("replace", None, content.encode("utf-8"), mode_source="base")
+               if path in base_paths else ProposalEntry("create", "100644", content.encode("utf-8")))
+        for path, content in sorted(approved.items())
+    }
+    binding = stage_approved(Path.cwd(), changes, target_ref=f"refs/heads/{branch}", base_oid=base)
+    verified = commit_verified_tree(
+        Path.cwd(), binding,
+        f"fix: autonomous repair for CI run {run_id}\n\nAIOS-REPAIR-CYCLE: {cycle}\n")
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".aios-verified-commit-", dir=handoff.parent)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(verified.to_handoff(), fh)
+    os.replace(tmp_name, handoff)
+    print(json.dumps({"status": "PUBLISHED_CANDIDATE", "branch": branch, "commit": verified.commit_oid,
                       "reconciliation": reconciliation["status"], "paths": sorted(expected)}))
     return 0
 

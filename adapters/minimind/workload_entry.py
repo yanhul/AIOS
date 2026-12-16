@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives import serialization  # noqa: F401
 from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: F401
 
 import core.provider_ed25519  # noqa: F401
+from core.parent_hardening import ensure_parent_environ_confidential
 from adapters.minimind.contract import (
     MINIMIND_CAPABILITY,
     outcome_for_terminal_state,
@@ -77,6 +78,8 @@ def run_receipt_command(config: dict, raw: bytes, timeout: float) -> bytes:
                                       parent_uids=[int(os.environ["SUDO_UID"])] if
                                       os.environ.get("SUDO_UID", "").isdigit() else [])
     check_trusted_path(resolve_trusted_symlinks(SUDO, kind="sudo"), kind="sudo", executable=True, setuid=True)
+    # F1: every spawn passes the platform gate (non-Linux needs explicit risk acceptance).
+    ensure_parent_environ_confidential()
     listing = subprocess.run([SUDO, "-n", "-l"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
                              env=dict(_ENV), check=False)
     if listing.returncode != 0:

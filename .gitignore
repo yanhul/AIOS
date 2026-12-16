@@ -1,0 +1,4 @@
+
+# Python bytecode (accidentally committed in 602b758; removed in F5 review change set)
+__pycache__/
+*.pyc

@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from core.runtime import ProviderReceipt
+from core.provider_authority import ProviderSigningKeyGrant
+from core.process_env import child_process_environment
 
 from adapters.bounded_process import OutputLimitExceeded, output_limit_error, run_bounded, timeout_error
 
@@ -25,6 +27,8 @@ class SubprocessAdapter:
     max_output_bytes: int = 64 * 1024
     max_stderr_bytes: int = 64 * 1024
     max_input_bytes: int = 64 * 1024
+    env_profile: str = "untrusted"
+    signing_key_grant: ProviderSigningKeyGrant | None = None
 
     def execute(self, *, contract: dict, effect: dict, attempt_id: str) -> ProviderReceipt:
         if not self.name.strip():
@@ -44,6 +48,9 @@ class SubprocessAdapter:
         if len(request) > self.max_input_bytes:
             raise ValueError("provider request exceeds input limit")
 
+        if self.signing_key_grant is not None and self.signing_key_grant.provider != self.name:
+            raise PermissionError("provider signing grant does not match this adapter")
+
         try:
             completed = run_bounded(
                 list(self.command),
@@ -51,6 +58,9 @@ class SubprocessAdapter:
                 timeout=self.timeout_seconds,
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_stderr_bytes,
+                env=child_process_environment(profile=self.env_profile),
+                env_profile=self.env_profile,
+                provider_signing_grant=self.signing_key_grant,
             )
         except subprocess.TimeoutExpired as exc:
             raise timeout_error("provider timed out", exc) from exc

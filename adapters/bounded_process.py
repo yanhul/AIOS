@@ -33,6 +33,7 @@ status never replaces it. A normal exit whose cleanup is not confirmed raises
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -43,6 +44,9 @@ from typing import Mapping, Sequence
 _CHUNK = 64 * 1024
 
 from core.process_env import child_process_environment
+from core.provider_authority import (
+    PROVIDER_SIGNING_GRANT_FD_ENV, PROVIDER_SIGNING_KEYS_ENV, ProviderSigningKeyGrant,
+)
 
 CLEANUP_CONFIRMED = "CLEANUP_CONFIRMED"
 CLEANUP_UNKNOWN = "CLEANUP_UNKNOWN"
@@ -346,6 +350,42 @@ def _windows_cleanup(proc: subprocess.Popen, job: _WindowsJob, grace: float) -> 
 
 # --- Public API ------------------------------------------------------------
 
+_MAX_GRANT_BYTES = 4096
+# Windows: the grant handle must be inheritable for STARTUPINFO's handle_list.
+# Hold this lock from making it inheritable until it is closed, so another
+# run_bounded spawn in this process cannot inherit it in that window. Spawns
+# that bypass run_bounded with close_fds=False are not covered (see docstring).
+SPAWN_LOCK = threading.Lock()
+
+
+def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
+    """Fill a pipe with the grant and arrange for only its read end to reach the child."""
+    if len(payload) > _MAX_GRANT_BYTES:
+        raise ValueError("provider signing grant too large for one-shot pipe delivery")
+    read_fd, write_fd = os.pipe()
+    try:
+        written = 0
+        while written < len(payload):
+            written += os.write(write_fd, payload[written:])
+    except BaseException:
+        os.close(read_fd)
+        raise
+    finally:
+        os.close(write_fd)
+    if os.name == "nt":
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(read_fd)
+        os.set_handle_inheritable(handle, True)
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.lpAttributeList = {"handle_list": [handle]}
+        popen_extra["startupinfo"] = startupinfo
+        popen_extra["close_fds"] = True
+        return read_fd, f"handle:{handle}"
+    popen_extra["pass_fds"] = (read_fd,)
+    return read_fd, str(read_fd)
+
+
 def _popen_kwargs() -> dict:
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | 0x00000004  # CREATE_SUSPENDED
@@ -386,6 +426,8 @@ def run_bounded(
     max_stderr_bytes: int,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
+    env_profile: str = "untrusted",
+    provider_signing_grant: ProviderSigningKeyGrant | None = None,
     cleanup_grace_seconds: float = DEFAULT_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess:
     if not command or any(not isinstance(part, str) or not part for part in command):
@@ -397,22 +439,45 @@ def run_bounded(
     if not cleanup_grace_seconds or cleanup_grace_seconds <= 0:
         raise ValueError("cleanup_grace_seconds must be positive")
 
+    child_env = child_process_environment(env, profile=env_profile)
+    if provider_signing_grant is not None:
+        if not isinstance(provider_signing_grant, ProviderSigningKeyGrant):
+            raise TypeError("provider_signing_grant must be a ProviderSigningKeyGrant")
+        # F3: never put the secret in the child's environment (inherited by every
+        # descendant). Deliver exactly the granted provider over a one-shot pipe;
+        # the child consumes it with consume_inherited_provider_signing_keys().
+        # Single use: the grant is retired here, before the spawn (fail closed).
+        grant_payload = provider_signing_grant.take_payload()
+    else:
+        grant_payload = None
+    child_env.pop(PROVIDER_SIGNING_KEYS_ENV, None)
+    child_env.pop(PROVIDER_SIGNING_GRANT_FD_ENV, None)
+
+    popen_extra = _popen_kwargs()
+    grant_read_fd = None
     job = _WindowsJob() if os.name == "nt" else None
-    try:
-        proc = subprocess.Popen(
-            list(command),
-            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=cwd,
-            env=child_process_environment(env),
-            shell=False,
-            **_popen_kwargs(),
-        )
-    except BaseException:
-        if job is not None:
-            job.close()
-        raise
+    with SPAWN_LOCK:
+        try:
+            if grant_payload is not None:
+                grant_read_fd, child_env[PROVIDER_SIGNING_GRANT_FD_ENV] = _prepare_grant_pipe(
+                    grant_payload, popen_extra)
+            proc = subprocess.Popen(
+                list(command),
+                stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=cwd,
+                env=child_env,
+                shell=False,
+                **popen_extra,
+            )
+        except BaseException:
+            if job is not None:
+                job.close()
+            raise
+        finally:
+            if grant_read_fd is not None:
+                os.close(grant_read_fd)
     if job is not None:
         try:
             job.assign_and_resume(proc)
