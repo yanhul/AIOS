@@ -364,26 +364,27 @@ def _prepare_grant_pipe(payload: bytes, popen_extra: dict) -> tuple[int, str]:
         raise ValueError("provider signing grant too large for one-shot pipe delivery")
     read_fd, write_fd = os.pipe()
     try:
-        written = 0
-        while written < len(payload):
-            written += os.write(write_fd, payload[written:])
+        try:
+            written = 0
+            while written < len(payload):
+                written += os.write(write_fd, payload[written:])
+        finally:
+            os.close(write_fd)
+        if os.name == "nt":
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(read_fd)
+            os.set_handle_inheritable(handle, True)
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.lpAttributeList = {"handle_list": [handle]}
+            popen_extra["startupinfo"] = startupinfo
+            popen_extra["close_fds"] = True
+            return read_fd, f"handle:{handle}"
+        popen_extra["pass_fds"] = (read_fd,)
+        return read_fd, str(read_fd)
     except BaseException:
         os.close(read_fd)
         raise
-    finally:
-        os.close(write_fd)
-    if os.name == "nt":
-        import msvcrt
-
-        handle = msvcrt.get_osfhandle(read_fd)
-        os.set_handle_inheritable(handle, True)
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.lpAttributeList = {"handle_list": [handle]}
-        popen_extra["startupinfo"] = startupinfo
-        popen_extra["close_fds"] = True
-        return read_fd, f"handle:{handle}"
-    popen_extra["pass_fds"] = (read_fd,)
-    return read_fd, str(read_fd)
 
 
 def _popen_kwargs() -> dict:

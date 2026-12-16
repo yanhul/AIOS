@@ -235,6 +235,369 @@ def test_f3_consuming_child_becomes_nondumpable(monkeypatch):
     assert json.loads(proc.stdout.decode()) == {"before": 1, "after": 0}
 
 
+@pytest.mark.parametrize(
+    "stage",
+    ["get_osfhandle", "set_handle_inheritable", "startupinfo", "lp_attribute_list", "popen_extra"],
+)
+def test_f3_windows_pipe_setup_fault_injection_closes_fds_without_double_close_or_masking(
+    monkeypatch, stage
+):
+    import types
+    from adapters import bounded_process
+
+    class InjectedFault(RuntimeError):
+        pass
+
+    opened_pipes = []
+    closed_fds = []
+    real_pipe = os.pipe
+    real_close = os.close
+
+    def tracking_pipe():
+        r, w = real_pipe()
+        opened_pipes.append((r, w))
+        return r, w
+
+    def tracking_close(fd):
+        closed_fds.append(fd)
+        return real_close(fd)
+
+    class FakeStartupInfo:
+        def __init__(self):
+            if stage == "startupinfo":
+                raise InjectedFault("startupinfo failed")
+            self._attrs = None
+
+        @property
+        def lpAttributeList(self):
+            return self._attrs
+
+        @lpAttributeList.setter
+        def lpAttributeList(self, value):
+            if stage == "lp_attribute_list":
+                raise InjectedFault("lpAttributeList failed")
+            self._attrs = value
+
+    class FailingDict(dict):
+        def __setitem__(self, key, value):
+            if stage == "popen_extra":
+                raise InjectedFault("popen_extra failed")
+            return super().__setitem__(key, value)
+
+    def fake_get_osfhandle(fd):
+        if stage == "get_osfhandle":
+            raise InjectedFault("get_osfhandle failed")
+        return 2000 + fd
+
+    def fake_set_handle_inheritable(handle, inheritable):
+        if stage == "set_handle_inheritable":
+            raise InjectedFault("set_handle_inheritable failed")
+
+    fake_msvcrt = types.SimpleNamespace(get_osfhandle=fake_get_osfhandle)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    monkeypatch.setattr(bounded_process.os, "name", "nt")
+    monkeypatch.setattr(bounded_process.os, "pipe", tracking_pipe)
+    monkeypatch.setattr(bounded_process.os, "close", tracking_close)
+    monkeypatch.setattr(
+        bounded_process.os, "set_handle_inheritable", fake_set_handle_inheritable, raising=False
+    )
+    monkeypatch.setattr(bounded_process.subprocess, "STARTUPINFO", FakeStartupInfo, raising=False)
+
+    popen_extra = FailingDict() if stage == "popen_extra" else {}
+    with pytest.raises(InjectedFault, match=f"{stage.replace('lp_attribute_list', 'lpAttributeList')} failed"):
+        bounded_process._prepare_grant_pipe(b'{"provider-a":"secret"}', popen_extra)
+
+    assert len(opened_pipes) == 1
+    read_fd, write_fd = opened_pipes[0]
+    assert closed_fds.count(write_fd) == 1
+    assert closed_fds.count(read_fd) == 1
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+    with pytest.raises(OSError):
+        os.fstat(write_fd)
+
+
+def test_f3_windows_pipe_failure_regression_no_fd_leak_in_run_bounded(monkeypatch):
+    import types
+    from adapters import bounded_process
+
+    class InjectedFault(OSError):
+        pass
+
+    opened_pipes = []
+    closed_fds = []
+    real_pipe = os.pipe
+    real_close = os.close
+
+    def tracking_pipe():
+        r, w = real_pipe()
+        opened_pipes.append((r, w))
+        return r, w
+
+    def tracking_close(fd):
+        closed_fds.append(fd)
+        return real_close(fd)
+
+    job_closed = []
+
+    class FakeJob:
+        def assign_and_resume(self, proc):
+            pass
+
+        def close(self):
+            job_closed.append(True)
+
+    popen_called = []
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: 4000 + fd)
+    )
+    monkeypatch.setattr(bounded_process.os, "name", "nt")
+    monkeypatch.setattr(bounded_process.os, "pipe", tracking_pipe)
+    monkeypatch.setattr(bounded_process.os, "close", tracking_close)
+    monkeypatch.setattr(
+        bounded_process.os,
+        "set_handle_inheritable",
+        lambda h, inheritable: (_ for _ in ()).throw(InjectedFault("set_handle_inheritable boom")),
+        raising=False,
+    )
+    monkeypatch.setattr(bounded_process, "child_process_environment", lambda *a, **kw: {})
+    monkeypatch.setattr(bounded_process, "_WindowsJob", FakeJob)
+    monkeypatch.setattr(
+        bounded_process.subprocess, "Popen", lambda *a, **kw: popen_called.append((a, kw))
+    )
+
+
+    baseline_fds = set(os.listdir("/proc/self/fd")) if LINUX else None
+    for idx in range(5):
+        closed_before = len(closed_fds)
+        with pytest.raises(InjectedFault, match="set_handle_inheritable boom"):
+            bounded_process.run_bounded(
+                [sys.executable, "-c", "print(1)"],
+                timeout=5,
+                max_stdout_bytes=64,
+                max_stderr_bytes=64,
+                provider_signing_grant=_grant(monkeypatch),
+            )
+        iter_closed = closed_fds[closed_before:]
+        read_fd, write_fd = opened_pipes[idx]
+        assert iter_closed.count(read_fd) == 1
+        assert iter_closed.count(write_fd) == 1
+        with pytest.raises(OSError):
+            os.fstat(read_fd)
+
+    assert not popen_called
+    assert len(job_closed) == 5
+    assert len(opened_pipes) == 5
+    if LINUX:
+        assert set(os.listdir("/proc/self/fd")) == baseline_fds
+    assert bounded_process.SPAWN_LOCK.acquire(blocking=False)
+    bounded_process.SPAWN_LOCK.release()
+
+
+def test_f3_pipe_setup_preserves_windows_handle_list_and_posix_pass_fds_semantics(monkeypatch):
+    import types
+    from adapters import bounded_process
+
+    class FakeStartupInfo:
+        def __init__(self):
+            self.lpAttributeList = None
+
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: 5000 + fd)
+    )
+    monkeypatch.setattr(bounded_process.os, "name", "nt")
+    monkeypatch.setattr(
+        bounded_process.os, "set_handle_inheritable", lambda handle, inheritable: None, raising=False
+    )
+    monkeypatch.setattr(bounded_process.subprocess, "STARTUPINFO", FakeStartupInfo, raising=False)
+
+    win_extra = {}
+    win_fd, win_spec = bounded_process._prepare_grant_pipe(b'{"k":"v"}', win_extra)
+    try:
+        assert win_spec == f"handle:{5000 + win_fd}"
+        assert win_extra["close_fds"] is True
+        assert win_extra["startupinfo"].lpAttributeList == {"handle_list": [5000 + win_fd]}
+    finally:
+        os.close(win_fd)
+
+    monkeypatch.setattr(bounded_process.os, "name", "posix")
+    posix_extra = {}
+    posix_fd, posix_spec = bounded_process._prepare_grant_pipe(b'{"k":"v"}', posix_extra)
+    try:
+        assert posix_spec == str(posix_fd)
+        assert posix_extra["pass_fds"] == (posix_fd,)
+    finally:
+        os.close(posix_fd)
+
+
+def test_f3_windows_pipe_cleanup_requires_base_exception_for_keyboard_interrupt(monkeypatch):
+    import types
+    from adapters import bounded_process
+
+    opened_pipes = []
+    closed_fds = []
+    real_pipe = os.pipe
+    real_close = os.close
+
+    def tracking_pipe():
+        r, w = real_pipe()
+        opened_pipes.append((r, w))
+        return r, w
+
+    def tracking_close(fd):
+        closed_fds.append(fd)
+        return real_close(fd)
+
+    def raise_keyboard_interrupt():
+        raise KeyboardInterrupt("simulated interrupt after set_handle_inheritable")
+
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: 6000 + fd)
+    )
+    monkeypatch.setattr(bounded_process.os, "name", "nt")
+    monkeypatch.setattr(bounded_process.os, "pipe", tracking_pipe)
+    monkeypatch.setattr(bounded_process.os, "close", tracking_close)
+    monkeypatch.setattr(
+        bounded_process.os, "set_handle_inheritable", lambda handle, inheritable: None, raising=False
+    )
+    monkeypatch.setattr(
+        bounded_process.subprocess, "STARTUPINFO", raise_keyboard_interrupt, raising=False
+    )
+
+    with pytest.raises(KeyboardInterrupt, match="simulated interrupt"):
+        bounded_process._prepare_grant_pipe(b'{"provider-a":"secret"}', {})
+
+    assert len(opened_pipes) == 1
+    read_fd, write_fd = opened_pipes[0]
+    assert closed_fds.count(write_fd) == 1
+    assert closed_fds.count(read_fd) == 1
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+    with pytest.raises(OSError):
+        os.fstat(write_fd)
+
+
+def test_f3_windows_pipe_cleanup_when_close_write_fd_raises(monkeypatch):
+    import types
+    from adapters import bounded_process
+
+    opened_pipes = []
+    closed_fds = []
+    real_pipe = os.pipe
+    real_close = os.close
+
+    def tracking_pipe():
+        r, w = real_pipe()
+        opened_pipes.append((r, w))
+        return r, w
+
+    def failing_write_close(fd):
+        closed_fds.append(fd)
+        real_close(fd)
+        if opened_pipes and fd == opened_pipes[0][1]:
+            raise OSError("close write_fd failed")
+
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: 7000 + fd)
+    )
+    monkeypatch.setattr(bounded_process.os, "name", "nt")
+    monkeypatch.setattr(bounded_process.os, "pipe", tracking_pipe)
+    monkeypatch.setattr(bounded_process.os, "close", failing_write_close)
+    monkeypatch.setattr(
+        bounded_process.os, "set_handle_inheritable", lambda handle, inheritable: None, raising=False
+    )
+
+    with pytest.raises(OSError, match="close write_fd failed"):
+        bounded_process._prepare_grant_pipe(b'{"provider-a":"secret"}', {})
+
+    assert len(opened_pipes) == 1
+    read_fd, write_fd = opened_pipes[0]
+    assert closed_fds.count(write_fd) == 1
+    assert closed_fds.count(read_fd) == 1
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+    with pytest.raises(OSError):
+        os.fstat(write_fd)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-native handle verification requires Windows")
+def test_f3_windows_native_handle_invalidated_on_startupinfo_failure(monkeypatch):
+    import ctypes
+    import msvcrt
+    from adapters import bounded_process
+
+    captured_handles = []
+    real_get_osfhandle = msvcrt.get_osfhandle
+
+    def spy_get_osfhandle(fd):
+        h = real_get_osfhandle(fd)
+        captured_handles.append(h)
+        return h
+
+    class FailingStartupInfo:
+        def __init__(self):
+            raise OSError("injected STARTUPINFO failure")
+
+    monkeypatch.setattr(msvcrt, "get_osfhandle", spy_get_osfhandle)
+    monkeypatch.setattr(bounded_process.subprocess, "STARTUPINFO", FailingStartupInfo)
+
+    with pytest.raises(OSError, match="injected STARTUPINFO failure"):
+        bounded_process._prepare_grant_pipe(b'{"provider-a":"secret"}', {})
+
+    assert len(captured_handles) == 1
+    handle = captured_handles[0]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetHandleInformation.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+    kernel32.GetHandleInformation.restype = ctypes.c_int
+    flags = ctypes.c_ulong()
+    ok = kernel32.GetHandleInformation(ctypes.c_void_p(handle), ctypes.byref(flags))
+    err = ctypes.get_last_error()
+    assert ok == 0
+    assert err == 6  # ERROR_INVALID_HANDLE
+
+
+@pytest.mark.parametrize("os_name", ["nt", "posix"])
+def test_f3_pipe_cleanup_when_os_write_raises(monkeypatch, os_name):
+    from adapters import bounded_process
+
+    opened_pipes = []
+    closed_fds = []
+    real_pipe = os.pipe
+    real_close = os.close
+
+    def tracking_pipe():
+        r, w = real_pipe()
+        opened_pipes.append((r, w))
+        return r, w
+
+    def tracking_close(fd):
+        closed_fds.append(fd)
+        return real_close(fd)
+
+    def failing_write(fd, data):
+        raise OSError("injected os.write failure")
+
+    monkeypatch.setattr(bounded_process.os, "name", os_name)
+    monkeypatch.setattr(bounded_process.os, "pipe", tracking_pipe)
+    monkeypatch.setattr(bounded_process.os, "write", failing_write)
+    monkeypatch.setattr(bounded_process.os, "close", tracking_close)
+
+    baseline_fds = set(os.listdir("/proc/self/fd")) if LINUX else None
+    with pytest.raises(OSError, match="injected os.write failure"):
+        bounded_process._prepare_grant_pipe(b'{"provider-a":"secret"}', {})
+
+    assert len(opened_pipes) == 1
+    read_fd, write_fd = opened_pipes[0]
+    assert closed_fds.count(read_fd) == 1
+    assert closed_fds.count(write_fd) == 1
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+    with pytest.raises(OSError):
+        os.fstat(write_fd)
+    if LINUX:
+        assert set(os.listdir("/proc/self/fd")) == baseline_fds
+
+
 # ---------------------------------------------------------------- F5
 
 pytestmark_git = pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode,
