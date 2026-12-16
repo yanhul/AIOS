@@ -1072,6 +1072,62 @@ def test_f3_2_interrupt_before_worker_claims_spawns_nothing(f32, monkeypatch):
     f32.assert_reaped(0)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows HANDLE_FLAG_PROTECT_FROM_CLOSE")
+def test_f3_2_windows_protected_grant_handle_is_noninheritable_before_close(f32, monkeypatch):
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    real_close, real_prepare = os.close, f32.bp._prepare_grant_pipe
+    read_fds, handles = [], []
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    kernel32.SetHandleInformation.restype = wintypes.BOOL
+    kernel32.GetHandleInformation.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetHandleInformation.restype = wintypes.BOOL
+    protect_from_close = 0x00000002
+
+    def prepare(*args, **kwargs):
+        result = real_prepare(*args, **kwargs)
+        read_fds.append(result[0])
+        return result
+
+    def close(fd):
+        if read_fds and fd == read_fds[0]:
+            handle = msvcrt.get_osfhandle(fd)
+            handles.append(handle)
+            assert os.get_handle_inheritable(handle) is False, (
+                "grant handle inheritance must be disabled before the close attempt"
+            )
+            if not kernel32.SetHandleInformation(handle, protect_from_close, protect_from_close):
+                raise OSError(ctypes.get_last_error(), "SetHandleInformation(PROTECT_FROM_CLOSE) failed")
+        return real_close(fd)
+
+    monkeypatch.setattr(f32.bp, "_prepare_grant_pipe", prepare)
+    monkeypatch.setattr(f32.bp.os, "close", close)
+    try:
+        with pytest.raises(OSError) as info:
+            f32.run(provider_signing_grant=_grant(monkeypatch))
+        f32.assert_reaped()
+        assert len(handles) == 1
+        assert info.value.grant_fd_close_status == "UNKNOWN"
+        assert "descriptor state UNKNOWN" in info.value.grant_fd_close_error
+        flags = wintypes.DWORD()
+        assert kernel32.GetHandleInformation(handles[0], ctypes.byref(flags)), (
+            "protected handle should remain valid after CloseHandle failure"
+        )
+        assert flags.value & protect_from_close
+    finally:
+        if handles:
+            kernel32.SetHandleInformation(handles[0], protect_from_close, 0)
+        for fd in read_fds:
+            try:
+                real_close(fd)
+            except OSError:
+                if handles:
+                    kernel32.CloseHandle(handles[0])
+
+
 def test_f3_2_failed_grant_close_never_closes_a_reused_number(f32, monkeypatch):
     """close() releases the fd, then reports an error; another thread takes the number at once."""
     real_close, real_prepare, grant_fd, stranger = os.close, f32.bp._prepare_grant_pipe, [], []
