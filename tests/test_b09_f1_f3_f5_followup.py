@@ -106,6 +106,7 @@ def test_f1_non_linux_spawn_refused_without_acceptance(monkeypatch):
         run_bounded([sys.executable, "-c", "pass"], timeout=10, max_stdout_bytes=64, max_stderr_bytes=64)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the MiniMind signer uses POSIX uids and sudo")
 def test_f1_simulated_non_linux_minimind_signer_spawn_refused(monkeypatch):
     """The signer's sudo spawns used a constant env and skipped the gate."""
     from adapters.minimind import workload_entry
@@ -314,11 +315,11 @@ def test_audit_f3_grant_handle_window_is_serialised_with_other_spawns(monkeypatc
         overlaps.append(len(inside))
         return real_prepare(*args)
 
-    def popen(*args, **kwargs):
+    def popen(command, *args, **kwargs):
         try:
-            return real_popen(*args, **kwargs)
+            return real_popen(command, *args, **kwargs)
         finally:
-            if inside:
+            if command[0] == sys.executable:  # not the ``ps`` that macOS cleanup runs
                 inside.pop()
 
     monkeypatch.setattr(bounded_process, "_prepare_grant_pipe", prepare)
