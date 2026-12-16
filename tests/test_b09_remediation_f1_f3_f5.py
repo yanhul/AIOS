@@ -731,7 +731,7 @@ def test_f3_2_spawn_close_failure_before_release_is_reported_without_retry(f32, 
             f32.run(provider_signing_grant=grant)
         read_fd, write_fd = pipes[0]
         assert attempts == [read_fd], "real grant close path must attempt exactly once"
-        assert helper_calls == [read_fd], "spawn-failure close must traverse the audited helper"
+        assert helper_calls == [write_fd, read_fd], "setup write-FD and spawn-failure read-FD closes must traverse the audited helper"
         assert info.value.grant_fd_close_status == "UNKNOWN"
         assert "injected close failure before release" in info.value.grant_fd_close_error
         assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
@@ -772,7 +772,8 @@ def test_f3_2_successful_spawn_close_failure_is_annotated_and_child_reaped(f32, 
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped()
     assert attempts == read_fds
-    assert helper_calls == read_fds, "grant close must traverse the audited helper"
+    assert len(read_fds) == 1 and helper_calls.count(read_fds[0]) == 1
+    assert len(helper_calls) == 2 and helper_calls[0] != read_fds[0], "setup write-FD and grant read-FD must each traverse the audited helper"
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected post-spawn close failure" in info.value.grant_fd_close_error
     assert any("descriptor state UNKNOWN" in note for note in info.value.__notes__)
@@ -814,7 +815,8 @@ def test_f3_2_interrupt_transfers_grant_close_evidence_to_keyboard_interrupt(f32
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped()
     assert attempts == read_fds
-    assert helper_calls == read_fds, "interrupt close must traverse the audited helper"
+    assert len(read_fds) == 1 and helper_calls.count(read_fds[0]) == 1
+    assert len(helper_calls) == 2 and helper_calls[0] != read_fds[0], "setup write-FD and interrupt read-FD must each traverse the audited helper"
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected close failure during interrupt" in info.value.grant_fd_close_error
     assert any("worker" in note and "UNKNOWN" in note for note in info.value.__notes__)
@@ -861,7 +863,7 @@ def test_f3_2_interrupt_transfers_setup_spawn_close_evidence(f32, monkeypatch):
         f32.run(provider_signing_grant=_grant(monkeypatch))
     f32.assert_reaped(0)
     assert attempts == [pipes[0][0]]
-    assert helper_calls == [pipes[0][0]], "interrupt spawn cleanup must traverse the helper"
+    assert helper_calls == [pipes[0][1], pipes[0][0]], "setup write-FD and interrupt spawn-failure read-FD must traverse the helper"
     assert info.value.grant_fd_close_status == "UNKNOWN"
     assert "injected close failure after spawn exception" in info.value.grant_fd_close_error
     assert isinstance(info.value.__cause__, RuntimeError)
