@@ -393,11 +393,24 @@ def _grant_fd_close_detail(close_error: OSError) -> str:
 
 
 def _close_grant_fd_once(fd: int) -> None:
-    """Close a grant descriptor exactly once and annotate every close failure."""
+    """Clear Windows inheritance, then make exactly one close attempt."""
+    inheritance_error = None
+    if os.name == "nt":
+        try:
+            import msvcrt
+
+            os.set_handle_inheritable(msvcrt.get_osfhandle(fd), False)
+        except OSError as exc:
+            # Still make the one close attempt. A successful close retires the
+            # resource; if close also fails, preserve both errors as UNKNOWN.
+            inheritance_error = exc
     try:
         os.close(fd)
     except OSError as exc:
         detail = _grant_fd_close_detail(exc)
+        if inheritance_error is not None:
+            detail += (f"; could not clear handle inheritance: "
+                       f"{type(inheritance_error).__name__}: {inheritance_error}")
         try:
             exc.grant_fd_close_status = "UNKNOWN"  # type: ignore[attr-defined]
             exc.grant_fd_close_error = detail  # type: ignore[attr-defined]
