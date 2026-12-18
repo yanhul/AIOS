@@ -4,7 +4,7 @@ from core.authority import persist_contract, persist_permit
 from core.capability_catalog import load_catalog
 from core.contract import contract_identity
 from core.durable_loop import LoopPolicy, MemoryStateStore
-from core.orchestrator import GovernedRuntimeExecutor, run_governed_execution
+from core.orchestrator import GovernedRuntimeExecutor, derive_operation_identity, run_governed_execution
 from core.policy_registry import persist_policy
 from tests.provider_keys import signed
 from core.runtime import ProviderReceipt
@@ -72,9 +72,8 @@ def test_registered_workload_executes_through_central_aios(tmp_path, capability,
         actor=contract["actor"],
         adapter=adapter,
         observer=lambda state: {"workload": capability, "phase": "OBSERVE"},
-        decider=lambda observation, state: {
-            "logical_operation_id": f"{capability}:smoke:{state['step'] + 1}"
-        },
+        # B2: the logical operation id is derived by AIOS, not chosen by the decider.
+        decider=lambda observation, state: {},
         verifier=lambda result, state: {
             "verified": result["state"] == "OBSERVED_SUCCESS",
             "evidence": result["evidence"],
@@ -97,5 +96,7 @@ def test_registered_workload_executes_through_central_aios(tmp_path, capability,
 
     assert result["status"] == terminal, result
     assert result["step"] == 1
-    assert result["history"][0]["decision"]["logical_operation_id"].startswith(capability)
+    derived = derive_operation_identity(contract_identity(contract), contract["actor"], 0)
+    assert result["history"][0]["action"]["effect_id"] == derived["effect_id"]
+    assert result["history"][0]["action"]["attempt_id"] == derived["attempt_id"]
     assert adapter.calls == 1

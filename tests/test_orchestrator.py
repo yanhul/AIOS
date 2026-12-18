@@ -1,7 +1,10 @@
+import hashlib
+
 import pytest
 
 from core.durable_loop import LoopPolicy, MemoryStateStore
-from core.orchestrator import GovernedRuntimeExecutor, run_governed_execution
+from core.mutation import canonical_json
+from core.orchestrator import GovernedRuntimeExecutor, derive_operation_identity, run_governed_execution
 
 
 class FakeAdapter:
@@ -20,6 +23,28 @@ def _patch_authority(monkeypatch, calls):
     monkeypatch.setattr("core.orchestrator.load_contract", lambda *args: dict(GOVERNING_CONTRACT))
 
 
+def _l6_ids(contract_id, operation_id, actor):
+    effect_id = "EF-" + hashlib.sha256(canonical_json(
+        {"contract_id": contract_id, "logical_operation_id": operation_id, "actor": actor}).encode("utf-8")).hexdigest()
+    return {"effect_id": effect_id, "attempt_id": f"{effect_id}:attempt:1", "attempt": 1}
+
+
+def _fake_l6(monkeypatch, calls=None):
+    """B2: governed act now verifies L6 identity (create_effect) before execute."""
+    def create_effect(aios_dir, contract_id, operation_id, actor, permit_id, effect_type):
+        return {"effect_id": _l6_ids(contract_id, operation_id, actor)["effect_id"], "state": "PLANNED",
+                "logical_operation_id": operation_id, "contract_id": contract_id, "actor": actor,
+                "permit_id": permit_id}
+
+    def execute(aios_dir, contract_id, permit_id, operation_id, actor, adapter):
+        if calls is not None:
+            calls.append(("execute", operation_id))
+        return {"ok": True, **_l6_ids(contract_id, operation_id, actor)}
+
+    monkeypatch.setattr("core.orchestrator.create_effect", create_effect)
+    monkeypatch.setattr("core.orchestrator.execute", execute)
+
+
 def make_policy(**overrides):
     values = {
         "max_steps": 1,
@@ -35,10 +60,7 @@ def make_policy(**overrides):
 def test_governed_execution_resolves_authority_before_loop(monkeypatch):
     calls = []
     _patch_authority(monkeypatch, calls)
-    monkeypatch.setattr(
-        "core.orchestrator.execute",
-        lambda *args: calls.append(("execute", args[3])) or {"ok": True},
-    )
+    _fake_l6(monkeypatch, calls)
 
     executor = GovernedRuntimeExecutor(
         aios_dir="/tmp/aios",
@@ -47,13 +69,14 @@ def test_governed_execution_resolves_authority_before_loop(monkeypatch):
         actor="agent",
         adapter=FakeAdapter(),
         observer=lambda state: {"ready": True},
-        decider=lambda observation, state: {"logical_operation_id": "op-1"},
+        decider=lambda observation, state: {},
         verifier=lambda result, state: {"verified": result["ok"]},
     )
 
     result = run_governed_execution(executor=executor, store=MemoryStateStore(), policy=make_policy())
     assert result["status"] == "PASS"
-    assert calls == ["authorize", "authorize", ("execute", "op-1")]
+    derived = derive_operation_identity("c1", "agent", 0)["logical_operation_id"]
+    assert calls == ["authorize", "authorize", ("execute", derived)]
 
 
 def test_policy_digest_mismatch_fails_closed(monkeypatch):
@@ -90,29 +113,30 @@ def test_budget_cannot_exceed_contract(monkeypatch):
         )
 
 
-def test_runtime_action_requires_explicit_operation_id():
+def test_runtime_action_requires_protected_execution_identity():
+    # B2: the operation id is derived, not supplied; missing identity fails closed.
     executor = GovernedRuntimeExecutor(
         aios_dir="/tmp/aios", contract_id="c1", permit_id="p1", actor="agent",
         adapter=FakeAdapter(), observer=lambda state: None,
         decider=lambda observation, state: {}, verifier=lambda result, state: result,
     )
-    with pytest.raises(ValueError, match="logical_operation_id"):
+    with pytest.raises(ValueError, match="execution identity"):
         executor.act({}, {})
 
 
-def test_resume_reauthorizes_current_contract_and_permit(monkeypatch):
+def test_resume_reauthorizes_current_contract_and_permit(monkeypatch, tmp_path):
     calls = []
     _patch_authority(monkeypatch, calls)
-    monkeypatch.setattr("core.orchestrator.execute", lambda *args: {"ok": True})
+    _fake_l6(monkeypatch)
 
     store = MemoryStateStore({
         "contract_id": "c1", "permit_id": "p1", "step": 0,
         "status": "RUNNING", "history": [], "policy_digest": "policy-1",
     })
     executor = GovernedRuntimeExecutor(
-        aios_dir="/tmp/aios", contract_id="c1", permit_id="p1", actor="agent",
+        aios_dir=str(tmp_path), contract_id="c1", permit_id="p1", actor="agent",
         adapter=FakeAdapter(), observer=lambda state: None,
-        decider=lambda observation, state: {"logical_operation_id": "op-resume"},
+        decider=lambda observation, state: {},
         verifier=lambda result, state: {"verified": True},
     )
 
@@ -163,11 +187,11 @@ def test_custom_terminal_states_are_preserved_and_enforced(monkeypatch):
     contract["terminal_states"] = ["PROMOTE", "REJECT", "INCONCLUSIVE", "BLOCKED"]
     monkeypatch.setattr("core.orchestrator.authorize", lambda *args: calls.append("authorize"))
     monkeypatch.setattr("core.orchestrator.load_contract", lambda *args: dict(contract))
-    monkeypatch.setattr("core.orchestrator.execute", lambda *args: {"ok": True})
+    _fake_l6(monkeypatch)
     executor = GovernedRuntimeExecutor(
         aios_dir="/tmp/aios", contract_id="c1", permit_id="p1", actor="agent",
         adapter=FakeAdapter(), observer=lambda state: None,
-        decider=lambda observation, state: {"logical_operation_id": "op-promote"},
+        decider=lambda observation, state: {},
         verifier=lambda result, state: {"verified": True},
     )
     policy = make_policy(

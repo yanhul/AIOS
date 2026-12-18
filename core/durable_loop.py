@@ -24,6 +24,12 @@ _PROTECTED_STATE_FIELDS = frozenset({
     "policy_digest",
     "in_flight_attempt",
     "repair_obligation",
+    # B2 (H-04): deterministic execution identity and its authorized sources.
+    "execution_id",
+    "identity_version",
+    "contract_id",
+    "permit_id",
+    "actor",
 })
 
 class StateStore(Protocol):
@@ -55,6 +61,10 @@ class LoopPolicy:
     continue_contract_builder: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
     # Appended to preserve positional compatibility for earlier LoopPolicy fields.
     state_patch_validator: Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]], None] | None = None
+    # B2: deterministic write-ahead intent identity (state, step) ->
+    # {logical_operation_id, effect_id, attempt_id}. None keeps the legacy
+    # random identities for ungoverned callers.
+    intent_identity: Callable[[Mapping[str, Any], int], Mapping[str, Any]] | None = None
 
     def __post_init__(self) -> None:
         if self.max_steps < 1:
@@ -78,6 +88,8 @@ class LoopPolicy:
             raise ValueError("budget_exhaustion_state must not be PASS")
         if not isinstance(self.require_execution_receipt, bool):
             raise ValueError("require_execution_receipt must be boolean")
+        if self.intent_identity is not None and not callable(self.intent_identity):
+            raise ValueError("intent_identity must be callable when supplied")
         if self.require_execution_receipt and self.execution_receipt_validator is None:
             raise ValueError(
                 "require_execution_receipt requires an execution_receipt_validator; "
@@ -162,6 +174,27 @@ class MemoryStateStore:
     def save(self, state: Mapping[str, Any]) -> None:
         self.state = deepcopy(dict(state))
 
+def _resolve_intent_identity(policy: LoopPolicy, state: Mapping[str, Any], step: int) -> dict[str, str]:
+    """Derive and strictly validate the deterministic identity of one attempt.
+
+    B2 supports attempt 1 only: the attempt id must be exactly the L6 form
+    ``{effect_id}:attempt:1``; a prefix match is never enough.
+    """
+    if policy.intent_identity is None:
+        raise ValueError("intent identity is not configured")
+    identity = policy.intent_identity(deepcopy(dict(state)), step)
+    if not isinstance(identity, Mapping):
+        raise ValueError("intent identity must be a mapping")
+    out: dict[str, str] = {}
+    for key in ("logical_operation_id", "effect_id", "attempt_id"):
+        value = identity.get(key)
+        if not isinstance(value, str) or not value.strip() or value != value.strip():
+            raise ValueError(f"intent identity field {key} is missing or invalid")
+        out[key] = value
+    if out["attempt_id"] != f"{out['effect_id']}:attempt:1":
+        raise ValueError("intent identity attempt must be exactly attempt 1 of its effect")
+    return out
+
 def _validate_loaded_state(state: Mapping[str, Any], policy: LoopPolicy) -> None:
     if not isinstance(state.get("step"), int) or isinstance(state.get("step"), bool):
         raise ValueError("persisted step is invalid")
@@ -239,6 +272,17 @@ def _validate_loaded_state(state: Mapping[str, Any], policy: LoopPolicy) -> None
             raise ValueError(f"in-flight effect_id already exists in persisted history: {effect_id}")
         if attempt_id in seen_attempt_ids and not matching_unknown_in_flight:
             raise ValueError(f"in-flight attempt_id already exists in persisted history: {attempt_id}")
+        if policy.intent_identity is not None:
+            # B2: a persisted intent must be exactly the deterministic identity of
+            # the step it was prepared for. A matching UNKNOWN receipt has already
+            # advanced the step counter by one.
+            intent_step = state["step"] - 1 if matching_unknown_in_flight else state["step"]
+            if in_flight.get("step") != intent_step:
+                raise ValueError("persisted in-flight execution identity step does not match durable step")
+            expected = _resolve_intent_identity(policy, state, intent_step)
+            for key, value in expected.items():
+                if in_flight.get(key) != value:
+                    raise ValueError(f"persisted in-flight execution identity mismatch: {key}")
     if state.get("status") in policy.terminal_states:
         _validate_terminal_evidence(state)
     if policy.policy_digest is not None and state.get("policy_digest") != policy.policy_digest:
@@ -409,13 +453,25 @@ def run_durable_loop(executor: Executor, store: StateStore, policy: LoopPolicy) 
             if policy.require_execution_receipt:
                 # Write-ahead intent: persist stable effect/attempt identity before
                 # invoking provider code. A crash after this point blocks replay.
-                intent = {
-                    "effect_id": "effect-" + uuid4().hex,
-                    "attempt_id": "attempt-" + uuid4().hex,
+                if policy.intent_identity is not None:
+                    # B2: governed identity equals the L6 effect/attempt identity.
+                    identity = _resolve_intent_identity(policy, state, state["step"])
+                    intent = {
+                        "effect_id": identity["effect_id"],
+                        "attempt_id": identity["attempt_id"],
+                        "logical_operation_id": identity["logical_operation_id"],
+                        "step": state["step"],
+                    }
+                else:
+                    intent = {
+                        "effect_id": "effect-" + uuid4().hex,
+                        "attempt_id": "attempt-" + uuid4().hex,
+                    }
+                intent.update({
                     "decision": deepcopy(decision),
                     "observation": deepcopy(observation),
                     "status": "PREPARED",
-                }
+                })
                 state["in_flight_attempt"] = intent
                 if not _persist_or_fail_closed(state, store, policy):
                     return state
