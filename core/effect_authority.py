@@ -135,11 +135,24 @@ def _validate_persisted_effect(aios_dir, effect):
             "observation": raw,
             "authentication": auth,
         }
-        _verify_provider_receipt(effect, effect["state"], verifier_input, None, None)
+        # N-1: expiry limits when a receipt may be ACCEPTED, not how long accepted
+        # evidence stays valid. When L6 recorded the acceptance time (observe(),
+        # same atomic batch as the consumption ledger), the signed validity window
+        # is re-checked at that time, never at the wall-clock time of recovery.
+        # Without it (legacy record, or the proof was stripped) the wall clock
+        # applies, so removing the proof can never extend validity.
+        accepted_at = None
+        if "accepted_at" in observed:
+            accepted_at = observed["accepted_at"]
+            if not _is_finite_number(accepted_at):
+                raise TransitionError("persisted receipt acceptance time is invalid")
+            if accepted_at > _now(None) + _CLOCK_SKEW_SECONDS:
+                raise TransitionError("persisted receipt acceptance time is in the future")
+        _verify_provider_receipt(effect, effect["state"], verifier_input, None, accepted_at)
         ledger_rel = _receipt_consumption_rel(auth.get("receipt_id"))
         ledger = _load_json_dict(aios_dir, ledger_rel, "provider receipt consumption record")
         if canonical_json(ledger) != canonical_json(
-                _receipt_consumption_record(effect, effect["state"], verifier_input, auth)):
+                _receipt_consumption_record(effect, effect["state"], verifier_input, auth, accepted_at)):
             raise TransitionError("persisted observed effect receipt consumption record mismatch")
         expected_evidence = mint_observation_evidence(
             effect["effect_id"], effect["attempt_id"], effect["provider"],
@@ -183,9 +196,9 @@ def _receipt_consumption_rel(receipt_id):
     return os.path.join(PROVIDER_RECEIPT_LEDGER_DIR, receipt_id + ".json")
 
 
-def _receipt_consumption_record(effect, outcome, record, auth):
+def _receipt_consumption_record(effect, outcome, record, auth, accepted_at=None):
     """Create-once ledger entry binding a receipt to exactly one transition."""
-    return {
+    entry = {
         "record_type": _RECEIPT_CONSUMPTION_TYPE, "receipt_id": auth["receipt_id"],
         "store_id": effect["store_id"], "effect_id": effect["effect_id"],
         "contract_id": effect["contract_id"], "permit_id": effect["permit_id"],
@@ -194,6 +207,10 @@ def _receipt_consumption_record(effect, outcome, record, auth):
         "observation_digest": observation_digest(record["observation"]),
         "signature_sha256": hashlib.sha256(str(auth.get("signature")).encode("utf-8")).hexdigest(),
     }
+    # N-1: L6 acceptance time, written once with the transition. Legacy entries lack it.
+    if accepted_at is not None:
+        entry["accepted_at"] = accepted_at
+    return entry
 
 
 def _attempt_id(effect_id, attempt):
@@ -1124,19 +1141,22 @@ def observe(aios_dir, effect_id, actor, outcome, provider_observation, *, provid
             raise ValueError("evidence artifact_ref is not bound to the provider observation")
         if canonical_json(supplied) != canonical_json(minted):
             raise ValueError("supplied evidence is not the AIOS-minted envelope for this observation")
-    auth = _verify_provider_receipt(current, outcome, provider_observation, provider_keyring, now,
+    # Acceptance-time validation: the expiry check runs here, at one instant
+    # that is also recorded durably as the L6 acceptance time (N-1).
+    accepted_at = _now(now)
+    auth = _verify_provider_receipt(current, outcome, provider_observation, provider_keyring, accepted_at,
                                     provider_public_keyring)
     record = {
         "provider": provider, "provider_operation_id": operation_id, "effect_id": effect_id,
         "attempt_id": attempt_id, "observation": raw, "provider_authentication": dict(auth),
-        "evidence": minted, "evidence_authority": EVIDENCE_AUTHORITY,
+        "evidence": minted, "evidence_authority": EVIDENCE_AUTHORITY, "accepted_at": accepted_at,
     }
     # One-time consumption: the ledger entry and the state transition are one
     # journaled L5 batch (atomic under crash) guarded by create-once + effect CAS.
     ledger_rel = _receipt_consumption_rel(auth["receipt_id"])
     if os.path.lexists(os.path.join(aios_dir, ledger_rel)):
         raise ProviderAuthenticationError("provider receipt has already been consumed")
-    ledger = _receipt_consumption_record(current, outcome, provider_observation, auth)
+    ledger = _receipt_consumption_record(current, outcome, provider_observation, auth, accepted_at)
     return _commit_transition(aios_dir, current, actor, outcome, {"provider_observation": record},
                               extra_payloads=[(ledger_rel, ledger)],
                               extra_checks=[_expect_unchanged(ledger_rel, None)])
