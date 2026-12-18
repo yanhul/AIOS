@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from collections.abc import Mapping
 
 import pytest
 
@@ -231,3 +232,126 @@ def test_h08_real_process_kill_after_receipt_never_repeats_effect(tmp_path):
     assert reconciled["status"] == "PASS"
     assert executor.act_calls == 0
     assert marker.read_text(encoding="utf-8").splitlines() == ["act-step-0"]
+
+
+# ---------------------------------------------------------------- C1 (F1 + F2)
+
+class _NotCopyable:
+    def __deepcopy__(self, memo):
+        raise TypeError("value cannot be deep-copied")
+
+
+class _ShiftingContinuation(Mapping):
+    """Valid next_operation_id for the first 4 reads (what the pre-C1 validation consumed),
+    then an unauthorized one (what the pre-C1 post-validation copy would read)."""
+
+    def __init__(self):
+        self._reads = 0
+        self._base = {"authority": "AIOS_CONTROL_PLANE", "evidence_refs": ["ev-1"],
+                      "reason": "need evidence"}
+
+    def __getitem__(self, key):
+        if key == "next_operation_id":
+            self._reads += 1
+            return "pcb.eda.discover_evidence" if self._reads <= 4 else "evil.unauthorized@1"
+        return self._base[key]
+
+    def __iter__(self):
+        return iter([*self._base, "next_operation_id"])
+
+    def __len__(self):
+        return len(self._base) + 1
+
+
+class _IterationRaises(Mapping):
+    def __getitem__(self, key):
+        return {"authority": "AIOS_CONTROL_PLANE", "evidence_refs": ["ev-1"],
+                "next_operation_id": "pcb.eda.discover_evidence", "reason": "r"}[key]
+
+    def __iter__(self):
+        raise RuntimeError("iteration failed")
+
+    def __len__(self):
+        return 4
+
+    def __contains__(self, key):
+        return key in {"authority", "evidence_refs", "next_operation_id", "reason"}
+
+
+def _valid(extra=None):
+    out = {"authority": "AIOS_CONTROL_PLANE", "evidence_refs": ["ev-1"],
+           "next_operation_id": "pcb.eda.discover_evidence", "reason": "need evidence"}
+    out.update(extra or {})
+    return out
+
+
+_C1_CASES = {
+    "non_copyable_value": lambda v, s: _valid({"blob": _NotCopyable()}),
+    "non_serializable_value": lambda v, s: _valid({"blob": object()}),
+    "iteration_raises": lambda v, s: _IterationRaises(),
+}
+
+
+@pytest.mark.parametrize("receipt_mode", [False, True], ids=["non_receipt", "receipt"])
+@pytest.mark.parametrize("case", sorted(_C1_CASES))
+def test_c1_continuation_snapshot_failure_is_durably_blocked_and_never_replays_act(tmp_path, receipt_mode, case):
+    path = str(tmp_path / "state.json")
+    executor = _Executor(receipt_mode)
+    policy = _policy(receipt_mode, continuation=_C1_CASES[case])
+
+    first = run_durable_loop(executor, WalStateStore(path), policy)  # must not raise
+    persisted = WalStateStore(path).load()
+    for state in (first, persisted):
+        assert state["status"] == "BLOCKED"
+        assert state["block_reason"].startswith("blocked continuation failed: ")
+        assert state["repair_obligation"]["kind"] == "BLOCKED_CONTINUATION_FAILED"
+        assert state["step"] == 1 and len(state["history"]) == 1
+        assert "continuation" not in state and "continuation" not in state["history"][0]
+
+    second = run_durable_loop(executor, WalStateStore(path), policy)  # restart
+    assert second["status"] == "BLOCKED"
+    assert executor.act_calls == 1
+
+
+@pytest.mark.parametrize("receipt_mode", [False, True], ids=["non_receipt", "receipt"])
+def test_c1_shifting_mapping_persists_only_the_validated_snapshot(tmp_path, receipt_mode):
+    path = str(tmp_path / "state.json")
+    executor = _Executor(receipt_mode)
+    calls = {"n": 0}
+
+    def continuation(verification, state):
+        calls["n"] += 1
+        return _ShiftingContinuation() if calls["n"] == 1 else None
+
+    policy = _policy(receipt_mode, continuation=continuation)
+    result = run_durable_loop(executor, WalStateStore(path), policy)
+    persisted = WalStateStore(path).load()
+    for state in (result, persisted):
+        assert state["continuation"]["next_operation_id"] == "pcb.eda.discover_evidence"
+        assert state["history"][0]["continuation"]["next_operation_id"] == "pcb.eda.discover_evidence"
+        assert "evil.unauthorized@1" not in json.dumps(state, default=str)
+
+
+# ---------------------------------------------------------------- C2 (F3)
+
+@pytest.mark.parametrize("field_name", ["failure_state", "budget_exhaustion_state"])
+def test_c2_policy_rejects_pass_as_failure_or_budget_state(field_name):
+    with pytest.raises(ValueError, match="PASS"):
+        LoopPolicy(max_steps=1, terminal_evaluator=lambda v, s: None,
+                   action_authorizer=lambda d, s: None, **{field_name: "PASS"})
+
+
+@pytest.mark.parametrize("receipt_mode", [False, True], ids=["non_receipt", "receipt"])
+def test_c2_continuation_failure_never_returns_pass_with_default_policy(tmp_path, receipt_mode):
+    store = WalStateStore(str(tmp_path / "state.json"))
+    result = run_durable_loop(_Executor(receipt_mode), store, _policy(receipt_mode, continuation=_raising_continuation))
+    assert result["status"] != "PASS" and store.load()["status"] != "PASS"
+
+
+@pytest.mark.parametrize("receipt_mode", [False, True], ids=["non_receipt", "receipt"])
+def test_c2_budget_exhaustion_never_returns_pass(tmp_path, receipt_mode):
+    store = WalStateStore(str(tmp_path / "state.json"))
+    policy = _policy(receipt_mode, terminal=lambda v, s: None)
+    result = run_durable_loop(_Executor(receipt_mode), store, policy)
+    assert result["status"] == "INCONCLUSIVE"
+    assert store.load()["status"] == "INCONCLUSIVE"

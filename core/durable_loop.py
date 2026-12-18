@@ -1,5 +1,6 @@
 """Governed durable execution loop."""
 from __future__ import annotations
+import json
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
@@ -70,6 +71,11 @@ class LoopPolicy:
             raise ValueError("failure_state must be a non-empty string")
         if self.failure_state not in self.terminal_states:
             raise ValueError("failure_state must be an authorized terminal state")
+        # Failure and budget exhaustion are fail-closed outcomes; neither may be PASS.
+        if self.failure_state == "PASS":
+            raise ValueError("failure_state must not be PASS")
+        if self.budget_exhaustion_state == "PASS":
+            raise ValueError("budget_exhaustion_state must not be PASS")
         if not isinstance(self.require_execution_receipt, bool):
             raise ValueError("require_execution_receipt must be boolean")
         if self.require_execution_receipt and self.execution_receipt_validator is None:
@@ -515,28 +521,37 @@ def run_durable_loop(executor: Executor, store: StateStore, policy: LoopPolicy) 
                 # can repeat ACT for this step.
                 try:
                     continuation = policy.blocked_continuation(deepcopy(verification), deepcopy(state))
+                    snapshot = None
+                    history_snapshot = None
                     if continuation is not None:
                         if not isinstance(continuation, Mapping):
                             raise ValueError("blocked continuation must be a mapping")
+                        # C1: convert and copy exactly once; validate and persist only
+                        # this snapshot, never the caller's live Mapping (F1, F2).
+                        snapshot = deepcopy(dict(continuation))
                         required = ("authority", "evidence_refs", "next_operation_id", "reason")
-                        missing = [k for k in required if k not in continuation]
+                        missing = [k for k in required if k not in snapshot]
                         if missing:
                             raise ValueError(f"blocked continuation missing fields: {missing}")
-                        if not isinstance(continuation.get("evidence_refs"), list) or not continuation["evidence_refs"]:
+                        if not isinstance(snapshot.get("evidence_refs"), list) or not snapshot["evidence_refs"]:
                             raise ValueError("blocked continuation requires verified evidence refs")
-                        if not all(isinstance(x, str) and x.strip() for x in continuation["evidence_refs"]):
+                        if not all(isinstance(x, str) and x.strip() for x in snapshot["evidence_refs"]):
                             raise ValueError("blocked continuation evidence refs are invalid")
-                        if continuation.get("authority") != "AIOS_CONTROL_PLANE":
+                        if snapshot.get("authority") != "AIOS_CONTROL_PLANE":
                             raise ValueError("blocked continuation authority is not AIOS_CONTROL_PLANE")
-                        if not isinstance(continuation.get("next_operation_id"), str) or not continuation["next_operation_id"].strip():
+                        if not isinstance(snapshot.get("next_operation_id"), str) or not snapshot["next_operation_id"].strip():
                             raise ValueError("blocked continuation next operation is invalid")
-                        next_operation = continuation["next_operation_id"]
+                        next_operation = snapshot["next_operation_id"]
                         if next_operation == "pcb.eda@1":
                             verified = set(state.get("verified_evidence_refs") or [])
-                            if any(ref not in verified for ref in continuation["evidence_refs"]):
+                            if any(ref not in verified for ref in snapshot["evidence_refs"]):
                                 raise ValueError("pcb.eda redispatch requires persisted verified evidence refs")
                         elif next_operation != "pcb.eda.discover_evidence":
                             raise ValueError(f"unauthorized blocked continuation operation: {next_operation}")
+                        # Same encoding the durable WAL uses: a snapshot that cannot be
+                        # committed must fail here, under this handler, not after ACT.
+                        json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                        history_snapshot = deepcopy(snapshot)
                 except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"
                     obligation = {
@@ -558,10 +573,10 @@ def run_durable_loop(executor: Executor, store: StateStore, policy: LoopPolicy) 
                     }
                     _persist_or_fail_closed(state, store, policy)
                     return state
-                if continuation is not None:
+                if snapshot is not None:
                     state["status"] = "RUNNING"
-                    state["continuation"] = deepcopy(dict(continuation))
-                    state["history"][-1]["continuation"] = deepcopy(dict(continuation))
+                    state["continuation"] = snapshot
+                    state["history"][-1]["continuation"] = history_snapshot
                     if not _persist_or_fail_closed(state, store, policy):
 
                         return state
