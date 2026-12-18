@@ -22,6 +22,7 @@ _PROTECTED_STATE_FIELDS = frozenset({
     "continue_contract",
     "policy_digest",
     "in_flight_attempt",
+    "repair_obligation",
 })
 
 class StateStore(Protocol):
@@ -433,10 +434,12 @@ def run_durable_loop(executor: Executor, store: StateStore, policy: LoopPolicy) 
             # UNKNOWN proves neither effect completion nor safe continuation. Keep
             # its receipt for reconciliation, but never let its state_patch promote
             # evidence refs or schedule another operation.
-            if patch is not None and (
-                not policy.require_execution_receipt
-                or (receipt is not None and receipt.get("status") == "OBSERVED")
-            ):
+            observed_receipt = (
+                policy.require_execution_receipt
+                and receipt is not None
+                and receipt.get("status") == "OBSERVED"
+            )
+            if patch is not None and (not policy.require_execution_receipt or observed_receipt):
                 if policy.require_execution_receipt:
                     if policy.state_patch_validator is None or receipt is None:
                         raise ValueError("state patch validation is not configured for receipt-governed execution")
@@ -445,20 +448,21 @@ def run_durable_loop(executor: Executor, store: StateStore, policy: LoopPolicy) 
                     )
                     if patch_validation_result is not None:
                         raise ValueError("state_patch_validator must return None or raise to reject")
-                # Crash-safe receipt boundary: durably bind the validated provider
-                # receipt and its validated patch to the in-flight attempt before
-                # applying any patch. Recovery can then reconcile this exact attempt
-                # without invoking the provider again.
-                if policy.require_execution_receipt and receipt is not None and receipt.get("status") == "OBSERVED":
-                    intent = deepcopy(dict(state["in_flight_attempt"]))
-                    intent["status"] = "RECEIPT_VALIDATED"
-                    intent["validated_receipt"] = deepcopy(dict(receipt))
-                    intent["validated_state_patch"] = deepcopy(dict(patch or {}))
-                    intent["validated_verification"] = deepcopy(dict(verification))
-                    intent["validated_action_result"] = deepcopy(action_result)
-                    state["in_flight_attempt"] = intent
-                    if not _persist_or_fail_closed(state, store, policy):
-                        return state
+            # Crash-safe receipt boundary (H-08): durably bind every validated
+            # OBSERVED receipt to the in-flight attempt before applying any patch,
+            # whether or not the verifier supplied a state_patch. Recovery can then
+            # reconcile this exact attempt without invoking the provider again.
+            if observed_receipt:
+                intent = deepcopy(dict(state["in_flight_attempt"]))
+                intent["status"] = "RECEIPT_VALIDATED"
+                intent["validated_receipt"] = deepcopy(dict(receipt))
+                intent["validated_state_patch"] = deepcopy(dict(patch or {}))
+                intent["validated_verification"] = deepcopy(dict(verification))
+                intent["validated_action_result"] = deepcopy(action_result)
+                state["in_flight_attempt"] = intent
+                if not _persist_or_fail_closed(state, store, policy):
+                    return state
+            if patch is not None and (not policy.require_execution_receipt or observed_receipt):
                 _apply_state_patch(state, patch)
         except Exception as exc:
             state["status"] = policy.failure_state
@@ -505,29 +509,56 @@ def run_durable_loop(executor: Executor, store: StateStore, policy: LoopPolicy) 
             return state
         if terminal is not None:
             if terminal == "BLOCKED" and policy.blocked_continuation is not None:
-                continuation = policy.blocked_continuation(deepcopy(verification), deepcopy(state))
+                # H-05: a continuation failure happens after the external effect.
+                # Never let it escape: persist the fail-closed state, the step and
+                # its history, plus an explicit repair obligation, so no later run
+                # can repeat ACT for this step.
+                try:
+                    continuation = policy.blocked_continuation(deepcopy(verification), deepcopy(state))
+                    if continuation is not None:
+                        if not isinstance(continuation, Mapping):
+                            raise ValueError("blocked continuation must be a mapping")
+                        required = ("authority", "evidence_refs", "next_operation_id", "reason")
+                        missing = [k for k in required if k not in continuation]
+                        if missing:
+                            raise ValueError(f"blocked continuation missing fields: {missing}")
+                        if not isinstance(continuation.get("evidence_refs"), list) or not continuation["evidence_refs"]:
+                            raise ValueError("blocked continuation requires verified evidence refs")
+                        if not all(isinstance(x, str) and x.strip() for x in continuation["evidence_refs"]):
+                            raise ValueError("blocked continuation evidence refs are invalid")
+                        if continuation.get("authority") != "AIOS_CONTROL_PLANE":
+                            raise ValueError("blocked continuation authority is not AIOS_CONTROL_PLANE")
+                        if not isinstance(continuation.get("next_operation_id"), str) or not continuation["next_operation_id"].strip():
+                            raise ValueError("blocked continuation next operation is invalid")
+                        next_operation = continuation["next_operation_id"]
+                        if next_operation == "pcb.eda@1":
+                            verified = set(state.get("verified_evidence_refs") or [])
+                            if any(ref not in verified for ref in continuation["evidence_refs"]):
+                                raise ValueError("pcb.eda redispatch requires persisted verified evidence refs")
+                        elif next_operation != "pcb.eda.discover_evidence":
+                            raise ValueError(f"unauthorized blocked continuation operation: {next_operation}")
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {exc}"
+                    obligation = {
+                        "kind": "BLOCKED_CONTINUATION_FAILED",
+                        "step": state["step"],
+                        "error": error,
+                        "required_action": "explicit repair or reconciliation before any continuation",
+                    }
+                    if receipt is not None:
+                        obligation["effect_id"] = receipt.get("effect_id")
+                        obligation["attempt_id"] = receipt.get("attempt_id")
+                    state["status"] = policy.failure_state
+                    state["block_reason"] = f"blocked continuation failed: {error}"
+                    state["repair_obligation"] = obligation
+                    state["terminal_evidence"] = {
+                        "step": state["step"],
+                        "status": policy.failure_state,
+                        "verification": {"reason": state["block_reason"]},
+                    }
+                    _persist_or_fail_closed(state, store, policy)
+                    return state
                 if continuation is not None:
-                    if not isinstance(continuation, Mapping):
-                        raise ValueError("blocked continuation must be a mapping")
-                    required = ("authority", "evidence_refs", "next_operation_id", "reason")
-                    missing = [k for k in required if k not in continuation]
-                    if missing:
-                        raise ValueError(f"blocked continuation missing fields: {missing}")
-                    if not isinstance(continuation.get("evidence_refs"), list) or not continuation["evidence_refs"]:
-                        raise ValueError("blocked continuation requires verified evidence refs")
-                    if not all(isinstance(x, str) and x.strip() for x in continuation["evidence_refs"]):
-                        raise ValueError("blocked continuation evidence refs are invalid")
-                    if continuation.get("authority") != "AIOS_CONTROL_PLANE":
-                        raise ValueError("blocked continuation authority is not AIOS_CONTROL_PLANE")
-                    if not isinstance(continuation.get("next_operation_id"), str) or not continuation["next_operation_id"].strip():
-                        raise ValueError("blocked continuation next operation is invalid")
-                    next_operation = continuation["next_operation_id"]
-                    if next_operation == "pcb.eda@1":
-                        verified = set(state.get("verified_evidence_refs") or [])
-                        if any(ref not in verified for ref in continuation["evidence_refs"]):
-                            raise ValueError("pcb.eda redispatch requires persisted verified evidence refs")
-                    elif next_operation != "pcb.eda.discover_evidence":
-                        raise ValueError(f"unauthorized blocked continuation operation: {next_operation}")
                     state["status"] = "RUNNING"
                     state["continuation"] = deepcopy(dict(continuation))
                     state["history"][-1]["continuation"] = deepcopy(dict(continuation))
