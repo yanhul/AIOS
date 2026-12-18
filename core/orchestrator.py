@@ -4,7 +4,7 @@ import hashlib
 import os
 import json
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
 from .authority import authorize, load_contract
 from .durable_loop import Executor, LoopPolicy, StateStore, run_durable_loop
@@ -145,6 +145,19 @@ class GovernedRuntimeExecutor(Executor):
         return result
     def verify(self, action_result: Any, state: Mapping[str, Any]) -> Any: return self.verifier(deepcopy(action_result), deepcopy(state))
 
+# B3.1: LoopPolicy fields the governed path sets itself. Every other field is
+# preserved from the caller via dataclasses.replace(). Order matters only for
+# readability; tests pin this set against dataclasses.fields(LoopPolicy)
+# and against the keyword arguments passed to replace() below.
+GOVERNED_POLICY_OVERRIDES = (
+    "resume_validator",          # governed validate_resume, then caller (reject only)
+    "policy_digest",             # from the governing contract
+    "terminal_states",           # from the governing contract
+    "intent_identity",           # B2 derived identity; never caller-chosen
+    "require_execution_receipt", # forced False until B3.2
+)
+
+
 def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateStore, policy: LoopPolicy) -> Mapping[str, Any]:
     """Run/resume the single AIOS durable loop with authority-bound state."""
     authorize(executor.aios_dir, executor.contract_id, executor.permit_id)
@@ -174,18 +187,29 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         if state.get("execution_id") != execution_id: raise ValueError("persisted execution identity does not match execution context")
         authorize(executor.aios_dir, executor.contract_id, executor.permit_id)
 
-    bound_policy = LoopPolicy(
-        max_steps=policy.max_steps,
-        terminal_evaluator=policy.terminal_evaluator,
-        action_authorizer=policy.action_authorizer,
-        resume_validator=validate_resume,
+    # B3.1: receipt-governed execution is enabled only with B3.2/B3.3. Until then
+    # a caller may not switch it on: the governed path has no authoritative
+    # receipt producer yet, so a caller validator would be the only authority.
+    if policy.require_execution_receipt:
+        raise PermissionError("governed receipt mode is not enabled until B3.2; caller may not enable require_execution_receipt")
+
+    caller_resume_validator = policy.resume_validator
+
+    def governed_then_caller_resume(state: Mapping[str, Any]) -> None:
+        # Governed authority first; the caller may only add rejection.
+        validate_resume(state)
+        if caller_resume_validator is not None:
+            if caller_resume_validator(deepcopy(dict(state))) is not None:
+                raise ValueError("caller resume_validator must return None or raise to reject")
+
+    # B3.1 (H-01): preserve every caller field; override only governed authority.
+    bound_policy = replace(
+        policy,
+        resume_validator=governed_then_caller_resume,
         policy_digest=contract["policy_digest"],
         terminal_states=governing_terminal_states,
-        budget_exhaustion_state=policy.budget_exhaustion_state,
-        failure_state=policy.failure_state,
-        blocked_continuation=policy.blocked_continuation,
-        # Wired for receipt-governed execution; the governed path enables receipt mode in B3.
         intent_identity=lambda state, step: derive_operation_identity(executor.contract_id, executor.actor, step),
+        require_execution_receipt=False,
     )
     identity = {"execution_id": execution_id, "identity_version": IDENTITY_VERSION, "actor": executor.actor}
     loaded = store.load()
