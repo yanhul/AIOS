@@ -60,14 +60,19 @@ def _contract_has_l6_effects(aios_dir: str, contract_id: str) -> bool:
     """Read-only: does any L6 effect record already exist for this contract?
 
     Legacy states keyed effects by decider-chosen ids, so the derived id alone
-    cannot prove that no effect happened. Any unreadable record fails closed.
+    cannot prove that no effect happened. Any unreadable, unlistable or
+    unidentifiable record fails closed (True): ownership must be proven foreign.
     """
     directory = os.path.join(aios_dir, "effects")
     if not os.path.exists(directory):
         return False
     if not os.path.isdir(directory):
         return True
-    for name in os.listdir(directory):
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return True
+    for name in names:
         if not name.endswith(".json"):
             continue
         try:
@@ -75,7 +80,10 @@ def _contract_has_l6_effects(aios_dir: str, contract_id: str) -> bool:
                 record = json.load(fh)
         except (OSError, ValueError):
             return True
-        if not isinstance(record, Mapping) or record.get("contract_id") == contract_id:
+        if not isinstance(record, Mapping):
+            return True
+        owner = record.get("contract_id")
+        if not isinstance(owner, str) or not owner.strip() or owner == contract_id:
             return True
     return False
 

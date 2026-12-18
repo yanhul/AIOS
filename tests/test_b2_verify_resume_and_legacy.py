@@ -328,17 +328,13 @@ def test_scan_invalid_utf8_record_fails_closed(tmp_path):
     _assert_legacy_blocked(*_run_legacy(world))
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "DEFECT V-1 (NOT FIXED, production change not authorised in this verification): "
-    "_contract_has_l6_effects treats a JSON object without a string contract_id as "
-    "belonging to another contract, so an unidentifiable record does not fail closed "
-    "(core/orchestrator.py:78)."))
 @pytest.mark.parametrize("record", [
     {"record_type": "EXTERNAL_EFFECT", "state": "DISPATCHED"},
     {"record_type": "EXTERNAL_EFFECT", "contract_id": None, "state": "DISPATCHED"},
     {"record_type": "EXTERNAL_EFFECT", "contract_id": 123, "state": "DISPATCHED"},
     {"record_type": "EXTERNAL_EFFECT", "contract_id": "", "state": "DISPATCHED"},
-], ids=["missing", "null", "non_string", "empty"])
+    {"record_type": "EXTERNAL_EFFECT", "contract_id": "   ", "state": "DISPATCHED"},
+], ids=["missing", "null", "non_string", "empty", "whitespace"])
 def test_scan_record_without_identifiable_contract_fails_closed(tmp_path, record):
     world = make_world(tmp_path)
     with open(os.path.join(_effects_dir(world), "EF-unidentified.json"), "w", encoding="utf-8") as fh:
@@ -390,10 +386,9 @@ def test_scan_effects_path_is_a_file_fails_closed(tmp_path):
     _assert_legacy_blocked(*_run_legacy(world))
 
 
-def test_scan_unlistable_effects_directory_fails_closed_without_effect(tmp_path, monkeypatch):
-    """os.listdir failure is not caught by the scan: it raises out of
-    run_governed_execution. That is fail-closed (no callback, no effect, state
-    unchanged) but it is not a durable BLOCKED state. Reported as V-2."""
+def test_scan_unlistable_effects_directory_persists_blocked(tmp_path, monkeypatch):
+    """V-2: an os.listdir failure on the effects directory must persist a durable
+    BLOCKED state with the legacy repair obligation, not propagate or bootstrap."""
     world = make_world(tmp_path)
     effects = _effects_dir(world)
     real_listdir = os.listdir
@@ -404,24 +399,27 @@ def test_scan_unlistable_effects_directory_fails_closed_without_effect(tmp_path,
         return real_listdir(path)
 
     monkeypatch.setattr(orch.os, "listdir", failing_listdir)
-    store = MemoryStateStore(_legacy_fresh_state(world))
+    probe = Probe(monkeypatch)
     adapter = Adapter()
-    with pytest.raises(PermissionError):
-        run_governed_execution(
-            executor=GovernedRuntimeExecutor(
-                aios_dir=world["aios"], contract_id=world["contract_id"], permit_id=world["permit_id"],
-                actor=world["actor"], adapter=adapter, observer=Probe.results["observer"],
-                decider=Probe.results["decider"], verifier=Probe.results["verifier"]),
-            store=store,
-            policy=LoopPolicy(max_steps=1, terminal_evaluator=Probe.results["terminal_evaluator"],
-                              action_authorizer=lambda d, s: None,
-                              policy_digest=world["contract"]["policy_digest"],
-                              terminal_states=frozenset(world["contract"]["terminal_states"])))
+    store = MemoryStateStore(_legacy_fresh_state(world))
+    result = probed_run(world, store, probe, adapter)
     monkeypatch.setattr(orch.os, "listdir", real_listdir)
-    assert adapter.calls == 0
+
+    assert result["status"] == "BLOCKED", result
+    assert result["repair_obligation"]["kind"] == "LEGACY_EXECUTION_IDENTITY"
+    # Durable: the persisted state itself is BLOCKED with the obligation.
+    assert store.state["status"] == "BLOCKED"
+    assert store.state["repair_obligation"]["kind"] == "LEGACY_EXECUTION_IDENTITY"
     assert "execution_id" not in store.state
-    assert store.state["status"] == "RUNNING"
+    assert probe.callbacks == []
+    assert "l6.create_effect" not in probe.events and "l6.dispatch" not in probe.events
+    assert adapter.calls == 0
     assert effects_for(world["aios"], world["contract_id"]) == []
+    assert real_listdir(effects) == []
+    # A later resume stays blocked.
+    again = probed_run(world, store, probe, adapter)
+    assert again["status"] == "BLOCKED"
+    assert adapter.calls == 0
 
 
 def test_scan_ignores_non_json_files(tmp_path):
