@@ -73,8 +73,6 @@ def _non_default_caller_policy(world):
         acceptance_predicates=(AcceptancePredicate("A-ok", "verification.verified", "eq", True),),
         continue_contract_builder=lambda state: {"contract": "ok"},
         resume_validator=lambda state: None,
-        intent_identity=lambda state, step: {"logical_operation_id": "caller", "effect_id": "caller",
-                                             "attempt_id": "caller:attempt:1"},
     )
 
 
@@ -259,3 +257,70 @@ def test_governed_bound_policy_never_enables_receipt_mode(tmp_path, monkeypatch)
     seen: list[LoopPolicy] = []
     run_with(world, _non_default_caller_policy(world), spy=seen, monkeypatch=monkeypatch)
     assert seen[0].require_execution_receipt is False
+
+
+# ------------------------------------- caller intent_identity refused (B3.1 follow-up)
+
+def _caller_identity(calls):
+    def identity(state, step):
+        calls.append(step)
+        return {"logical_operation_id": "caller", "effect_id": "caller", "attempt_id": "caller:attempt:1"}
+    return identity
+
+
+def _forbid(monkeypatch, name, hits):
+    def tripwire(*args, **kwargs):
+        hits.append(name)
+        raise AssertionError(f"{name} reached after a rejected caller intent_identity")
+    monkeypatch.setattr(orch, name, tripwire)
+
+
+def test_caller_intent_identity_rejected_before_l6_on_fresh_run(tmp_path, monkeypatch):
+    world = make_world(tmp_path)
+    identity_calls: list[int] = []
+    hits: list[str] = []
+    for name in ("create_effect", "run_durable_loop", "_contract_has_l6_effects"):
+        _forbid(monkeypatch, name, hits)
+    policy = caller_policy(world, intent_identity=_caller_identity(identity_calls))
+    store = MemoryStateStore()
+    adapter = Adapter()
+    with pytest.raises(PermissionError, match="intent_identity"):
+        run_governed_execution(executor=make_executor(world, adapter), store=store, policy=policy)
+    assert hits == []
+    assert identity_calls == []
+    assert store.state == {}
+    assert adapter.calls == 0
+    assert effects_for(world["aios"], world["contract_id"]) == []
+
+
+def test_caller_intent_identity_rejected_before_l6_on_resume(tmp_path):
+    world = make_world(tmp_path)
+    store = MemoryStateStore()
+    first, adapter, _ = run_with(world, caller_policy(world), store=store)
+    assert first["status"] == "PASS" and adapter.calls == 1
+    persisted = dict(store.state)
+    effects_before = effects_for(world["aios"], world["contract_id"])
+    calls_before = adapter.calls
+    identity_calls: list[int] = []
+    policy = caller_policy(world, intent_identity=_caller_identity(identity_calls))
+    with pytest.raises(PermissionError, match="intent_identity"):
+        run_governed_execution(executor=make_executor(world, adapter), store=store, policy=policy)
+    assert identity_calls == []
+    assert dict(store.state) == persisted
+    assert adapter.calls == calls_before
+    assert effects_for(world["aios"], world["contract_id"]) == effects_before
+
+
+def test_caller_intent_identity_none_uses_b2_derived_identity(tmp_path, monkeypatch):
+    world = make_world(tmp_path)
+    policy = caller_policy(world)
+    assert policy.intent_identity is None
+    seen: list[LoopPolicy] = []
+    result, adapter, _ = run_with(world, policy, spy=seen, monkeypatch=monkeypatch)
+    assert result["status"] == "PASS"
+    assert adapter.calls == 1
+    expected = oracle_identity(world["contract_id"], world["actor"], 0)
+    got = dict(seen[0].intent_identity({}, 0))
+    assert got["effect_id"] == expected["effect_id"]
+    ids = [e.get("effect_id") for e in effects_for(world["aios"], world["contract_id"])]
+    assert ids == [expected["effect_id"]]

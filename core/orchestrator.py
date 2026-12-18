@@ -153,7 +153,7 @@ GOVERNED_POLICY_OVERRIDES = (
     "resume_validator",          # governed validate_resume, then caller (reject only)
     "policy_digest",             # from the governing contract
     "terminal_states",           # from the governing contract
-    "intent_identity",           # B2 derived identity; never caller-chosen
+    "intent_identity",           # B2 derived identity; caller value is rejected
     "require_execution_receipt", # forced False until B3.2
 )
 
@@ -192,6 +192,12 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
     # receipt producer yet, so a caller validator would be the only authority.
     if policy.require_execution_receipt:
         raise PermissionError("governed receipt mode is not enabled until B3.2; caller may not enable require_execution_receipt")
+
+    # B3.1 follow-up: execution identity is derived from (contract_id, actor, step)
+    # only (B2). A caller-supplied intent_identity is refused, never silently
+    # replaced, and the refusal happens before any state load or L6 effect.
+    if policy.intent_identity is not None:
+        raise PermissionError("governed execution identity is derived by B2; caller may not supply intent_identity")
 
     caller_resume_validator = policy.resume_validator
 
