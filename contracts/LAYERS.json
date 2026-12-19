@@ -24,6 +24,7 @@
       "core.provider_grant_ledger",
       "core.reconcile",
       "core.repair_reconcile",
+      "core.retry_trust_chain",
       "core.trusted_test_evidence",
       "core.try_operation_receipt",
       "core.verification"
