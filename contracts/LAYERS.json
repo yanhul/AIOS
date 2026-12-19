@@ -21,6 +21,7 @@
       "core.policy_registry",
       "core.provider_authority",
       "core.provider_ed25519",
+      "core.provider_grant_ledger",
       "core.reconcile",
       "core.repair_reconcile",
       "core.trusted_test_evidence",
