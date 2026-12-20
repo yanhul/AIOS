@@ -61,6 +61,15 @@ from core.process_env import child_process_environment
 _INIT_SCRIPT = Path(__file__).with_name("_worker_containment_init.py")
 CLEANUP_GRACE_SECONDS = 10.0
 REQUIRED_CGROUP_CONTROLLERS = ("memory", "pids", "cpu")
+# Operator-only, evidence/compatibility escape for hosts whose delegation lacks the cpu
+# controller (e.g. systemd 249 user managers delegate only memory and pids). Memory and pids
+# can never be waived. A run under it reports aggregate_cpu NOT_ENFORCED; it is never a PASS
+# of the aggregate-CPU property.
+_CPU_WAIVER_ENV = "AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA"
+
+
+def _cpu_waived() -> bool:
+    return os.environ.get(_CPU_WAIVER_ENV) == "1"
 _SYSTEM_READONLY = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc")
 _UNSAFE_PATH_CHARS = (",", ":", "\\", "\n", "\x00")
 
@@ -131,6 +140,22 @@ def _swap_total() -> int:
     return 0
 
 
+def _fs_type(path: str) -> str | None:
+    """Filesystem type of the mount containing ``path`` (longest mount-point prefix)."""
+    path = os.path.realpath(path)
+    best, kind = "", None
+    try:
+        with open("/proc/self/mountinfo") as fh:
+            for line in fh:
+                left, _, right = line.partition(" - ")
+                mp = left.split()[4].encode().decode("unicode_escape")
+                if (path == mp or path.startswith(mp.rstrip("/") + "/")) and len(mp) >= len(best):
+                    best, kind = mp, right.split()[0]
+    except OSError:
+        return None
+    return kind
+
+
 class _Cgroup:
     """Mandatory memory/pids/cpu cgroup for one run (v2 delegated parent, or v1 as host root)."""
 
@@ -138,6 +163,7 @@ class _Cgroup:
         self.dirs: dict[str, Path] = {}
         self.version: str | None = None
         self.readback: dict[str, str] = {}
+        self.cpu_enforced = False
 
     @staticmethod
     def _self_paths() -> dict[str, str]:
@@ -168,9 +194,12 @@ class _Cgroup:
                 enabled = (base / "cgroup.subtree_control").read_text().split()
             except OSError as exc:
                 raise ContainmentUnavailable(f"delegated cgroup v2 parent unusable: {exc}") from exc
-            missing = [c for c in REQUIRED_CGROUP_CONTROLLERS if c not in enabled]
+            missing = [c for c in REQUIRED_CGROUP_CONTROLLERS if c not in enabled
+                       and not (c == "cpu" and _cpu_waived())]
             if missing:
                 raise ContainmentUnavailable(f"delegated cgroup {base} lacks mandatory controllers {missing}")
+            if _fs_type(str(base)) != "cgroup2":
+                raise ContainmentUnavailable(f"delegated cgroup parent {base} is not on a cgroup v2 filesystem")
             d = base / tag
             d.mkdir(mode=0o700)
             self.dirs["unified"] = d
@@ -183,14 +212,16 @@ class _Cgroup:
                 raise ContainmentUnavailable("swap is enabled but memory.swap.max is unavailable")
             if (d / "memory.oom.group").exists():
                 self._set(d, "memory.oom.group", "1")
-            self._set(d, "cpu.max", f"{quota} {period}")
+            if "cpu" in enabled:
+                self._set(d, "cpu.max", f"{quota} {period}")
+                self.cpu_enforced = True
             return
         paths = self._self_paths()
         self.version = "v1"
         for controller in REQUIRED_CGROUP_CONTROLLERS + ("cpuacct",):
             root = Path("/sys/fs/cgroup") / controller
             if controller not in paths or not (root / "cgroup.procs").exists():
-                if controller == "cpuacct":
+                if controller == "cpuacct" or (controller == "cpu" and _cpu_waived()):
                     continue
                 raise ContainmentUnavailable(
                     f"mandatory cgroup controller {controller!r} unavailable (no delegated cgroup v2 "
@@ -211,8 +242,10 @@ class _Cgroup:
                 self._set(mem, "memory.memsw.limit_in_bytes", str(limits.memory_bytes))
             elif swap:
                 raise ContainmentUnavailable("swap is enabled but memory.memsw.limit_in_bytes is unavailable")
-            self._set(self.dirs["cpu"], "cpu.cfs_period_us", str(period))
-            self._set(self.dirs["cpu"], "cpu.cfs_quota_us", quota)
+            if "cpu" in self.dirs:
+                self._set(self.dirs["cpu"], "cpu.cfs_period_us", str(period))
+                self._set(self.dirs["cpu"], "cpu.cfs_quota_us", quota)
+                self.cpu_enforced = True
         except OSError as exc:
             raise ContainmentUnavailable(f"cannot set mandatory cgroup limits: {exc}") from exc
 
@@ -223,19 +256,24 @@ class _Cgroup:
             d = self.dirs["unified"]
             checks = {"pids.max": str(limits.max_processes + 2), "memory.max": str(want_mem)}
             got = {k: (d / k).read_text().strip() for k in checks}
-            cpu = (d / "cpu.max").read_text().split()
-            ok = all(got[k] == v for k, v in checks.items()) and cpu[0] != "max"
-            got["cpu.max"] = " ".join(cpu)
+            ok = all(got[k] == v for k, v in checks.items())
+            if self.cpu_enforced:
+                cpu = (d / "cpu.max").read_text().split()
+                ok = ok and cpu[0] != "max"
+                got["cpu.max"] = " ".join(cpu)
         else:
             got = {"pids.max": (self.dirs["pids"] / "pids.max").read_text().strip(),
-                   "memory.limit_in_bytes": (self.dirs["memory"] / "memory.limit_in_bytes").read_text().strip(),
-                   "cpu.cfs_quota_us": (self.dirs["cpu"] / "cpu.cfs_quota_us").read_text().strip()}
+                   "memory.limit_in_bytes": (self.dirs["memory"] / "memory.limit_in_bytes").read_text().strip()}
             # v1 rounds the memory limit to the page size
             ok = (got["pids.max"] == str(limits.max_processes + 2)
-                  and 0 < int(got["memory.limit_in_bytes"]) <= want_mem
-                  and int(got["cpu.cfs_quota_us"]) > 0)
+                  and 0 < int(got["memory.limit_in_bytes"]) <= want_mem)
+            if self.cpu_enforced:
+                got["cpu.cfs_quota_us"] = (self.dirs["cpu"] / "cpu.cfs_quota_us").read_text().strip()
+                ok = ok and int(got["cpu.cfs_quota_us"]) > 0
         if not ok:
             raise ContainmentUnavailable(f"cgroup limits did not take effect: {got}")
+        if not self.cpu_enforced and not _cpu_waived():
+            raise ContainmentUnavailable("aggregate CPU quota not enforced")
         return got
 
     def attach(self, pid: int) -> None:
@@ -456,7 +494,9 @@ def run_contained(
         "enforcement": {
             "process_tree": "pid_namespace", "aggregate_memory": f"cgroup_{cgroup.version}",
             "process_count": f"cgroup_{cgroup.version}" + ("" if host_root else "+rlimit_nproc"),
-            "aggregate_cpu": f"cgroup_{cgroup.version}", "filesystem": "private_root_readonly_binds",
+            "aggregate_cpu": (f"cgroup_{cgroup.version}" if cgroup.cpu_enforced
+                              else f"NOT_ENFORCED({_CPU_WAIVER_ENV}=1)"),
+            "filesystem": "private_root_readonly_binds",
             "aggregate_disk": "tmpfs_only_writable(overlay_discarded)+rlimit_fsize",
             "network": "allowed_by_caller" if allow_network else "netns_loopback_only",
             "output": "parent_byte_caps",

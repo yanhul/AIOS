@@ -553,3 +553,17 @@ def test_network_positive_control_when_explicitly_allowed(tmp_path):
         assert result.status == "PASS", result.details["results"][0]["stderr_tail"]
     finally:
         srv.close()
+
+
+def test_refuses_a_fake_cgroup_directory(tmp_path, monkeypatch):
+    """A plain directory that merely lists the controllers is not a cgroup: writes to its knobs
+    would 'read back' fine while enforcing nothing."""
+    fake = tmp_path / "cg"
+    fake.mkdir()
+    (fake / "cgroup.subtree_control").write_text("memory pids cpu\n")
+    marker = tmp_path / "ran"
+    worker = _worker(tmp_path, f"open({str(marker)!r}, 'w').write('ran')", timeout=30)
+    monkeypatch.setenv("AIOS_WORKER_CGROUP_V2_PARENT", str(fake))
+    with pytest.raises(WorkerContainmentError, match="not on a cgroup v2 filesystem"):
+        worker.test()
+    assert not marker.exists()
