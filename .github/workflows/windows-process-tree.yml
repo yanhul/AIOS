@@ -22,6 +22,8 @@ jobs:
       # Full checkout with core.protectNTFS on: the repository no longer tracks
       # paths that are invalid on Windows (tests/test_repo_windows_portable_paths.py).
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

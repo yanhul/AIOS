@@ -37,9 +37,9 @@ from typing import Mapping, Sequence
 __all__ = [
     "UNTRUSTED", "TRUSTED_TOOL", "INTERNAL_TEST", "PROFILES", "CallerPolicy", "CALLERS",
     "CREDENTIAL_GROUPS", "EnvironmentPolicyError", "UnknownCallerError", "UnknownProfileError",
-    "UnapprovedEnvironmentError", "GitConfigRejected", "child_process_environment",
+    "UnapprovedEnvironmentError", "GitConfigRejected", "PUBLIC_MATERIAL", "child_process_environment",
     "is_credential_name", "git_hardening_environment", "git_config_findings", "git_environment",
-    "run_git",
+    "git_forbidden_args", "run_git",
 ]
 
 UNTRUSTED = "untrusted"          # may execute candidate/repository/workload-controlled code
@@ -90,6 +90,30 @@ _CREDENTIAL_PATTERN = re.compile(
     r"TOKEN|SECRET|PASSW|PRIVATE|KEYRING|SIGNING|CREDENTIAL|COOKIE|SESSION|AUTHORIZATION"
     r"|API_?KEY|(^|_)KEYS?(_|$)")
 _CREDENTIAL_PREFIXES = ("ACTIONS_", "AWS_", "AZURE_", "GOOGLE_APPLICATION_", "SSH_AUTH")
+
+
+# Public verification material whose names look credential-shaped. Only these exact names, only
+# for callers that list them in ``public_inherit``, and only when the value validates as a public
+# key registry. Never caller-supplied.
+_ED25519_PUBLIC_REGISTRY = re.compile(r"ed25519:[0-9A-Za-z_.:\-]{1,128}")
+
+
+def _validate_public_key_registry(name: str, value: str) -> None:
+    import json
+    try:
+        data = json.loads(value)
+    except ValueError as exc:
+        raise UnapprovedEnvironmentError(f"{name} is not a JSON public-key registry") from exc
+    if not isinstance(data, dict) or len(data) > 64 or not all(
+            isinstance(k, str) and _ED25519_PUBLIC_REGISTRY.fullmatch(k)
+            and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for k, v in data.items()):
+        raise UnapprovedEnvironmentError(f"{name} must map ed25519:<id> to 64-hex public keys")
+
+
+PUBLIC_MATERIAL: Mapping[str, object] = {
+    # Read by the pinned Harness Gateway CLI (gateway.py) to pin AIOS retry-permit signers.
+    "AIOS_GATEWAY_RETRY_PUBLIC_KEYS": _validate_public_key_registry,
+}
 
 
 def _norm(name: str) -> str:
@@ -177,6 +201,8 @@ class CallerPolicy:
     lifecycle: str
     inherit: frozenset = field(default_factory=frozenset)  # extra parent variables copied if present
     accept: frozenset = field(default_factory=frozenset)   # keys only the caller supplies (no inheritance)
+    git: bool = False  # a Git call site: its environment is only available through git_environment()
+    public_inherit: frozenset = field(default_factory=frozenset)  # validated PUBLIC_MATERIAL names
 
     def __post_init__(self):
         if self.profile not in PROFILES:
@@ -186,6 +212,9 @@ class CallerPolicy:
         for name in set(self.inherit) | set(self.accept):
             if is_credential_name(name) or name.upper().startswith("GIT_"):
                 raise EnvironmentPolicyError(f"caller policy may not approve {name!r}")
+        for name in self.public_inherit:
+            if name not in PUBLIC_MATERIAL:
+                raise EnvironmentPolicyError(f"{name!r} is not registered public material")
 
     @property
     def inheritable(self) -> frozenset:
@@ -196,8 +225,16 @@ class CallerPolicy:
         return frozenset(_norm(k) for k in PROFILES[self.profile] | self.inherit | self.accept)
 
 
-def _c(profile, purpose, lifecycle="per-invocation", inherit=(), accept=()):
-    return CallerPolicy(profile, purpose, lifecycle, frozenset(inherit), frozenset(accept))
+def _c(profile, purpose, lifecycle="per-invocation", inherit=(), accept=(), git=False, public_inherit=()):
+    return CallerPolicy(profile, purpose, lifecycle, frozenset(inherit), frozenset(accept), git,
+                        frozenset(public_inherit))
+
+
+def _g(purpose, lifecycle="per-invocation"):
+    """A Git call site: trusted_tool profile, environment only via git_environment()/run_git()."""
+    if not lifecycle:
+        raise EnvironmentPolicyError("caller policy needs a lifecycle")
+    return CallerPolicy(TRUSTED_TOOL, purpose, lifecycle, git=True)
 
 
 _GIT = "fixed git argv on a checkout that may be candidate-patched"
@@ -209,13 +246,14 @@ CALLERS: Mapping[str, CallerPolicy] = {
     "adapters.kicad.cli": _c(TRUSTED_TOOL, "kicad-cli on a caller-supplied project"),
     "adapters.pcb_eda.audit_kit": _c(TRUSTED_TOOL, "Altium Audit Kit CLI on a caller-supplied project"),
     "adapters.minimind.workload": _c(UNTRUSTED, "MiniMind workload (receipt-producing child)"),
-    "adapters.minimind.git_head": _c(TRUSTED_TOOL, "git rev-parse HEAD of the external MiniMind checkout"),
+    "adapters.minimind.git_head": _g("git rev-parse HEAD of the external MiniMind checkout"),
     # core/
-    "core.agent_repair_worker.git": _c(TRUSTED_TOOL, _GIT),
+    "core.agent_repair_worker.git": _g(_GIT),
     "core.agent_repair_worker.tests": _c(UNTRUSTED, "repository-controlled test commands after a patch",
                                          inherit=_TOOLCHAIN, accept=_SANDBOX_KEYS),
-    "core.repository_patch_adapter.git": _c(TRUSTED_TOOL, _GIT),
-    "core.gateway_effect_adapter.cli": _c(TRUSTED_TOOL, "gateway CLI (state/identity passed as argv)"),
+    "core.repository_patch_adapter.git": _g(_GIT),
+    "core.gateway_effect_adapter.cli": _c(TRUSTED_TOOL, "gateway CLI (state/identity passed as argv)",
+                                          public_inherit={"AIOS_GATEWAY_RETRY_PUBLIC_KEYS"}),
     "core.trusted_test_evidence.launcher": _c(TRUSTED_TOOL, "sudo/unshare/env -i launcher for pytest"),
     "core.trusted_test_evidence.candidate_pytest": _c(
         UNTRUSTED, "pytest over a candidate tree (env -i payload)", inherit=_TOOLCHAIN,
@@ -225,8 +263,8 @@ CALLERS: Mapping[str, CallerPolicy] = {
     "scripts.check_minimind_capability.adapter": _c(
         TRUSTED_TOOL, "repo MiniMind capability adapter run as a script",
         inherit={"MINIMIND_EXPECTED_REV"}, accept={"MINIMIND_ROOT"}),
-    "scripts.ci_repair.git": _c(TRUSTED_TOOL, _GIT, "per-workflow-step"),
-    "scripts.ci_repair_run_trusted_tests.git": _c(TRUSTED_TOOL, _GIT, "per-workflow-step"),
+    "scripts.ci_repair.git": _g(_GIT, "per-workflow-step"),
+    "scripts.ci_repair_run_trusted_tests.git": _g(_GIT, "per-workflow-step"),
     "scripts.ci_repair_run_trusted_tests.sudo_chown": _c(TRUSTED_TOOL, "sudo chown of sandbox trees",
                                                          "per-workflow-step"),
     "scripts.product_e2e.child": _c(INTERNAL_TEST, "the script re-executing itself as a crash child"),
@@ -236,9 +274,9 @@ CALLERS: Mapping[str, CallerPolicy] = {
         inherit=_TOOLCHAIN | {"HOME", "TMPDIR"},
         accept={"PYTHONPATH", "AIOS_POLICY_DIGEST", "AIOS_CONTRACT_ID", "AIOS_EXECUTION_ID",
                 "AIOS_CAPABILITY", "AIOS_PROBLEM"}),
-    "scripts.run_pcb_eda_schematic_durable.git": _c(TRUSTED_TOOL, "git rev-parse of the Audit Kit checkout"),
+    "scripts.run_pcb_eda_schematic_durable.git": _g("git rev-parse of the Audit Kit checkout"),
     "scripts.run_pcb_eda_schematic_durable.e2e_phase": _c(TRUSTED_TOOL, "Audit Kit e2e_phase.py"),
-    "scripts.test_audit_gate.git": _c(TRUSTED_TOOL, "git ls-files of the AIOS checkout"),
+    "scripts.test_audit_gate.git": _g("git diff --name-only of the AIOS checkout"),
     # research/
     "research.absorption.pytest": _c(INTERNAL_TEST, "AIOS absorption test suite"),
 }
@@ -261,7 +299,13 @@ def child_process_environment(env: Mapping[str, str] | None = None, *,
     ``env`` holds values the caller supplies explicitly; it is not a source to filter, and every
     key in it must be approved by the caller's policy. Parent values are copied only for
     inheritable keys. Git hardening entries are always set last and cannot be overridden.
+    Git invocations must not use this directly: they go through :func:`git_environment` /
+    :func:`run_git` (repository preflight), enforced by tests/test_git_boundary_ast.py.
     """
+    return _build_environment(env, caller)
+
+
+def _build_environment(env: Mapping[str, str] | None, caller: str | None) -> dict[str, str]:
     policy = _policy(caller)
     forced = {_norm(k): v for k, v in git_hardening_environment().items()}
     inheritable, suppliable = policy.inheritable, policy.suppliable
@@ -269,6 +313,11 @@ def child_process_environment(env: Mapping[str, str] | None = None, *,
     for key, value in os.environ.items():
         if _norm(key) in inheritable and not is_credential_name(key):
             result[key] = value
+    for name in sorted(policy.public_inherit):
+        value = os.environ.get(name)
+        if value is not None:
+            PUBLIC_MATERIAL[name](name, value)  # fail closed on anything but a public-key registry
+            result[name] = value
     if env is not None:
         if not isinstance(env, Mapping):
             raise TypeError("env must be a mapping")
@@ -298,8 +347,9 @@ def git_config_findings(cwd: str | os.PathLike, *, caller: str, git: str = "git"
 
     Reading configuration runs no helper. Command-scope (policy) entries are ignored.
     """
+    _require_git_caller(caller)
     proc = subprocess.run([git, "config", "--list", "--includes", "--show-scope", "-z"], cwd=cwd,
-                          env=child_process_environment(caller=caller), capture_output=True,
+                          env=_build_environment(None, caller), capture_output=True,
                           timeout=timeout, check=False)
     if proc.returncode:
         raise GitConfigRejected(f"cannot read git configuration (exit {proc.returncode}): "
@@ -325,12 +375,36 @@ def git_config_findings(cwd: str | os.PathLike, *, caller: str, git: str = "git"
     return findings
 
 
+def _require_git_caller(caller: str) -> CallerPolicy:
+    policy = _policy(caller)
+    if not policy.git:
+        raise UnknownCallerError(f"{caller!r} is not a registered Git call site (fail closed)")
+    return policy
+
+
+# Git options that would re-introduce configuration, an exec path or another repository on the
+# command line (after the policy's command-scope overrides). Never accepted by run_git().
+_GIT_FORBIDDEN_ARGS = ("-c", "--config-env", "--exec-path", "--git-dir", "--work-tree",
+                       "--namespace", "--super-prefix", "--attr-source", "--upload-pack",
+                       "--receive-pack", "--ext-diff", "--textconv")
+
+
+def git_forbidden_args(args: Sequence[str]) -> list[str]:
+    return [a for a in args if a in _GIT_FORBIDDEN_ARGS
+            or any(a.startswith(f + "=") for f in _GIT_FORBIDDEN_ARGS if f.startswith("--"))]
+
+
 def git_environment(cwd: str | os.PathLike | None = None, *, caller: str, git: str = "git") -> dict[str, str]:
-    """Child environment for a Git command in ``cwd``; refuse helper-running repository config."""
+    """Child environment for a Git command in ``cwd`` for a registered Git caller.
+
+    Refuses (fail closed) a non-Git or unknown caller, and a repository whose local/included
+    configuration names a helper that cannot be neutralised.
+    """
+    _require_git_caller(caller)
     findings = git_config_findings(os.getcwd() if cwd is None else cwd, caller=caller, git=git)
     if findings:
         raise GitConfigRejected("git configuration would run an external helper: " + ", ".join(findings))
-    return child_process_environment(caller=caller)
+    return _build_environment(None, caller)
 
 
 def run_git(args: Sequence[str], *, cwd: str | os.PathLike | None = None, caller: str,
@@ -340,6 +414,9 @@ def run_git(args: Sequence[str], *, cwd: str | os.PathLike | None = None, caller
         raise EnvironmentPolicyError("run_git owns env and never uses a shell")
     if not args or any(not isinstance(a, str) for a in args):
         raise ValueError("git arguments must be strings")
+    bad = git_forbidden_args(args)
+    if bad:
+        raise EnvironmentPolicyError(f"git option(s) {bad} would override the Git policy")
     return subprocess.run([git, *args], cwd=cwd, env=git_environment(cwd, caller=caller, git=git),
                           shell=False, **kwargs)
 
