@@ -2,7 +2,8 @@
 
 Runs the same hostile commands through AgentRepairWorker.test on any AIOS checkout and reports,
 from the host, what survived or how much was consumed. Synthetic and bounded (sleepers are
-SIGKILLed at the end). Exit 0 = every property held; 1 = at least one violation.
+SIGKILLed at the end). Exit 0 = every property held; 1 = at least one violation; 2 = sandbox unavailable (fail closed,
+nothing ran: no evidence either way).
 """
 import json, os, signal, sys, tempfile, textwrap, time, uuid
 
@@ -131,5 +132,7 @@ r4 = results["4_stdout_256MiB"]
 if r4.get("status") == "PASS": violations.append("4")
 if results["5_workspace_residue"]["residue_growth_after_return_bytes"] > 0 or results["5_workspace_residue"]["survivors"]:
     violations.append("5")
-print(json.dumps({"repo": repo, "uid": os.getuid(), "results": results, "violations": violations}, indent=1))
-sys.exit(1 if violations else 0)
+# A sandbox that could not be established is fail-closed, not evidence of containment.
+not_run = sorted(k for k, v in results.items() if "unavailable; command not run" in v.get("exception", ""))
+print(json.dumps({"repo": repo, "uid": os.getuid(), "not_run": not_run, "results": results, "violations": violations}, indent=1))
+sys.exit(1 if violations else 2 if not_run else 0)

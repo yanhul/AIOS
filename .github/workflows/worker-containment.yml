@@ -68,10 +68,13 @@ jobs:
       - name: Reproducer on this head (must report no violation)
         run: (cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$GITHUB_WORKSPACE")
       - name: Targeted containment tests
+        if: ${{ !cancelled() }}
         run: python -m pytest -q -p no:cacheprovider -rA tests/test_worker_containment.py tests/test_v4_open_residuals.py tests/test_agent_repair_worker.py
       - name: Six-layer boundary gate (strict)
+        if: ${{ !cancelled() }}
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
       - name: Full suite
+        if: ${{ !cancelled() }}
         env:
           HARNESS_GATEWAY_CLI: ${{ runner.temp }}/harness-gateway/gateway_cli.py
         run: python -m pytest -q -p no:cacheprovider -rfs
