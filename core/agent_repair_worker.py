@@ -3,17 +3,27 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
 import tempfile
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, replace
 from pathlib import Path
 from core.git_boundary import dirty_paths
 from core.process_env import child_process_environment, run_git
+from core.worker_containment import (ContainmentError, ContainmentLimits, ContainmentUnavailable,
+                                     run_contained, sha256_bytes)
 from typing import Mapping, Protocol, Sequence
 
 
 class RepairWorkerError(RuntimeError):
     pass
+
+
+class WorkerContainmentError(RepairWorkerError):
+    """Test commands could not be contained, or their cleanup could not be verified."""
+
+
+class WorkerCancelled(RepairWorkerError):
+    """test() was cancelled; the process tree was terminated and cleanup verified."""
 
 
 @dataclass(frozen=True)
@@ -75,6 +85,7 @@ class AgentRepairWorker:
         actor: str | None = None,
         durable_runtime=None,
         provider_keyring=None,
+        containment_limits: ContainmentLimits | None = None,
     ) -> None:
         self.root = Path(repository_root).resolve()
         self.authority = authority
@@ -87,6 +98,9 @@ class AgentRepairWorker:
         self.durable_runtime = durable_runtime
         self.provider_keyring = provider_keyring
         self._owned_dirty_paths: set[str] = set()
+        self._cancel = threading.Event()
+        self.containment_limits = replace(containment_limits or ContainmentLimits(),
+                                          wall_seconds=float(timeout_seconds)) if timeout_seconds > 0 else None
         if not self.root.is_dir():
             raise RepairWorkerError(f"repository root does not exist: {self.root}")
         if timeout_seconds <= 0:
@@ -238,33 +252,61 @@ class AgentRepairWorker:
                 raise RepairWorkerError("test command is not in the trusted worker allowlist")
         # Environment allowlist: do not copy runner, authority, provider, SCM or
         # deployment credentials into repository-controlled test subprocesses.
-        with tempfile.TemporaryDirectory(prefix="aios-worker-test-home-") as home:
-            # Default-deny policy: toolchain locations are inherited by policy; Git hardening and
-            # credential exclusion are applied by core.process_env (no caller can override them).
-            test_env = child_process_environment({
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                "HOME": home,
-                "TMPDIR": home,
-                "TEMP": home,
-                "TMP": home,
-                "LANG": os.environ.get("LANG", "C.UTF-8"),
-                "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
-                "CI": "true",
-                "PYTHONDONTWRITEBYTECODE": "1",
-            }, caller="core.agent_repair_worker.tests")
-            results = []
-            for i, command in enumerate(selected):
-                proc = subprocess.run(command, cwd=self.root, text=True, capture_output=True,
-                                      timeout=self.timeout_seconds, check=False, env=test_env)
-                results.append({"command": list(command), "returncode": proc.returncode,
-                                "stdout_sha256": self._sha256_text(proc.stdout),
-                                "stderr_sha256": self._sha256_text(proc.stderr),
-                                "stdout_tail": proc.stdout[-4000:], "stderr_tail": proc.stderr[-4000:]})
-                if proc.returncode:
-                    return WorkerEvidence("TEST", "FAIL", tuple(f"test:{j}:{r['returncode']}" for j, r in enumerate(results)),
-                                          {"results": results})
+        # Default-deny policy: toolchain locations are inherited by policy; Git hardening and
+        # credential exclusion are applied by core.process_env (no caller can override them).
+        # HOME/TMPDIR are replaced by the sandbox's bounded scratch tmpfs.
+        placeholder = "/nonexistent/aios-worker-test-home-"
+        test_env = child_process_environment({
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": placeholder,
+            "TMPDIR": placeholder,
+            "TEMP": placeholder,
+            "TMP": placeholder,
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
+            "CI": "true",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }, caller="core.agent_repair_worker.tests")
+        # PROC-TREE-01: each command runs in its own user+PID+mount namespace with resource
+        # limits; test() returns only after the whole tree is gone and cleanup is verified.
+        results = []
+        try:
+            return self._run_contained_tests(selected, test_env, results)
+        finally:
+            self._cancel.clear()
+
+    def _run_contained_tests(self, selected, test_env, results) -> WorkerEvidence:
+        for command in selected:
+            try:
+                run = run_contained(command, cwd=self.root, env=test_env, limits=self.containment_limits,
+                                    cancel_event=self._cancel)
+            except ContainmentUnavailable as exc:
+                raise WorkerContainmentError(f"test sandbox unavailable; command not run: {exc}") from exc
+            except ContainmentError as exc:
+                raise WorkerContainmentError(f"test process cleanup not verified: {exc}") from exc
+            stdout = run.stdout.decode("utf-8", "replace")
+            stderr = run.stderr.decode("utf-8", "replace")
+            outcome = ("cancelled" if run.cancelled else "timeout" if run.timed_out else
+                       f"{run.output_limit}_limit" if run.output_limit else str(run.returncode))
+            results.append({"command": list(command), "returncode": run.returncode, "outcome": outcome,
+                            "stdout_sha256": sha256_bytes(run.stdout),
+                            "stderr_sha256": sha256_bytes(run.stderr),
+                            "stdout_tail": stdout[-4000:], "stderr_tail": stderr[-4000:],
+                            "output_truncated": run.output_limit is not None,
+                            "containment": {k: run.report.get(k) for k in
+                                            ("mechanism", "process_limit_via", "cgroup", "limits",
+                                             "terminated_by", "cleanup", "elapsed_seconds")}})
+            if run.cancelled:
+                raise WorkerCancelled("test() cancelled; process tree terminated and cleanup verified")
+            if run.terminated_early or run.returncode:
+                return WorkerEvidence("TEST", "FAIL", tuple(f"test:{j}:{r['outcome']}" for j, r in enumerate(results)),
+                                      {"results": results})
         return WorkerEvidence("TEST", "PASS", tuple(f"test:{j}:{r['returncode']}" for j, r in enumerate(results)),
                               {"results": results})
+
+    def cancel(self) -> None:
+        """Cancel a running test(): the sandboxed process tree is killed and cleanup verified."""
+        self._cancel.set()
 
     def repair(self, *, base_sha: str, failure: Mapping[str, object],
                repository_snapshot: str, proposer: RepairProposer,
@@ -278,4 +320,5 @@ class AgentRepairWorker:
 
 
 __all__ = ["AgentRepairWorker", "PatchAuthority", "ProposedFile", "RepairProposal",
-           "RepairWorkerError", "RepairProposer", "WorkerEvidence"]
+           "RepairWorkerError", "RepairProposer", "WorkerCancelled", "WorkerContainmentError",
+           "WorkerEvidence"]

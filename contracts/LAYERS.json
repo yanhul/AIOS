@@ -48,6 +48,8 @@
       "core.gateway_effect_adapter",
       "core.repository_patch_adapter",
       "core.agent_repair_worker",
+      "core.worker_containment",
+      "core._worker_containment_init",
       "core.try_repair_provider",
       "core.worker_sandbox",
       "core.sandbox_supervisor",

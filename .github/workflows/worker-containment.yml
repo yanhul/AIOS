@@ -1,0 +1,77 @@
+name: Worker containment (PROC-TREE-01)
+
+# Narrow evidence job for the worker process-tree containment branch. Runs on push to the
+# remediation branch or by dispatch. No secrets, read-only token, no effects.
+on:
+  workflow_dispatch:
+  push:
+    branches: [security/worker-containment-v4]
+    paths:
+      - core/worker_containment.py
+      - core/_worker_containment_init.py
+      - core/agent_repair_worker.py
+      - tests/test_worker_containment.py
+      - scripts/repro_proc_tree_01.py
+      - .github/workflows/worker-containment.yml
+
+permissions:
+  contents: read
+
+jobs:
+  containment:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Checkout pinned Harness Gateway v5 CLI (full suite parity with ci.yml)
+        run: |
+          mkdir -p "$RUNNER_TEMP/harness-gateway"
+          git -C "$RUNNER_TEMP/harness-gateway" init
+          git -C "$RUNNER_TEMP/harness-gateway" remote add origin https://github.com/yanhul/harness-gateway.git
+          git -C "$RUNNER_TEMP/harness-gateway" fetch --depth 1 origin ec6a2b5ed78f5229c4081237886717510f8c9d66
+          git -C "$RUNNER_TEMP/harness-gateway" checkout --detach FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pytest PyYAML cryptography
+      - name: Runner environment
+        run: |
+          set +e
+          uname -a; id; head -2 /etc/os-release; nproc; free -m | head -2
+          for k in kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces kernel.unprivileged_userns_clone kernel.yama.ptrace_scope; do sysctl "$k" 2>/dev/null || echo "$k=absent"; done
+          cat /proc/self/cgroup; stat -fc %T /sys/fs/cgroup; cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null
+          python -c "import json; from core.worker_containment import probe; print(json.dumps(probe(), indent=1, default=str))"
+          true
+      - name: Reproducer on the unfixed base 7741e6f (violations expected)
+        run: |
+          git worktree add "$RUNNER_TEMP/base" 7741e6f8a7f3804381997e48e5a2bea826fba4cf
+          cp scripts/repro_proc_tree_01.py "$RUNNER_TEMP/repro.py"
+          (cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$RUNNER_TEMP/base") | tee "$RUNNER_TEMP/repro_before.json"; echo "before rc=${PIPESTATUS[0]}"
+      - name: Reproducer on this head (must report no violation)
+        run: (cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$GITHUB_WORKSPACE")
+      - name: Targeted containment tests
+        run: python -m pytest -q -p no:cacheprovider -rA tests/test_worker_containment.py tests/test_v4_open_residuals.py tests/test_agent_repair_worker.py
+      - name: Six-layer boundary gate (strict)
+        run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
+      - name: Full suite
+        env:
+          HARNESS_GATEWAY_CLI: ${{ runner.temp }}/harness-gateway/gateway_cli.py
+        run: python -m pytest -q -p no:cacheprovider -rfs

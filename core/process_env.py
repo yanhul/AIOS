@@ -252,6 +252,8 @@ CALLERS: Mapping[str, CallerPolicy] = {
     "core.agent_repair_worker.tests": _c(UNTRUSTED, "repository-controlled test commands after a patch",
                                          inherit=_TOOLCHAIN, accept=_SANDBOX_KEYS),
     "core.repository_patch_adapter.git": _g(_GIT),
+    "core.worker_containment.supervisor": _c(UNTRUSTED, "PROC-TREE-01 namespace supervisor; the "
+                                             "payload env is policy-scrubbed and passed in its stdin config"),
     "core.gateway_effect_adapter.cli": _c(TRUSTED_TOOL, "gateway CLI (state/identity passed as argv)",
                                           public_inherit={"AIOS_GATEWAY_RETRY_PUBLIC_KEYS"}),
     "core.trusted_test_evidence.launcher": _c(TRUSTED_TOOL, "sudo/unshare/env -i launcher for pytest"),

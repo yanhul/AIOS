@@ -35,7 +35,10 @@ BOUNDARY_CALLS = ("run_git", "git_invocation", "dirty_paths", "export_tree")
 # (file, function) -> why the argv is not an AIOS-owned Git invocation.
 DYNAMIC_ARGV = {
     ("adapters/bounded_process.py", "run_bounded"): "generic runner; callers pass fixed non-Git tools / providers",
-    ("core/agent_repair_worker.py", "test"): "repository test commands under the untrusted profile",
+    # PROC-TREE-01: AgentRepairWorker.test no longer launches; its allowlisted argv is exec'd by the
+    # sandbox init (core.worker_containment), so the classification moves with the launch.
+    ("core/_worker_containment_init.py", "_init_main"): "repository test commands (worker sandbox init) "
+                                                       "under the untrusted profile",
     ("core/trusted_test_evidence.py", "run_pytest_with_oracle"): "sudo/env -i pytest launcher",
     ("scripts/run_workload_adapter.py", "main"): "external workload adapter (untrusted profile)",
 }
