@@ -10,6 +10,7 @@ try:  # jobs without cryptography run subsets that never authorize; authorize() 
 except ImportError:  # pragma: no cover
     TRUSTED_KEYS_JSON = _authority_test_signer = None
 import core.authority as _authority
+from tests import git_test_env as _git_test_env  # snapshots the original environment at import
 
 
 @pytest.fixture(autouse=True)
@@ -46,3 +47,10 @@ def _isolate_absorption_artifacts(tmp_path, monkeypatch):
     )
     for name in outputs:
         monkeypatch.setenv(name, str(tmp_path / (name.lower() + ".json")))
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_git(request, monkeypatch):
+    """Real Git binary first on PATH and no host GIT_* variables for Git-executing tests."""
+    if request.module.__name__ in _git_test_env.GIT_TEST_MODULES:
+        _git_test_env.apply(monkeypatch)
