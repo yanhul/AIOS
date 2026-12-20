@@ -1404,3 +1404,46 @@ def test_resolution_error_refuses_to_start(tmp_path, monkeypatch, open_base):
     (tmp_path / "hook" / "release").touch()
     with pytest.raises(wc.ContainmentUnavailable, match="injected pin failure"):
         _run_probe(open_base, "aios-secret-x", [], [tool])
+
+
+def test_protected_path_appearing_after_the_parent_check_refuses(open_base, monkeypatch):
+    """The parent's denylist check is by pathname; a protected path created inside a read-only
+    path after it (and before pinning) is caught again by the init, from the pinned fd."""
+    import core.worker_containment as wc
+    home = _mkdir(open_base / "home", 0o755)
+    tool = _mkdir(home / "tool", 0o755)
+    monkeypatch.setenv("HOME", str(home))
+    orig = wc._readonly_paths
+
+    def check_then_plant(*args, **kwargs):
+        out = orig(*args, **kwargs)
+        assert str(home) in out
+        _mkdir(home / ".ssh", 0o755)
+        _write_secret(home / ".ssh" / "id_ed25519", "aios-secret-x", 0o644)
+        return out
+
+    monkeypatch.setattr(wc, "_readonly_paths", check_then_plant)
+    with pytest.raises(wc.ContainmentUnavailable, match="would expose protected paths"):
+        _run_probe(open_base, "aios-secret-x", [], [home, tool])
+
+
+def test_recreated_ancestors_keep_the_host_other_bits(open_base):
+    """A searchable but unlistable (0711) host ancestor stays unlistable inside the sandbox."""
+    from core.worker_containment import ContainmentLimits, run_contained
+    anc = _mkdir(open_base / "anc", 0o755)
+    tool = _mkdir(anc / "tool", 0o755)
+    _public(tool / "pub")
+    anc.chmod(0o711)
+    code = textwrap.dedent(f"""
+        import os
+        print(open({str(tool / "pub")!r}).read().strip())
+        try:
+            print(os.listdir({str(anc)!r}))
+        except PermissionError:
+            print("listing-denied")
+    """)
+    work = _mkdir(open_base / "wt", 0o755)
+    res = run_contained([PY, "-c", code], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                        limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(tool)])
+    assert res.returncode == 0, res.stderr.decode()[-2000:]
+    assert res.stdout.decode().split() == ["public-v1", "listing-denied"], res.stdout
