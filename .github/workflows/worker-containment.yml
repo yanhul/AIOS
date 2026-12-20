@@ -1,7 +1,7 @@
 name: Worker containment (PROC-TREE-01)
 
 # Narrow evidence job for the worker process-tree containment branch. Runs on push to the
-# remediation branch or by dispatch. No secrets, read-only token, no effects.
+# remediation branch or by dispatch. No secrets, read-only token, no effects (no pytest cache, no bytecode).
 on:
   workflow_dispatch:
   push:
@@ -16,6 +16,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   containment:
