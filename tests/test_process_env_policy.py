@@ -241,6 +241,8 @@ LITERAL_ENV_SITES = {("adapters/minimind/isolation.py", "dict(_MINIMAL_ENV)"),
                      ("adapters/minimind/workload_entry.py", "dict(_ENV)")}
 # The policy module itself (preflight git config read / run_git).
 POLICY_MODULE = "core/process_env.py"
+# The Git boundary implementation (v4) builds its environments from the policy internally.
+BOUNDARY_MODULES = {POLICY_MODULE, "core/git_boundary.py"}
 
 
 def _caller_literal(call):
@@ -252,7 +254,17 @@ def _caller_literal(call):
 
 def _policy_calls(node):
     return [n for n in ast.walk(node) if isinstance(n, ast.Call)
-            and ast.unparse(n.func).split(".")[-1] in ("child_process_environment", "git_environment")]
+            and ast.unparse(n.func).split(".")[-1] in ("child_process_environment", "git_environment",
+                                                          "git_invocation", "run_git", "dirty_paths",
+                                                          "export_tree")]
+
+
+def _with_bound_calls(owner, name):
+    """Policy calls bound by ``with git_invocation(...) as <name>`` in the same function."""
+    return [item.context_expr for w in ast.walk(owner) if isinstance(w, (ast.With, ast.AsyncWith))
+            for item in w.items if isinstance(item.optional_vars, ast.Name) and item.optional_vars.id == name
+            and isinstance(item.context_expr, ast.Call)
+            and ast.unparse(item.context_expr.func).split(".")[-1] == "git_invocation"]
 
 
 def _sites():
@@ -281,7 +293,7 @@ def _sites():
 def test_every_production_spawn_uses_a_registered_caller():
     problems, used = [], set()
     for rel, node, owner, kind in _sites():
-        if rel == POLICY_MODULE or rel == "adapters/bounded_process.py" and kind == "Popen":
+        if rel in BOUNDARY_MODULES or rel == "adapters/bounded_process.py" and kind == "Popen":
             continue  # policy module; run_bounded's own Popen (caller threaded through, checked below)
         if kind == "run_bounded":
             caller = _caller_literal(node)
@@ -297,6 +309,9 @@ def test_every_production_spawn_uses_a_registered_caller():
         if (rel, text) in LITERAL_ENV_SITES:
             continue
         candidates = _policy_calls(env)
+        if not candidates and isinstance(env, ast.Attribute) and isinstance(env.value, ast.Name) \
+                and env.attr == "env":
+            candidates = _with_bound_calls(owner, env.value.id)
         if not candidates and isinstance(env, ast.Name):
             # env built earlier in the same function: env = child_process_environment(..., caller=...)
             candidates = [c for a in ast.walk(owner) if isinstance(a, ast.Assign)
@@ -310,7 +325,7 @@ def test_every_production_spawn_uses_a_registered_caller():
     # Policies used to build an environment that is then handed on (e.g. the env -i payload).
     for top in SCANNED:
         for path in (ROOT / top).rglob("*.py"):
-            if path.relative_to(ROOT).as_posix() != POLICY_MODULE:
+            if path.relative_to(ROOT).as_posix() not in BOUNDARY_MODULES:
                 used |= {_caller_literal(c) for c in _policy_calls(ast.parse(path.read_text(encoding="utf-8")))}
     unused = set(CALLERS) - used - {"default"}
     assert not unused, f"registered callers no production site uses: {sorted(unused)}"

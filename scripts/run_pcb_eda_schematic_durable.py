@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.continue_contract import build_continue_contract
-from core.process_env import child_process_environment, git_environment
+from core.git_boundary import git_invocation
+from core.process_env import child_process_environment
 from core.durable_loop import LoopPolicy, run_durable_loop
 from core.pcb_eda import validate_schematic_receipt
 from core.wal_state_store import WalStateStore
@@ -47,11 +48,9 @@ def workload_identity(a: argparse.Namespace) -> dict[str, str]:
         raise ValueError("source commit and design are required for durable identity")
     if not a.config.is_file():
         raise FileNotFoundError(f"EDA config not found: {a.config}")
-    proc = subprocess.run(
-        ["git", "-C", str(a.kit_root), "rev-parse", "--verify", "HEAD"],
-        text=True, capture_output=True, check=False,
-        env=git_environment(a.kit_root, caller="scripts.run_pcb_eda_schematic_durable.git"),
-    )
+    with git_invocation(["rev-parse", "--verify", "HEAD"], cwd=a.kit_root,
+                        caller="scripts.run_pcb_eda_schematic_durable.git") as inv:
+        proc = subprocess.run(inv.argv, cwd=inv.cwd, env=inv.env, text=True, capture_output=True, check=False)
     if proc.returncode != 0:
         raise ValueError("cannot resolve exact Audit Kit checkout commit: " + proc.stderr[-1000:])
     kit_commit = proc.stdout.strip()

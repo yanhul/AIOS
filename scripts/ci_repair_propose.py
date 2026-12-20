@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from core.try_repair_provider import propose as try_provider_propose, TryRepairProviderError
-from core.process_env import git_environment
+from core.git_boundary import git_invocation
 
 MAX_SOURCE_FILES = 40
 MAX_FILE_BYTES = 24_000
@@ -24,14 +24,14 @@ DENIED_NAMES = {".env", ".env.local", ".env.production", "credentials.json"}
 
 
 def git(*args: str) -> str:
-    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,
-                        env=git_environment(caller="scripts.ci_repair.git"))
+    with git_invocation(list(args), caller="scripts.ci_repair.git") as inv:
+        p = subprocess.run(inv.argv, cwd=inv.cwd, env=inv.env, text=True, capture_output=True, check=True)
     return p.stdout
 
 
 def show(sha: str, path: str) -> str:
-    p = subprocess.run(["git", "show", f"{sha}:{path}"], text=True, capture_output=True, check=False,
-                        env=git_environment(caller="scripts.ci_repair.git"))
+    with git_invocation(["show", f"{sha}:{path}"], caller="scripts.ci_repair.git") as inv:
+        p = subprocess.run(inv.argv, cwd=inv.cwd, env=inv.env, text=True, capture_output=True, check=False)
     if p.returncode:
         return ""
     return p.stdout[:MAX_FILE_BYTES]
@@ -39,8 +39,8 @@ def show(sha: str, path: str) -> str:
 
 def show_complete(sha: str, path: str) -> str:
     """Read a complete tracked file; never silently pass a truncated snapshot to TRY."""
-    p = subprocess.run(["git", "show", f"{sha}:{path}"], text=True, capture_output=True, check=False,
-                        env=git_environment(caller="scripts.ci_repair.git"))
+    with git_invocation(["show", f"{sha}:{path}"], caller="scripts.ci_repair.git") as inv:
+        p = subprocess.run(inv.argv, cwd=inv.cwd, env=inv.env, text=True, capture_output=True, check=False)
     if p.returncode:
         return ""
     return p.stdout

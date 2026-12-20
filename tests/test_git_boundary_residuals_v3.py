@@ -1,8 +1,11 @@
 """Open residuals of the Git boundary and CI credential handling (independent verification v3).
 
-Each test is a harmless, executable reproducer of a gap that is still open at 7a52fd3. They are
-``xfail(strict=True)``: today they fail (the gap is demonstrated); the day a fix closes the gap the
-test XPASSes, strict mode turns that into a failure, and the marker has to be removed consciously.
+Each test is a harmless, executable reproducer of a gap that was open at 7a52fd3. They were
+``xfail(strict=True)``; v4 removed the marker from a test only after its property was enforced by
+the boundary (AIOS-owned shadow GIT_DIR, argument grammar, verified-object export): TOCTOU,
+SUBMODULE, ARGS and INTERP-01 now pass as ordinary tests. INTERP-02 (run_git-level untracked listing
+honours a work-tree .gitignore) stays xfail: the enforced property lives in
+core.git_boundary.dirty_paths (tests/test_git_boundary_v4.py). CI-CRED-PUSH-01 see v4 workflow fix.
 Helpers only append to a marker file; no credentials are used.
 
 * GIT-TOCTOU-01      repository config changed after git_config_findings() preflight, before Git runs.
@@ -64,7 +67,6 @@ def _evil_filter(repo: Path, helper: Path, config_file: Path | None = None):
                     "filter.evil.clean", str(helper)], check=True)
 
 
-@pytest.mark.xfail(strict=True, reason="GIT-TOCTOU-01 open: preflight and Git read configuration separately")
 def test_config_written_between_preflight_and_git_is_not_executed(tmp_path):
     repo = _repo(tmp_path / "repo")
     (repo / ".gitattributes").write_text("a.txt filter=evil\n")
@@ -88,7 +90,6 @@ def test_config_written_between_preflight_and_git_is_not_executed(tmp_path):
     assert not marker.exists(), "helper configured after preflight executed"
 
 
-@pytest.mark.xfail(strict=True, reason="GIT-SUBMODULE-01 open: submodule configuration is not preflighted")
 def test_submodule_local_helper_does_not_run_through_the_boundary(tmp_path):
     src = _repo(tmp_path / "src")
     sup = _repo(tmp_path / "super")
@@ -105,7 +106,6 @@ def test_submodule_local_helper_does_not_run_through_the_boundary(tmp_path):
     assert not marker.exists(), "submodule-local filter executed under the hardened boundary"
 
 
-@pytest.mark.xfail(strict=True, reason="GIT-ARGS-01 open: run_git accepts -C, so preflight and target differ")
 def test_run_git_refuses_dash_C_redirect(tmp_path):
     safe = _repo(tmp_path / "safe")
     evil = _repo(tmp_path / "evil")
@@ -125,7 +125,6 @@ def _archive(repo):
     return {m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
 
 
-@pytest.mark.xfail(strict=True, reason="GIT-INTERP-01 open: $GIT_DIR/info/attributes is honoured by git archive")
 def test_info_attributes_cannot_change_the_trusted_archive(tmp_path):
     repo = _repo(tmp_path / "repo")
     before = _archive(repo)

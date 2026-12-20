@@ -14,14 +14,16 @@ import os
 from pathlib import Path
 import stat
 import subprocess
-from core.process_env import child_process_environment, git_environment
+from core.git_boundary import export_tree
+from core.process_env import child_process_environment
 import sys
 import tarfile
 import tempfile
 
 from core import trusted_test_evidence as tte
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
-from core.process_env import child_process_environment, git_environment
+from core.git_boundary import export_tree
+from core.process_env import child_process_environment
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
@@ -220,13 +222,14 @@ def main() -> int:
 
 
 def _export_base_tree(repo_root, base: str, archive_path: Path) -> str:
-    """Archive the trusted base commit (no worktree, no .git) through the hardened Git boundary."""
-    git_env = git_environment(repo_root, caller="scripts.ci_repair_run_trusted_tests.git")
-    base_tree = subprocess.run(["git", "rev-parse", f"{base}^{{tree}}"], cwd=repo_root, env=git_env,
-                               text=True, capture_output=True, check=True).stdout.strip()
-    with archive_path.open("wb") as archive_file:
-        subprocess.run(["git", "archive", "--format=tar", base], cwd=repo_root,
-                       env=git_env, stdout=archive_file, check=True)
+    """Export the exact tree of the trusted base commit (no worktree, no .git).
+
+    Built from hash-verified objects (core.git_boundary.export_tree), not ``git archive``: no
+    attributes (export-ignore/export-subst/eol), filters or repository configuration apply
+    (GIT-INTERP-01). Gitlinks are refused.
+    """
+    _commit, base_tree = export_tree(repo_root, base, archive_path,
+                                     caller="scripts.ci_repair_run_trusted_tests.git")
     return base_tree
 
 

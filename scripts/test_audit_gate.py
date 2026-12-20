@@ -17,7 +17,7 @@ AIOS_ROOT = Path(__file__).resolve().parents[1]
 if str(AIOS_ROOT) not in sys.path:
     sys.path.insert(0, str(AIOS_ROOT))
 
-from core.process_env import git_environment
+from core.git_boundary import git_invocation
 
 REQUIRED = {
     "AIOS-CONTRACT",
@@ -35,10 +35,11 @@ PATTERNS = {
 
 def git_files(base: str | None) -> list[str]:
     if base:
-        cmd = ["git", "diff", "--name-only", f"{base}...HEAD", "--", "tests"]
+        args = ["diff", "--name-only", f"{base}...HEAD", "--", "tests"]
     else:
-        cmd = ["git", "diff", "--name-only", "HEAD^", "HEAD", "--", "tests"]
-    out = subprocess.check_output(cmd, text=True, env=git_environment(caller="scripts.test_audit_gate.git")).splitlines()
+        args = ["diff", "--name-only", "HEAD^", "HEAD", "--", "tests"]
+    with git_invocation(args, caller="scripts.test_audit_gate.git") as inv:
+        out = subprocess.check_output(inv.argv, cwd=inv.cwd, env=inv.env, text=True).splitlines()
     return [p for p in out if p.endswith(".py")]
 
 def markers(text: str) -> set[str]:

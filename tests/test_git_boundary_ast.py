@@ -1,10 +1,17 @@
-"""Every AIOS-owned Git invocation goes through the hardened Git boundary.
+"""Every AIOS-owned Git invocation goes through the hardened Git boundary (v4 rules).
 
-Static AST check over production code: a process launch whose program is ``git`` must take its
-environment from ``git_environment(...)`` (or be ``run_git``), with a registered Git caller, and
-must not pass Git options that re-introduce configuration. A launch whose program cannot be
-resolved statically must be listed in DYNAMIC_ARGV with the reason it is not an AIOS Git call;
-anything else fails (unknown call sites fail closed).
+Static AST check over production code (GIT-RAW-01):
+
+* No process launch may name ``git`` itself. Git runs only through ``run_git(...)`` or as
+  ``subprocess.*(inv.argv, env=inv.env, ...)`` where ``inv`` is bound by
+  ``with git_invocation(...) as inv`` (validated argv + AIOS-owned shadow GIT_DIR environment).
+* Every ``run_git`` / ``git_invocation`` / ``dirty_paths`` / ``export_tree`` names a registered Git
+  caller literally, and a literal argument list must pass the boundary's argument grammar.
+* A launch whose program cannot be resolved statically must be listed in DYNAMIC_ARGV with the
+  reason it is not an AIOS Git call; anything else fails (unknown call sites fail closed).
+
+The boundary implementation itself (core/process_env.py, core/git_boundary.py) is excluded and is
+exercised by the runtime tests.
 """
 import ast
 import sys
@@ -12,24 +19,25 @@ from pathlib import Path
 
 import pytest
 
-from core.process_env import CALLERS, git_forbidden_args
+from core import process_env as pe
+from core.git_boundary import validate_git_args
+from core.process_env import CALLERS
 
 ROOT = Path(__file__).resolve().parent.parent
 SCANNED = ("adapters", "core", "scripts", "research", "cli")
-POLICY_MODULE = "core/process_env.py"
+BOUNDARY_MODULES = {"core/process_env.py", "core/git_boundary.py"}
 SPAWN_FUNCS = {"run", "Popen", "check_output", "check_call", "call", "getoutput", "getstatusoutput"}
 ASYNC_FUNCS = {"create_subprocess_exec", "create_subprocess_shell"}
 OS_FUNCS = {"system", "popen", "execv", "execve", "execvp", "execvpe", "execl", "execle", "execlp", "execlpe",
             "spawnv", "spawnve", "spawnvp", "spawnvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "posix_spawn",
             "posix_spawnp"}
+BOUNDARY_CALLS = ("run_git", "git_invocation", "dirty_paths", "export_tree")
 # (file, function) -> why the argv is not an AIOS-owned Git invocation.
 DYNAMIC_ARGV = {
     ("adapters/bounded_process.py", "run_bounded"): "generic runner; callers pass fixed non-Git tools / providers",
     ("core/agent_repair_worker.py", "test"): "repository test commands under the untrusted profile",
     ("core/trusted_test_evidence.py", "run_pytest_with_oracle"): "sudo/env -i pytest launcher",
-    ("scripts/run_3_workload_conformance.py", "run_one"): "python run_workload_adapter.py",
     ("scripts/run_workload_adapter.py", "main"): "external workload adapter (untrusted profile)",
-    ("scripts/test_audit_gate.py", "git_files"): None,  # resolved: cmd = ["git", ...] (see below)
 }
 
 
@@ -40,12 +48,6 @@ def _is_git_word(node):
     return False
 
 
-class Site:
-    def __init__(self, rel, call, func):
-        self.rel, self.call, self.func = rel, call, func
-        self.where = f"{rel}:{call.lineno}"
-
-
 def _functions(tree):
     return [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
@@ -53,9 +55,8 @@ def _functions(tree):
 def _owner(funcs, node, tree):
     best = tree
     for f in funcs:
-        if any(c is node for c in ast.walk(f)):
-            if best is tree or f.lineno > best.lineno:
-                best = f
+        if any(c is node for c in ast.walk(f)) and (best is tree or f.lineno > best.lineno):
+            best = f
     return best
 
 
@@ -64,16 +65,19 @@ def _assigned(owner, name):
             and any(isinstance(t, ast.Name) and t.id == name for t in a.targets)]
 
 
+def _bound_invocation(owner, name):
+    return [item.context_expr for w in ast.walk(owner) if isinstance(w, (ast.With, ast.AsyncWith))
+            for item in w.items if isinstance(item.optional_vars, ast.Name) and item.optional_vars.id == name
+            and isinstance(item.context_expr, ast.Call)
+            and ast.unparse(item.context_expr.func).split(".")[-1] == "git_invocation"]
+
+
 def _argv_heads(argv, owner):
-    """Possible program words for an argv expression; None means unresolvable."""
     if isinstance(argv, (ast.List, ast.Tuple)):
         if not argv.elts:
             return set()
-        head = argv.elts[0]
-        if isinstance(head, ast.Starred):
-            return None
-        return {head}
-    if isinstance(argv, ast.Constant):  # shell string / single program
+        return None if isinstance(argv.elts[0], ast.Starred) else {argv.elts[0]}
+    if isinstance(argv, ast.Constant):
         return {argv}
     if isinstance(argv, ast.Call) and ast.unparse(argv.func) in ("list", "tuple") and argv.args:
         return _argv_heads(argv.args[0], owner)
@@ -91,109 +95,112 @@ def _argv_heads(argv, owner):
     return None
 
 
-def _argv_elements(argv, owner):
-    if isinstance(argv, (ast.List, ast.Tuple)):
-        return list(argv.elts)
-    if isinstance(argv, ast.Name):
-        return [e for v in _assigned(owner, argv.id) for e in _argv_elements(v, owner)]
-    return []
+def _caller_literal(call):
+    return next((kw.value.value for kw in call.keywords if kw.arg == "caller"
+                 and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)), None)
 
 
-def _sites():
-    sites = []
+def _check_boundary_call(rel, call, problems):
+    name = ast.unparse(call.func).split(".")[-1]
+    caller = _caller_literal(call)
+    if caller not in CALLERS or not CALLERS[caller].git:
+        problems.append(f"{rel}:{call.lineno}: {name}() without a registered Git caller ({caller!r})")
+    if name in ("run_git", "git_invocation") and call.args and isinstance(call.args[0], (ast.List, ast.Tuple)) \
+            and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in call.args[0].elts):
+        try:
+            validate_git_args([e.value for e in call.args[0].elts])
+        except pe.EnvironmentPolicyError as exc:
+            problems.append(f"{rel}:{call.lineno}: grammar refuses {name}() arguments: {exc}")
+
+
+def classify():
+    boundary, dynamic, other, problems = [], [], [], []
     for top in SCANNED:
         for path in sorted((ROOT / top).rglob("*.py")):
             rel = path.relative_to(ROOT).as_posix()
-            if "__pycache__" in rel or rel == POLICY_MODULE:
+            if "__pycache__" in rel or rel in BOUNDARY_MODULES:
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
             funcs = _functions(tree)
             for node in ast.walk(tree):
-                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                if not isinstance(node, ast.Call):
                     continue
-                base = ast.unparse(node.func.value)
-                attr = node.func.attr
-                if (base == "subprocess" and attr in SPAWN_FUNCS) or attr in ASYNC_FUNCS \
-                        or (base == "os" and attr in OS_FUNCS):
-                    sites.append(Site(rel, node, _owner(funcs, node, tree)))
-    return sites
-
-
-def _env_is_git_boundary(site):
-    env = next((kw.value for kw in site.call.keywords if kw.arg == "env"), None)
-    if env is None:
-        return False, None
-    candidates = [env] if isinstance(env, ast.Call) else (
-        _assigned(site.func, env.id) if isinstance(env, ast.Name) else [])
-    callers = set()
-    for c in candidates:
-        if not (isinstance(c, ast.Call) and ast.unparse(c.func).split(".")[-1] == "git_environment"):
-            return False, None
-        lit = next((kw.value.value for kw in c.keywords if kw.arg == "caller"
-                    and isinstance(kw.value, ast.Constant)), None)
-        callers.add(lit)
-    return bool(candidates), callers
-
-
-def classify():
-    git, dynamic, other, problems = [], [], [], []
-    for site in _sites():
-        argv = site.call.args[0] if site.call.args else next(
-            (kw.value for kw in site.call.keywords if kw.arg == "args"), None)
-        func = getattr(site.func, "name", "<module>")
-        heads = _argv_heads(argv, site.func) if argv is not None else None
-        if heads is None:
-            if (site.rel, func) in DYNAMIC_ARGV and DYNAMIC_ARGV[(site.rel, func)]:
-                dynamic.append(site)
-            else:
-                problems.append(f"{site.where} ({func}): program not statically resolvable and not classified")
-            continue
-        if any(_is_git_word(h) for h in heads) or any(isinstance(h, ast.Name) and h.id == "git" for h in heads):
-            git.append(site)
-            ok, callers = _env_is_git_boundary(site)
-            if not ok:
-                problems.append(f"{site.where}: Git launched without git_environment()")
-            elif not callers or None in callers or not all(c in CALLERS and CALLERS[c].git for c in callers):
-                problems.append(f"{site.where}: git_environment() without a registered Git caller {callers}")
-            words = [e.value for e in _argv_elements(argv, site.func)
-                     if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-            if git_forbidden_args(words):
-                problems.append(f"{site.where}: Git option(s) {git_forbidden_args(words)} override the policy")
-            if any(kw.arg == "shell" and not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
-                   for kw in site.call.keywords):
-                problems.append(f"{site.where}: Git through a shell")
-        else:
-            other.append(site)
-    return git, dynamic, other, problems
+                if ast.unparse(node.func).split(".")[-1] in BOUNDARY_CALLS:
+                    boundary.append(f"{rel}:{node.lineno}")
+                    _check_boundary_call(rel, node, problems)
+                    continue
+                if not isinstance(node.func, ast.Attribute):
+                    continue
+                base, attr = ast.unparse(node.func.value), node.func.attr
+                if not ((base == "subprocess" and attr in SPAWN_FUNCS) or attr in ASYNC_FUNCS
+                        or (base == "os" and attr in OS_FUNCS)):
+                    continue
+                owner = _owner(funcs, node, tree)
+                func = getattr(owner, "name", "<module>")
+                where = f"{rel}:{node.lineno}"
+                argv = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "args"), None)
+                env = next((k.value for k in node.keywords if k.arg == "env"), None)
+                if isinstance(argv, ast.Attribute) and argv.attr == "argv" and isinstance(argv.value, ast.Name) \
+                        and _bound_invocation(owner, argv.value.id):
+                    if not (isinstance(env, ast.Attribute) and env.attr == "env"
+                            and isinstance(env.value, ast.Name) and env.value.id == argv.value.id):
+                        problems.append(f"{where}: git_invocation argv launched without its env")
+                    if any(k.arg == "shell" and not (isinstance(k.value, ast.Constant) and k.value.value is False)
+                           for k in node.keywords):
+                        problems.append(f"{where}: Git through a shell")
+                    continue
+                heads = _argv_heads(argv, owner) if argv is not None else None
+                if heads is None:
+                    if DYNAMIC_ARGV.get((rel, func)):
+                        dynamic.append(where)
+                    else:
+                        problems.append(f"{where} ({func}): program not statically resolvable and not classified")
+                    continue
+                if any(_is_git_word(h) for h in heads) or any(isinstance(h, ast.Name) and h.id == "git" for h in heads):
+                    problems.append(f"{where}: direct Git launch (use run_git / git_invocation)")
+                else:
+                    other.append(where)
+    return boundary, dynamic, other, problems
 
 
 def test_every_git_invocation_uses_the_hardened_boundary():
-    git, dynamic, other, problems = classify()
+    boundary, dynamic, other, problems = classify()
     assert not problems, problems
-    assert len(git) >= 15, f"expected the known Git call sites, found {[s.where for s in git]}"
+    # v4 inventory: 14 boundary call sites in 10 files (the 15 v2 Git launches; base-tree export now one call).
+    assert len(boundary) >= 14, f"expected the known Git boundary call sites, found {boundary}"
 
 
 def test_shell_and_os_level_launches_are_absent():
-    for site in _sites():
-        name = ast.unparse(site.call.func)
-        assert not name.startswith("os."), f"{site.where}: {name}"
-        assert name.split(".")[-1] not in ("getoutput", "getstatusoutput", "create_subprocess_shell"), site.where
+    for top in SCANNED:
+        for path in sorted((ROOT / top).rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            for bad in ("os.system(", "os.popen(", "create_subprocess_shell(", "subprocess.getoutput(",
+                        "subprocess.getstatusoutput("):
+                assert bad not in text, f"{path}: {bad}"
 
 
 # --- the detector itself catches regressions -------------------------------------------------------
 
+OK_INVOCATION = ('with git_invocation(["status"], caller="scripts.ci_repair.git") as inv:\n'
+                 '        subprocess.run(inv.argv, cwd=inv.cwd, env=inv.env)')
+
+
 @pytest.mark.parametrize("snippet,expect", [
-    ('subprocess.run(["git", "status"], env=child_process_environment(caller="scripts.ci_repair.git"))', "without"),
-    ('subprocess.run(["git", "status"])', "without"),
-    ('subprocess.check_output(("git", "diff"), env=os.environ.copy())', "without"),
-    ('subprocess.Popen(["/usr/bin/git", "log"], env=git_environment(caller="scripts.ci_repair.git"))', None),
-    ('subprocess.run(["git", "status"], env=git_environment(caller="adapters.kicad.cli"))', "registered Git caller"),
-    ('subprocess.run(["git", "-c", "core.fsmonitor=x", "status"], env=git_environment(caller="scripts.ci_repair.git"))',
-     "override"),
-    ('cmd = ["git", "diff"]\n    subprocess.run(cmd, env={"PATH": "/bin"})', "without"),
-    ('asyncio.create_subprocess_exec("git", "status")', "without"),
+    ('subprocess.run(["git", "status"], env=child_process_environment(caller="scripts.ci_repair.git"))', "direct Git"),
+    ('subprocess.run(["git", "status"])', "direct Git"),
+    ('subprocess.check_output(("git", "diff"), env=os.environ.copy())', "direct Git"),
+    ('subprocess.Popen(["/usr/bin/git", "log"], env=git_environment(caller="scripts.ci_repair.git"))', "direct Git"),
+    ('cmd = ["git", "diff"]\n    subprocess.run(cmd, env={"PATH": "/bin"})', "direct Git"),
+    ('asyncio.create_subprocess_exec("git", "status")', "direct Git"),
     ('subprocess.run(argv, env=child_process_environment())', "not statically resolvable"),
-    ('subprocess.run(["git", "status"], env=git_environment(caller="scripts.ci_repair.git"), shell=True)', "shell"),
+    (OK_INVOCATION, None),
+    (OK_INVOCATION.replace("scripts.ci_repair.git", "adapters.kicad.cli"), "registered Git caller"),
+    (OK_INVOCATION.replace('["status"]', '["-C", "/tmp", "status"]'), "grammar"),
+    (OK_INVOCATION.replace("env=inv.env", "env=os.environ.copy()"), "without its env"),
+    (OK_INVOCATION.replace("env=inv.env)", "env=inv.env, shell=True)"), "shell"),
+    ('run_git(["--git-dir=/x", "status"], caller="scripts.ci_repair.git")', "grammar"),
+    ('run_git(["status"], caller="nope")', "registered Git caller"),
+    ('run_git(["diff", "--ext", "x"], caller="scripts.ci_repair.git")', "grammar"),
 ])
 def test_detector_flags_new_bypasses(tmp_path, monkeypatch, snippet, expect):
     pkg = tmp_path / "scripts"

@@ -275,8 +275,11 @@ def test_internal_subprocesses_use_scrubbed_environment(relative, spawn_count):
     source = (REPO_ROOT / relative).read_text(encoding="utf-8")
     calls = source.count("subprocess.run(") + source.count("subprocess.check_output(")
     assert calls == spawn_count, f"{relative} spawn inventory changed: expected {spawn_count}, found {calls}"
-    assert "from core.process_env import" in source
-    policed = len(re.findall(r"env=(?:child_process_environment\([^)]*caller=|git_environment\()", source))
+    assert "from core.process_env import" in source or "from core.git_boundary import git_invocation" in source
+    # v4: Git launches take argv+env from core.git_boundary.git_invocation (inv.env).
+    policed = len(re.findall(r"env=(?:child_process_environment\([^)]*caller=|git_environment\(|inv\.env\b)", source))
+    if "env=inv.env" in source:
+        assert "with git_invocation(" in source
     assert policed == spawn_count, (
         f"{relative} has a subprocess that does not scrub authority/evidence secrets"
     )

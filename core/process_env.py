@@ -382,23 +382,26 @@ def _require_git_caller(caller: str) -> CallerPolicy:
     return policy
 
 
-# Git options that would re-introduce configuration, an exec path or another repository on the
-# command line (after the policy's command-scope overrides). Never accepted by run_git().
-_GIT_FORBIDDEN_ARGS = ("-c", "--config-env", "--exec-path", "--git-dir", "--work-tree",
-                       "--namespace", "--super-prefix", "--attr-source", "--upload-pack",
-                       "--receive-pack", "--ext-diff", "--textconv")
-
-
 def git_forbidden_args(args: Sequence[str]) -> list[str]:
-    return [a for a in args if a in _GIT_FORBIDDEN_ARGS
-            or any(a.startswith(f + "=") for f in _GIT_FORBIDDEN_ARGS if f.startswith("--"))]
+    """Options the Git argument grammar refuses (see core.git_boundary.validate_git_args)."""
+    from core.git_boundary import FORBIDDEN_LONG
+    bad = []
+    for a in args:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name = a[2:].split("=", 1)[0].lower()
+            if name and any(f.startswith(name) or name.startswith(f) for f in FORBIDDEN_LONG):
+                bad.append(a)
+    return bad
 
 
 def git_environment(cwd: str | os.PathLike | None = None, *, caller: str, git: str = "git") -> dict[str, str]:
-    """Child environment for a Git command in ``cwd`` for a registered Git caller.
+    """Legacy (v2) Git environment: preflight + command-scope overrides on the *real* repository.
 
-    Refuses (fail closed) a non-Git or unknown caller, and a repository whose local/included
-    configuration names a helper that cannot be neutralised.
+    Kept for compatibility and as the preflight used by the boundary. Production Git commands do
+    not use it: they go through :func:`run_git` / ``core.git_boundary.git_invocation`` (AIOS-owned
+    shadow GIT_DIR, argument grammar), enforced by tests/test_git_boundary_ast.py.
     """
     _require_git_caller(caller)
     findings = git_config_findings(os.getcwd() if cwd is None else cwd, caller=caller, git=git)
@@ -409,16 +412,9 @@ def git_environment(cwd: str | os.PathLike | None = None, *, caller: str, git: s
 
 def run_git(args: Sequence[str], *, cwd: str | os.PathLike | None = None, caller: str,
             git: str = "git", **kwargs) -> subprocess.CompletedProcess:
-    """Run ``git *args`` for ``caller`` under :func:`git_environment`."""
-    if "env" in kwargs or "shell" in kwargs:
-        raise EnvironmentPolicyError("run_git owns env and never uses a shell")
-    if not args or any(not isinstance(a, str) for a in args):
-        raise ValueError("git arguments must be strings")
-    bad = git_forbidden_args(args)
-    if bad:
-        raise EnvironmentPolicyError(f"git option(s) {bad} would override the Git policy")
-    return subprocess.run([git, *args], cwd=cwd, env=git_environment(cwd, caller=caller, git=git),
-                          shell=False, **kwargs)
+    """Run ``git *args`` for ``caller`` through the hardened boundary (core.git_boundary)."""
+    from core.git_boundary import run_git as _run_git
+    return _run_git(args, cwd=cwd, caller=caller, git=git, **kwargs)
 
 
 for _name in CALLERS:  # import-time self-check: a broken registry fails before any spawn

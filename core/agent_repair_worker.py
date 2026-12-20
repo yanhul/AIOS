@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from core.process_env import child_process_environment, git_environment
+from core.git_boundary import dirty_paths
+from core.process_env import child_process_environment, run_git
 from typing import Mapping, Protocol, Sequence
 
 
@@ -124,9 +125,8 @@ class AgentRepairWorker:
         return target
 
     def _git(self, *args: str) -> str:
-        proc = subprocess.run(("git", *args), cwd=self.root, text=True, capture_output=True,
-                              timeout=self.timeout_seconds, check=False,
-                              env=git_environment(self.root, caller="core.agent_repair_worker.git"))
+        proc = run_git(list(args), cwd=self.root, caller="core.agent_repair_worker.git", text=True,
+                       capture_output=True, timeout=self.timeout_seconds, check=False)
         if proc.returncode:
             raise RepairWorkerError(f"git command failed ({proc.returncode}): {proc.stderr.strip()}")
         return proc.stdout.strip()
@@ -136,14 +136,9 @@ class AgentRepairWorker:
             raise RepairWorkerError("base_sha must be a 40-character commit SHA")
         if self._git("rev-parse", "HEAD") != base_sha:
             raise RepairWorkerError("stale repair base")
-        dirty = set()
-        for args in (
-            ("diff", "--name-only"),
-            ("diff", "--cached", "--name-only"),
-            ("ls-files", "--others", "--exclude-standard"),
-        ):
-            output = self._git(*args)
-            dirty.update(line.replace("\\", "/") for line in output.splitlines() if line)
+        # Verified-object comparison with the base tree (GIT-INTERP-02): no candidate index flags,
+        # ignore files, attributes or eol settings are trusted.
+        dirty = set(dirty_paths(self.root, base_sha, caller="core.agent_repair_worker.git"))
         if dirty and not dirty.issubset(allowed_dirty_paths):
             unexpected = sorted(dirty - allowed_dirty_paths)
             raise RepairWorkerError(

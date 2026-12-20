@@ -13,7 +13,8 @@ from typing import Mapping, Sequence
 from .agent_repair_worker import ProposedFile
 from .effect_authority import create_effect
 from .evidence import EvidenceRecord
-from .process_env import git_environment
+from .git_boundary import dirty_paths
+from .process_env import run_git
 from .provider_authority import ProviderReceiptSigner, authenticate_receipt
 from .runtime import ProviderReceipt, execute
 
@@ -151,31 +152,13 @@ def _safe_repo_path(root: Path, raw: str) -> Path:
 def _require_clean_base(root: Path, base_sha: str, *, allowed_dirty_paths: frozenset[str] = frozenset()) -> None:
     if not isinstance(base_sha, str) or len(base_sha) != 40:
         raise ValueError("repair base must be a full commit SHA")
-    head = subprocess.run(
-        ("git", "rev-parse", "--verify", "HEAD"),
-        cwd=root, text=True, capture_output=True, check=False, env=git_environment(root, caller="core.repository_patch_adapter.git"),
-    )
+    head = run_git(["rev-parse", "--verify", "HEAD"], cwd=root, caller="core.repository_patch_adapter.git",
+                   text=True, capture_output=True, check=False)
     if head.returncode or head.stdout.strip() != base_sha:
         raise RuntimeError("stale repair base")
-    status = subprocess.run(
-        ("git", "status", "--porcelain"),
-        cwd=root, text=True, capture_output=True, check=False, env=git_environment(root, caller="core.repository_patch_adapter.git"),
-    )
-    if status.returncode:
-        raise RuntimeError("unable to verify repository status")
-    dirty = set()
-    for args in (
-        ("diff", "--name-only"),
-        ("diff", "--cached", "--name-only"),
-        ("ls-files", "--others", "--exclude-standard"),
-    ):
-        proc = subprocess.run(
-            ("git", *args), cwd=root, text=True, capture_output=True, check=False,
-            env=git_environment(root, caller="core.repository_patch_adapter.git"),
-        )
-        if proc.returncode:
-            raise RuntimeError("unable to enumerate repository dirty paths")
-        dirty.update(line.replace("\\", "/") for line in proc.stdout.splitlines() if line)
+    # Verified-object comparison of the work tree with the base tree; independent of the candidate
+    # index, ignore files, attributes and eol settings (GIT-INTERP-02).
+    dirty = set(dirty_paths(root, base_sha, caller="core.repository_patch_adapter.git"))
     if dirty and not dirty.issubset(allowed_dirty_paths):
         unexpected = sorted(dirty - allowed_dirty_paths)
         raise RuntimeError(

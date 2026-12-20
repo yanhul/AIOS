@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 
 from core.agent_repair_worker import AgentRepairWorker, ProposedFile
-from core.process_env import git_environment
+from core.git_boundary import git_invocation
 from core.authority import authorize, persist_contract, persist_permit
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import CONTRACT_TYPE
@@ -18,8 +18,8 @@ from core.provider_authority import ProviderReceiptSigner
 
 
 def git(*args: str) -> str:
-    p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,
-                        env=git_environment(caller="scripts.ci_repair.git"))
+    with git_invocation(list(args), caller="scripts.ci_repair.git") as inv:
+        p = subprocess.run(inv.argv, cwd=inv.cwd, env=inv.env, text=True, capture_output=True, check=True)
     return p.stdout.strip()
 
 
