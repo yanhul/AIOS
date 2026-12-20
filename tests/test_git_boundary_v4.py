@@ -6,6 +6,7 @@ plain Git, and helpers only append to a marker file. Synthetic data only.
 import io
 import multiprocessing as mp
 import os
+import tempfile
 import shutil
 import subprocess
 import tarfile
@@ -185,11 +186,22 @@ def test_natural_concurrency_config_swapping_never_runs_a_helper(r):
     assert not r.ran, "a helper ran during natural config swapping"
 
 
-def test_shadow_directories_are_removed(r):
-    before = set(Path(os.environ.get("TMPDIR", "/tmp")).glob("aios-git-shadow-*"))
+def test_shadow_directories_are_removed(r, tmp_path, monkeypatch):
+    # Private temp root so concurrent test runs cannot add or remove shadows here.
+    private = tmp_path / "private-tmp"
+    private.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
     for args in (["status"], ["diff", "--cached"], ["rev-parse", "HEAD"]):
         run_git(args, cwd=r.root, caller=CALLER, capture_output=True, check=True)
-    assert set(Path(os.environ.get("TMPDIR", "/tmp")).glob("aios-git-shadow-*")) <= before
+    created = list(private.glob("aios-git-*"))
+    assert created == []
+    # positive control: the shadow really is created under tempfile.tempdir
+    seen = []
+    real = tempfile.mkdtemp
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **k: seen.append(real(*a, **k)) or seen[-1])
+    run_git(["status"], cwd=r.root, caller=CALLER, capture_output=True, check=True)
+    assert seen and all(Path(x).parent == private for x in seen)
+    assert not any(Path(x).exists() for x in seen)
 
 
 # --- GIT-SUBMODULE-01 ------------------------------------------------------------------------------
