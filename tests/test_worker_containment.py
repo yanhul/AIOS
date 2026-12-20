@@ -381,18 +381,22 @@ def test_mandatory_cgroup_limits_are_read_back(tmp_path):
 
 
 def test_aggregate_memory_is_bounded_across_processes(tmp_path):
-    """Each child stays far below its own RLIMIT_AS; together they exceed the cgroup limit."""
-    code = """
-        import os, time
+    """Each child stays far below its own RLIMIT_AS; together they exceed the cgroup limit.
+
+    v2 (memory.oom.group=1): the kernel must kill the whole worker cgroup as one unit ->
+    outcome memory_limit_oom_kill. v1 (no group OOM): the kernel kills individual children,
+    the command observes it and exits 0, and nothing survives. A timeout is never accepted.
+    """
+    marker = _marker()
+    code = f"""
+        import os, sys, time
         kids = []
         for _ in range(6):
             pid = os.fork()
             if pid == 0:
-                b = bytearray(48 << 20)
-                for i in range(0, len(b), 4096):
-                    b[i] = 1
-                time.sleep(30)
-                os._exit(0)
+                os.execv(sys.executable, [sys.executable, '-c',
+                         'import time\\nb = bytearray(48 << 20)\\nfor i in range(0, len(b), 4096): b[i] = 1\\ntime.sleep(2)',
+                         {_m(marker)}])
             kids.append(pid)
         killed = 0
         for pid in kids:
@@ -400,21 +404,27 @@ def test_aggregate_memory_is_bounded_across_processes(tmp_path):
             killed += os.WIFSIGNALED(st) and os.WTERMSIG(st) == 9
         print('oom_killed_children', killed, flush=True)
     """
-    result = _worker(tmp_path, code, timeout=20, memory_bytes=128 << 20,
-                     address_space_bytes=1 << 30).test()
-    c = _cg(result)
-    stats = c["cgroup_stats"]
-    if c["cgroup"] == "v2":
-        oom = int(dict(ln.split() for ln in stats["memory.events"].splitlines()).get("oom_kill", 0))
-        peak = int(stats["memory.peak"])
-    else:
-        oom = int(stats["memory.oom_kill"] or 0)
-        peak = int(stats["memory.max_usage_in_bytes"])
-    assert oom >= 1, stats
-    assert peak <= 128 << 20, stats
-    assert c["cleanup"]["verified"] is True
-    # v2 (memory.oom.group): the whole tree is killed; v1: the offending children are killed
-    assert result.details["results"][0]["outcome"] in ("memory_limit_oom_kill", "0", "timeout")
+    try:
+        result = _worker(tmp_path, code, timeout=40, memory_bytes=128 << 20,
+                         address_space_bytes=1 << 30).test()
+        r = result.details["results"][0]
+        c = _cg(result)
+        stats = c["cgroup_stats"]
+        assert c["cleanup"]["verified"] is True
+        assert _host_pids_with(marker) == []
+        assert r["outcome"] != "timeout"
+        if c["cgroup"] == "v2":
+            events = dict(ln.split() for ln in stats["memory.events"].splitlines())
+            assert int(events.get("oom_group_kill", 0)) >= 1, stats
+            assert r["outcome"] == "memory_limit_oom_kill" and result.status == "FAIL", r
+            assert int(stats["memory.peak"]) <= 128 << 20, stats
+        else:
+            assert int(stats["memory.oom_kill"] or 0) >= 1, stats
+            assert r["outcome"] == "0", r
+            assert int(r["stdout_tail"].split()[-1]) >= 1, r["stdout_tail"]
+            assert int(stats["memory.max_usage_in_bytes"]) <= 128 << 20, stats
+    finally:
+        _kill_marker(marker)
 
 
 def test_aggregate_cpu_is_bounded_across_processes(tmp_path):
@@ -487,11 +497,13 @@ def test_containment_reads_no_policy_from_the_environment():
     assert "ALLOW_MISSING" not in src
 
 
-@pytest.mark.parametrize("target", ["cpu", "memory", "pids", "oom_group"])
+@pytest.mark.parametrize("target", ["cpu", "cpu_period", "memory", "pids", "oom_group"])
 def test_cgroup_readback_must_match_exactly(tmp_path, monkeypatch, target):
     """A finite but wrong value (e.g. 2 cores instead of 0.5) must refuse, not pass."""
     from core import worker_containment as wc
     knobs = {"cpu": {"cpu.max": "200000 100000", "cpu.cfs_quota_us": "200000"},
+             # quota right (0.5 core = 50000), period wrong
+             "cpu_period": {"cpu.max": "50000 200000", "cpu.cfs_period_us": "200000"},
              "memory": {"memory.max": str(1 << 30), "memory.limit_in_bytes": str(1 << 30)},
              "pids": {"pids.max": "4096"}, "oom_group": {"memory.oom.group": "0"}}[target]
     real = wc._Cgroup._read
@@ -711,3 +723,81 @@ def test_refuses_a_path_that_would_expose_secrets(tmp_path, monkeypatch):
     with pytest.raises(WorkerContainmentError, match="would expose protected paths"):
         worker.test()
     assert not ran.exists()
+
+
+def test_private_files_in_toolchain_paths_are_masked(tmp_path, monkeypatch):
+    """Synthetic 0600/0640 files and a 0700 directory planted in every kind of read-only path:
+    a PATH directory, an extra read-only path, the Python prefix (when writable) and, as host
+    root, /usr. The sandbox runs with the host UID, so owner/group permission would let it read
+    them; they must be masked. Runs as host root and as an unprivileged UID."""
+    from core.worker_containment import ContainmentLimits, run_contained
+    marker = "aios-secret-" + uuid.uuid4().hex
+    tool_bin = tmp_path / "toolbin"
+    extra = tmp_path / "extra-ro"
+    tool_bin.mkdir()
+    extra.mkdir()
+    (tool_bin / "public-tool").write_text("#!/bin/sh\necho public\n")
+    (tool_bin / "public-tool").chmod(0o755)
+    places = [tool_bin, extra]
+    for candidate in (Path(sys.prefix) / "lib", Path("/usr/lib")):
+        if os.access(candidate, os.W_OK) and candidate.resolve() not in [p.resolve() for p in places]:
+            places.append(candidate)
+    planted, cleanup = [], []
+    try:
+        for place in places:
+            tag = uuid.uuid4().hex[:8]
+            for mode in (0o600, 0o640):
+                f = place / f"aios-secret-{tag}-{mode:o}"
+                f.write_text(f"synthetic {marker}\n")
+                f.chmod(mode)
+                planted.append(str(f))
+                cleanup.append(f)
+            d = place / f"aios-secret-dir-{tag}"
+            d.mkdir(mode=0o700)
+            (d / "key").write_text(f"synthetic {marker}\n")
+            (d / "key").chmod(0o644)  # readable inside, but the directory is private
+            planted.append(str(d / "key"))
+            cleanup.extend([d / "key", d])
+        code = f"""
+            import os
+            needle = {marker[:13]!r} + {marker[13:]!r}
+            leaked = []
+            for path in {planted!r}:
+                try:
+                    data = open(path, 'rb').read()
+                except OSError:
+                    continue
+                if needle.encode() in data:
+                    leaked.append(path)
+            for top, dirs, files in os.walk('/'):
+                if top in ('/proc', '/dev', '/sys'):
+                    dirs[:] = []
+                    continue
+                for name in files:
+                    p = os.path.join(top, name)
+                    if p.startswith('/usr/') and 'aios-secret' not in p:
+                        continue
+                    try:
+                        with open(p, 'rb') as fh:
+                            if needle.encode() in fh.read(1 << 20):
+                                leaked.append(p)
+                    except OSError:
+                        pass
+            assert not leaked, leaked
+            print(open({str(tool_bin / "public-tool")!r}).read().strip())
+        """
+        env = {"PATH": f"{tool_bin}{os.pathsep}/usr/bin{os.pathsep}/bin"}
+        work = tmp_path / "wt"
+        work.mkdir()
+        res = run_contained([sys.executable, "-c", textwrap.dedent(code)], cwd=work, env=env,
+                            limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(extra)])
+        assert res.returncode == 0, res.stderr.decode()[-2000:]
+        assert b"#!/bin/sh" in res.stdout, "public files must stay readable"
+        assert res.report["private_entries_masked"] >= 3 * len(places), res.report["private_entries_masked"]
+        print("host uid", os.geteuid(), "places", [str(p) for p in places])
+    finally:
+        for f in cleanup:
+            try:
+                f.rmdir() if f.is_dir() else f.unlink()
+            except OSError:
+                pass

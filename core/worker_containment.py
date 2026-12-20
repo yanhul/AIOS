@@ -25,7 +25,10 @@ process count               cgroup ``pids.max`` (+ RLIMIT_NPROC per user namespa
 aggregate CPU               cgroup ``cpu.max`` (v2) / CFS quota (v1); RLIMIT_CPU per process and
                             a wall-clock deadline in addition
 filesystem                  private root: read-only binds of system/toolchain/PATH directories
-                            and an /etc allowlist; synthetic passwd/group/hosts; a denylist
+                            and an /etc allowlist; every entry in them that is not
+                            world-readable is masked (empty read-only file/dir mounted over it),
+                            so owner/group permission of the host UID (root included) reads
+                            nothing private; synthetic passwd/group/hosts; a denylist
                             (shadow, ssh, private keys, machine-id, cloud/SCM credentials) is
                             never bound and refuses any path that would contain it
 aggregate disk              all writable places are size/inode-bounded tmpfs: /tmp (HOME,
@@ -398,6 +401,59 @@ def _host_scan(pidns: str | None, init_pid: int | None) -> dict:
             "init_descendants": sorted(descendants)}
 
 
+MAX_MASKS = 4096
+
+
+def _private_entries(roots: Sequence[str]) -> list[dict]:
+    """Entries under the read-only roots that are not world-readable.
+
+    The sandbox runs with the host UID (and its groups); file capabilities are gone, so it can
+    read exactly what that UID can read by owner/group permission. Anything not readable by
+    "others" is private to some owner or group, possibly the worker's own (host root included),
+    and is masked: an empty read-only file or directory is mounted over it inside the sandbox.
+    """
+    import stat as st_mod
+    masks: list[dict] = []
+    for top in roots:
+        if os.path.islink(top) or not os.path.exists(top):
+            continue
+        try:
+            st = os.lstat(top)
+        except OSError:
+            continue
+        if st_mod.S_ISDIR(st.st_mode) and (st.st_mode & 0o005) != 0o005:
+            masks.append({"path": top, "kind": "dir"})
+            continue
+        if not st_mod.S_ISDIR(st.st_mode):
+            if not st.st_mode & 0o004:
+                masks.append({"path": top, "kind": "file"})
+            continue
+        for base, dirs, files in os.walk(top, followlinks=False):
+            for name in list(dirs):
+                path = os.path.join(base, name)
+                try:
+                    mode = os.lstat(path).st_mode
+                except OSError:
+                    continue
+                if not st_mod.S_ISLNK(mode) and (mode & 0o005) != 0o005:
+                    masks.append({"path": path, "kind": "dir"})
+                    dirs.remove(name)
+            for name in files:
+                path = os.path.join(base, name)
+                try:
+                    mode = os.lstat(path).st_mode
+                except OSError:
+                    continue
+                if not st_mod.S_ISLNK(mode) and not mode & 0o004:
+                    masks.append({"path": path, "kind": "file"})
+            if len(masks) > MAX_MASKS:
+                raise ContainmentUnavailable(f"more than {MAX_MASKS} private entries under the read-only paths")
+    for m in masks:
+        if any(c in m["path"] for c in ("\n", "\x00")):
+            raise ContainmentUnavailable(f"cannot mask a path with control characters: {m['path']!r}")
+    return masks
+
+
 def _denied_paths() -> list[str]:
     homes = {os.path.expanduser("~"), "/root"}
     try:
@@ -507,6 +563,7 @@ def run_contained(
     # Filesystem policy first: it needs no kernel state and refuses before anything is created.
     skipped: list[str] = []
     readonly = _readonly_paths(command, env, extra_readonly_paths, skipped)
+    masks = _private_entries(readonly)
     tag = f"aios-worker-{os.getpid()}-{os.urandom(6).hex()}"
     cgroup = _Cgroup()
     try:
@@ -530,7 +587,7 @@ def run_contained(
     st_r, st_w = os.pipe()
     cfg = {
         "command": command, "cwd": workdir, "env": run_env, "root": root, "home": home,
-        "readonly_paths": readonly, "allow_network": bool(allow_network),
+        "readonly_paths": readonly, "masks": masks, "allow_network": bool(allow_network),
         "identity": {"uid": os.getuid(), "gid": os.getgid()},
         "stdout_fd": out_w, "stderr_fd": err_w, "status_fd": st_w, "parent_pid": os.getpid(),
         "limits": {
@@ -558,6 +615,7 @@ def run_contained(
         },
         "readonly_paths": readonly,
         "denied_paths_skipped": skipped,
+        "private_entries_masked": len(masks),
         "etc": "allowlist+synthetic(passwd,group,hosts,nsswitch.conf)",
         "workspace": "overlay_discarded",
         "limits": {**asdict(limits), "cpu_seconds": cpu},

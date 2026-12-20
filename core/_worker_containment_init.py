@@ -197,9 +197,28 @@ def _build_root(cfg):
     lim = cfg["limits"]
     root = cfg["root"]
     _mount("tmpfs", root, "tmpfs", MS_NOSUID | MS_NODEV, f"size={int(lim['rootfs_bytes'])},mode=0755")
+    # bounded /tmp holding HOME/TMPDIR; mounted first so read-only binds below /tmp sit on it
+    _mkdirs(root + "/tmp")
+    _mount("tmpfs", root + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV,
+           f"size={int(lim['scratch_bytes'])},nr_inodes={int(lim['scratch_inodes'])},mode=1777")
     for path in cfg["readonly_paths"]:
         if os.path.lexists(path):
             _bind_readonly(root, path)
+    # Mask every entry the parent found not world-readable (see _private_entries).
+    empty = root + "/.aios-masked"
+    with open(empty, "w"):
+        pass
+    os.chmod(empty, 0o444)
+    for mask in cfg.get("masks", []):
+        target = os.path.realpath(root + mask["path"])
+        if target != root and not target.startswith(root + "/"):
+            raise OSError(0, f"mask target escapes the sandbox root: {mask['path']}")
+        if mask["kind"] == "dir":
+            _mount("tmpfs", target, "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                   "size=4096,nr_inodes=2,mode=0555")
+        else:
+            _mount(empty, target, None, MS_BIND)
+            _remount_readonly(target)
     # Synthetic identity files: the host's /etc is never bound as a whole.
     ident = cfg["identity"]
     _mkdirs(root + "/etc")
@@ -227,10 +246,6 @@ def _build_root(cfg):
     _mkdirs(dev + "/shm")
     _mount("tmpfs", dev + "/shm", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
            f"size={int(lim['shm_bytes'])},nr_inodes=4096,mode=1777")
-    # bounded /tmp holding HOME/TMPDIR
-    _mkdirs(root + "/tmp")
-    _mount("tmpfs", root + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV,
-           f"size={int(lim['scratch_bytes'])},nr_inodes={int(lim['scratch_inodes'])},mode=1777")
     _mkdirs(root + cfg["home"], 0o700)
     # worktree: overlay; writes land in a bounded tmpfs that dies with the mount namespace
     work = cfg["cwd"]
