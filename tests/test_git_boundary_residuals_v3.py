@@ -158,7 +158,6 @@ def _push_lines():
     return lines
 
 
-@pytest.mark.xfail(strict=True, reason="CI-CRED-PUSH-01 open: ci-autonomous-repair publish uses push -u <token URL>")
 def test_no_workflow_sets_upstream_while_pushing():
     # `git push --set-upstream <url>` writes branch.<b>.remote = <url>; with
     # https://x-access-token:$TOKEN@... in the URL the token lands in .git/config.

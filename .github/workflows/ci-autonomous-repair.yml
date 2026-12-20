@@ -554,10 +554,18 @@ jobs:
             *) echo "BLOCKED: publisher did not create an authorized candidate branch: $branch"; exit 1 ;;
           esac
           candidate_sha="$(git rev-parse HEAD)"
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          if ! git push --set-upstream "$remote" "$branch"; then
-            git fetch origin "$branch"
-            remote_sha="$(git rev-parse "origin/$branch")"
+          # CI-CRED-PUSH-01: the token reaches Git only through a process-scoped credential helper
+          # that reads $GH_TOKEN from this step's environment when Git asks. It is never part of a
+          # URL, an argv, .git/config or a log line, and no upstream configuration is written.
+          git_auth() {
+            git -c core.hooksPath=/dev/null -c credential.helper= \
+                -c 'credential.helper=!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f' \
+                "$@"
+          }
+          remote_url="https://github.com/${{ github.repository }}.git"
+          if ! git_auth push "$remote_url" "HEAD:refs/heads/$branch"; then
+            git_auth fetch "$remote_url" "+refs/heads/$branch:refs/remotes/candidate/$branch"
+            remote_sha="$(git rev-parse "refs/remotes/candidate/$branch")"
             [ "$remote_sha" = "$candidate_sha" ] || {
               echo "BLOCKED: candidate branch already exists with a different commit"
               exit 1

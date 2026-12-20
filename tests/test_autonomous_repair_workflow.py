@@ -28,7 +28,9 @@ def test_autonomous_repair_publishes_its_exact_candidate_branch():
     block = workflow.split("      - name: Push verified candidate branch", 1)[1]
     assert 'branch="$(git branch --show-current)"' in block
     assert 'branch="$SOURCE_BRANCH"' not in block
-    assert 'git push --set-upstream "$remote" "$branch"' in block
+    # v4 (CI-CRED-PUSH-01): exact branch pushed by refspec, token only via an env-reading helper.
+    assert 'git_auth push "$remote_url" "HEAD:refs/heads/$branch"' in block
+    assert "--set-upstream" not in block and "x-access-token:" not in block
     assert 'PUBLISHED_CANDIDATE_SHA=$candidate_sha' in block
     assert 'branch = f"aios/autorepair/{run_id}"' in publisher
     assert 'branch = source_branch' not in publisher
