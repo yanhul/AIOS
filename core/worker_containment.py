@@ -19,12 +19,15 @@ whole-tree termination      PID namespace: when its PID 1 dies every member is k
                             PR_SET_PDEATHSIG kills init. Natural exit: init SIGKILLs all members.
 host processes              separate PID namespace + private /proc: not visible, not signalable
 aggregate memory            cgroup ``memory.max`` (v2) / ``memory.limit_in_bytes`` (v1), swap
-                            limited to 0 when swap exists; ``memory.oom.group`` on v2
+                            limited to 0 when swap exists; ``memory.oom.group=1`` mandatory on
+                            v2 (whole cgroup killed as one unit); v1 kills tasks individually
 process count               cgroup ``pids.max`` (+ RLIMIT_NPROC per user namespace, non-root)
 aggregate CPU               cgroup ``cpu.max`` (v2) / CFS quota (v1); RLIMIT_CPU per process and
                             a wall-clock deadline in addition
-filesystem                  private root: read-only binds of the toolchain paths only; host
-                            HOME, AIOS state, shadow GIT_DIRs and everything else unreachable
+filesystem                  private root: read-only binds of system/toolchain/PATH directories
+                            and an /etc allowlist; synthetic passwd/group/hosts; a denylist
+                            (shadow, ssh, private keys, machine-id, cloud/SCM credentials) is
+                            never bound and refuses any path that would contain it
 aggregate disk              all writable places are size/inode-bounded tmpfs: /tmp (HOME,
                             TMPDIR), /dev/shm, and the worktree overlay's upper layer, which is
                             discarded (the host worktree is never written); RLIMIT_FSIZE per file
@@ -60,17 +63,21 @@ from core.process_env import child_process_environment
 
 _INIT_SCRIPT = Path(__file__).with_name("_worker_containment_init.py")
 CLEANUP_GRACE_SECONDS = 10.0
+# All three are mandatory; nothing (argument, environment, configuration) can waive one.
 REQUIRED_CGROUP_CONTROLLERS = ("memory", "pids", "cpu")
-# Operator-only, evidence/compatibility escape for hosts whose delegation lacks the cpu
-# controller (e.g. systemd 249 user managers delegate only memory and pids). Memory and pids
-# can never be waived. A run under it reports aggregate_cpu NOT_ENFORCED; it is never a PASS
-# of the aggregate-CPU property.
-_CPU_WAIVER_ENV = "AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA"
-
-
-def _cpu_waived() -> bool:
-    return os.environ.get(_CPU_WAIVER_ENV) == "1"
-_SYSTEM_READONLY = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc")
+CPU_PERIOD_US = 100_000
+# Host directories exposed read-only. /etc is NOT bound as a whole: only the files below, and
+# the sandbox gets its own synthetic passwd/group/hosts/nsswitch.conf.
+_SYSTEM_READONLY = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
+ETC_ALLOWLIST = ("/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/localtime",
+                 "/etc/alternatives", "/etc/ssl/certs", "/etc/ca-certificates", "/etc/locale.alias")
+# Never exposed, whichever list would bring them in (exact path or anything below it). A
+# candidate that would *contain* one of these refuses the run instead of hiding it silently.
+_DENY_ABSOLUTE = ("/etc/shadow", "/etc/gshadow", "/etc/ssh", "/etc/ssl/private", "/etc/sudoers",
+                  "/etc/sudoers.d", "/etc/machine-id", "/etc/krb5.keytab", "/etc/security",
+                  "/etc/pki/tls/private", "/var/lib/dbus/machine-id", "/root/.ssh", "/root/.gnupg")
+_DENY_IN_HOME = (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".docker",
+                 ".kube", ".netrc", ".git-credentials", ".pypirc", ".npmrc", ".aios")
 _UNSAFE_PATH_CHARS = (",", ":", "\\", "\n", "\x00")
 
 
@@ -111,6 +118,15 @@ class ContainmentLimits:
                 continue
             if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"containment limit {name} must be a positive number")
+        page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+        if self.memory_bytes % page:
+            raise ValueError(f"memory_bytes must be a multiple of the page size ({page}) for exact readback")
+        if cpu_quota_us(self) < 1000:
+            raise ValueError("cpu_quota_cores is below the 1 ms CFS minimum")
+
+
+def cpu_quota_us(limits: "ContainmentLimits") -> int:
+    return int(round(limits.cpu_quota_cores * CPU_PERIOD_US))
 
 
 @dataclass
@@ -158,13 +174,18 @@ def _fs_type(path: str) -> str | None:
 
 
 class _Cgroup:
-    """Mandatory memory/pids/cpu cgroup for one run (v2 delegated parent, or v1 as host root)."""
+    """Mandatory memory/pids/cpu cgroup for one run (v2 delegated parent, or v1 as host root).
+
+    OOM semantics: on v2 ``memory.oom.group=1`` is mandatory, so the kernel kills the whole
+    worker cgroup as one unit when the aggregate limit is hit (reported as
+    ``memory_limit_oom_kill``). cgroup v1 has no group OOM: the kernel kills individual tasks
+    inside the cgroup, the aggregate limit still holds, and the tree ends through the normal
+    path (command exit -> init kills the rest, or the wall-clock deadline).
+    """
 
     def __init__(self) -> None:
         self.dirs: dict[str, Path] = {}
         self.version: str | None = None
-        self.readback: dict[str, str] = {}
-        self.cpu_enforced = False
 
     @staticmethod
     def _self_paths() -> dict[str, str]:
@@ -178,15 +199,26 @@ class _Cgroup:
             pass
         return out
 
-    def _set(self, d: Path, knob: str, value: str) -> None:
-        (d / knob).write_text(value)
-        got = (d / knob).read_text().strip()
-        self.readback[str(d / knob)] = got
+    @staticmethod
+    def _read(d: Path, knob: str) -> str:
+        return (d / knob).read_text().strip()
+
+    @staticmethod
+    def expected(limits: ContainmentLimits, version: str) -> dict[str, str]:
+        quota = str(cpu_quota_us(limits))
+        common = {"pids.max": str(limits.max_processes + 2)}  # + supervisor and init
+        if version == "v2":
+            return {**common, "memory.max": str(limits.memory_bytes), "memory.oom.group": "1",
+                    "cpu.max": f"{quota} {CPU_PERIOD_US}"}
+        return {**common, "memory.limit_in_bytes": str(limits.memory_bytes),
+                "cpu.cfs_period_us": str(CPU_PERIOD_US), "cpu.cfs_quota_us": quota}
+
+    def _knob_dir(self, knob: str) -> Path:
+        if self.version == "v2":
+            return self.dirs["unified"]
+        return self.dirs[knob.split(".", 1)[0] if not knob.startswith("cpu.") else "cpu"]
 
     def create(self, tag: str, limits: ContainmentLimits) -> None:
-        pids_max = str(limits.max_processes + 2)  # + supervisor and init
-        period = 100_000
-        quota = str(max(1000, int(limits.cpu_quota_cores * period)))
         swap = _swap_total()
         delegated = os.environ.get("AIOS_WORKER_CGROUP_V2_PARENT")
         if delegated:
@@ -195,8 +227,7 @@ class _Cgroup:
                 enabled = (base / "cgroup.subtree_control").read_text().split()
             except OSError as exc:
                 raise ContainmentUnavailable(f"delegated cgroup v2 parent unusable: {exc}") from exc
-            missing = [c for c in REQUIRED_CGROUP_CONTROLLERS if c not in enabled
-                       and not (c == "cpu" and _cpu_waived())]
+            missing = [c for c in REQUIRED_CGROUP_CONTROLLERS if c not in enabled]
             if missing:
                 raise ContainmentUnavailable(f"delegated cgroup {base} lacks mandatory controllers {missing}")
             if _fs_type(str(base)) != "cgroup2":
@@ -205,76 +236,56 @@ class _Cgroup:
             d.mkdir(mode=0o700)
             self.dirs["unified"] = d
             self.version = "v2"
-            self._set(d, "pids.max", pids_max)
-            self._set(d, "memory.max", str(limits.memory_bytes))
+            for knob in ("memory.oom.group", "cpu.max", "pids.max", "memory.max"):
+                if not (d / knob).exists():
+                    raise ContainmentUnavailable(f"mandatory cgroup v2 knob {knob} is missing")
             if (d / "memory.swap.max").exists():
-                self._set(d, "memory.swap.max", "0")
+                (d / "memory.swap.max").write_text("0")
             elif swap:
                 raise ContainmentUnavailable("swap is enabled but memory.swap.max is unavailable")
-            if (d / "memory.oom.group").exists():
-                self._set(d, "memory.oom.group", "1")
-            if "cpu" in enabled:
-                self._set(d, "cpu.max", f"{quota} {period}")
-                self.cpu_enforced = True
-            return
-        paths = self._self_paths()
-        self.version = "v1"
-        for controller in REQUIRED_CGROUP_CONTROLLERS + ("cpuacct",):
-            root = Path("/sys/fs/cgroup") / controller
-            if controller not in paths or not (root / "cgroup.procs").exists():
-                if controller == "cpuacct" or (controller == "cpu" and _cpu_waived()):
-                    continue
-                raise ContainmentUnavailable(
-                    f"mandatory cgroup controller {controller!r} unavailable (no delegated cgroup v2 "
-                    "parent in AIOS_WORKER_CGROUP_V2_PARENT and no writable cgroup v1 hierarchy)")
-            d = root / paths[controller].lstrip("/") / tag
-            try:
-                d.mkdir(mode=0o700)
-            except OSError as exc:
-                if controller == "cpuacct":
-                    continue
-                raise ContainmentUnavailable(f"cannot create {controller} cgroup: {exc}") from exc
-            self.dirs[controller] = d
-        try:
-            self._set(self.dirs["pids"], "pids.max", pids_max)
+        else:
+            paths = self._self_paths()
+            self.version = "v1"
+            for controller in REQUIRED_CGROUP_CONTROLLERS + ("cpuacct",):
+                root = Path("/sys/fs/cgroup") / controller
+                if controller not in paths or not (root / "cgroup.procs").exists():
+                    if controller == "cpuacct":
+                        continue
+                    raise ContainmentUnavailable(
+                        f"mandatory cgroup controller {controller!r} unavailable (no delegated cgroup v2 "
+                        "parent in AIOS_WORKER_CGROUP_V2_PARENT and no writable cgroup v1 hierarchy)")
+                d = root / paths[controller].lstrip("/") / tag
+                try:
+                    d.mkdir(mode=0o700)
+                except OSError as exc:
+                    if controller == "cpuacct":
+                        continue
+                    raise ContainmentUnavailable(f"cannot create {controller} cgroup: {exc}") from exc
+                self.dirs[controller] = d
             mem = self.dirs["memory"]
-            self._set(mem, "memory.limit_in_bytes", str(limits.memory_bytes))
-            if (mem / "memory.memsw.limit_in_bytes").exists():
-                self._set(mem, "memory.memsw.limit_in_bytes", str(limits.memory_bytes))
-            elif swap:
+            if not (mem / "memory.memsw.limit_in_bytes").exists() and swap:
                 raise ContainmentUnavailable("swap is enabled but memory.memsw.limit_in_bytes is unavailable")
-            if "cpu" in self.dirs:
-                self._set(self.dirs["cpu"], "cpu.cfs_period_us", str(period))
-                self._set(self.dirs["cpu"], "cpu.cfs_quota_us", quota)
-                self.cpu_enforced = True
+        try:
+            for knob, value in self.expected(limits, self.version).items():
+                (self._knob_dir(knob) / knob).write_text(value)
+            if self.version == "v1" and (self.dirs["memory"] / "memory.memsw.limit_in_bytes").exists():
+                (self.dirs["memory"] / "memory.memsw.limit_in_bytes").write_text(str(limits.memory_bytes))
         except OSError as exc:
             raise ContainmentUnavailable(f"cannot set mandatory cgroup limits: {exc}") from exc
 
     def verify_limits(self, limits: ContainmentLimits) -> dict:
-        """Read back every mandatory limit; raise if any is not what was requested."""
-        want_mem = limits.memory_bytes
-        if self.version == "v2":
-            d = self.dirs["unified"]
-            checks = {"pids.max": str(limits.max_processes + 2), "memory.max": str(want_mem)}
-            got = {k: (d / k).read_text().strip() for k in checks}
-            ok = all(got[k] == v for k, v in checks.items())
-            if self.cpu_enforced:
-                cpu = (d / "cpu.max").read_text().split()
-                ok = ok and cpu[0] != "max"
-                got["cpu.max"] = " ".join(cpu)
-        else:
-            got = {"pids.max": (self.dirs["pids"] / "pids.max").read_text().strip(),
-                   "memory.limit_in_bytes": (self.dirs["memory"] / "memory.limit_in_bytes").read_text().strip()}
-            # v1 rounds the memory limit to the page size
-            ok = (got["pids.max"] == str(limits.max_processes + 2)
-                  and 0 < int(got["memory.limit_in_bytes"]) <= want_mem)
-            if self.cpu_enforced:
-                got["cpu.cfs_quota_us"] = (self.dirs["cpu"] / "cpu.cfs_quota_us").read_text().strip()
-                ok = ok and int(got["cpu.cfs_quota_us"]) > 0
-        if not ok:
-            raise ContainmentUnavailable(f"cgroup limits did not take effect: {got}")
-        if not self.cpu_enforced and not _cpu_waived():
-            raise ContainmentUnavailable("aggregate CPU quota not enforced")
+        """Read back every mandatory limit; anything but the exact requested value refuses."""
+        want = self.expected(limits, self.version)
+        got = {knob: self._read(self._knob_dir(knob), knob) for knob in want}
+        if self.version == "v1" and (self.dirs["memory"] / "memory.memsw.limit_in_bytes").exists():
+            want["memory.memsw.limit_in_bytes"] = str(limits.memory_bytes)
+            got["memory.memsw.limit_in_bytes"] = self._read(self.dirs["memory"], "memory.memsw.limit_in_bytes")
+        if self.version == "v2" and (self.dirs["unified"] / "memory.swap.max").exists():
+            want["memory.swap.max"] = "0"
+            got["memory.swap.max"] = self._read(self.dirs["unified"], "memory.swap.max")
+        mismatched = {k: {"want": want[k], "got": got[k]} for k in want if got[k] != want[k]}
+        if mismatched:
+            raise ContainmentUnavailable(f"cgroup limits did not take effect exactly: {mismatched}")
         return got
 
     def attach(self, pid: int) -> None:
@@ -387,8 +398,29 @@ def _host_scan(pidns: str | None, init_pid: int | None) -> dict:
             "init_descendants": sorted(descendants)}
 
 
-def _readonly_paths(command: Sequence[str], env: Mapping[str, str], extra: Sequence[str]) -> list[str]:
-    candidates: list[str] = list(_SYSTEM_READONLY)
+def _denied_paths() -> list[str]:
+    homes = {os.path.expanduser("~"), "/root"}
+    try:
+        import pwd
+        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        pass
+    denied = list(_DENY_ABSOLUTE) + [os.path.join(h, x) for h in homes if h for x in _DENY_IN_HOME]
+    out: list[str] = []
+    for d in denied:
+        for form in (os.path.normpath(d), os.path.realpath(d)):
+            if form not in out:
+                out.append(form)
+    return out
+
+
+def _within(path: str, base: str) -> bool:
+    return path == base or path.startswith(base.rstrip("/") + "/")
+
+
+def _readonly_paths(command: Sequence[str], env: Mapping[str, str], extra: Sequence[str],
+                    skipped: list[str] | None = None) -> list[str]:
+    candidates: list[str] = list(_SYSTEM_READONLY) + list(ETC_ALLOWLIST)
     for p in {sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix,
               os.path.dirname(os.path.realpath(sys.executable))}:
         candidates.append(p)
@@ -408,6 +440,20 @@ def _readonly_paths(command: Sequence[str], env: Mapping[str, str], extra: Seque
         for form in (p, os.path.realpath(p)):
             if form != "/" and form not in forms and not any(c in form for c in _UNSAFE_PATH_CHARS[3:]):
                 forms.append(form)
+    # Secrets policy: a candidate at/below a denied path is skipped; a candidate that would
+    # contain an existing denied path refuses the run (binding it would expose the secret).
+    denied = _denied_paths()
+    allowed: list[str] = []
+    for form in forms:
+        if any(_within(form, d) for d in denied):
+            if skipped is not None:
+                skipped.append(form)
+            continue
+        exposed = [d for d in denied if _within(d, form) and os.path.lexists(d)]
+        if exposed:
+            raise ContainmentUnavailable(f"read-only path {form} would expose protected paths {exposed}")
+        allowed.append(form)
+    forms = allowed
     # Parents first; drop paths already inside a bound (non-symlink) ancestor: the ancestor's
     # recursive bind contains them, and binding them again would leave a shadowed mount entry.
     out: list[str] = []
@@ -476,13 +522,20 @@ def run_contained(
     run_env = dict(env)
     for key in ("HOME", "TMPDIR", "TMP", "TEMP"):
         run_env[key] = home
-    readonly = _readonly_paths(command, run_env, extra_readonly_paths)
+    skipped: list[str] = []
+    try:
+        readonly = _readonly_paths(command, run_env, extra_readonly_paths, skipped)
+    except ContainmentUnavailable:
+        cgroup.remove()
+        shutil.rmtree(root, ignore_errors=True)
+        raise
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
     st_r, st_w = os.pipe()
     cfg = {
         "command": command, "cwd": workdir, "env": run_env, "root": root, "home": home,
         "readonly_paths": readonly, "allow_network": bool(allow_network),
+        "identity": {"uid": os.getuid(), "gid": os.getgid()},
         "stdout_fd": out_w, "stderr_fd": err_w, "status_fd": st_w, "parent_pid": os.getpid(),
         "limits": {
             "cpu_seconds": cpu, "address_space_bytes": limits.address_space_bytes,
@@ -501,14 +554,15 @@ def run_contained(
         "enforcement": {
             "process_tree": "pid_namespace", "aggregate_memory": f"cgroup_{cgroup.version}",
             "process_count": f"cgroup_{cgroup.version}" + ("" if host_root else "+rlimit_nproc"),
-            "aggregate_cpu": (f"cgroup_{cgroup.version}" if cgroup.cpu_enforced
-                              else f"NOT_ENFORCED({_CPU_WAIVER_ENV}=1)"),
+            "aggregate_cpu": f"cgroup_{cgroup.version}",
             "filesystem": "private_root_readonly_binds",
             "aggregate_disk": "tmpfs_only_writable(overlay_discarded)+rlimit_fsize",
             "network": "allowed_by_caller" if allow_network else "netns_loopback_only",
             "output": "parent_byte_caps",
         },
         "readonly_paths": readonly,
+        "denied_paths_skipped": skipped,
+        "etc": "allowlist+synthetic(passwd,group,hosts,nsswitch.conf)",
         "workspace": "overlay_discarded",
         "limits": {**asdict(limits), "cpu_seconds": cpu},
     }

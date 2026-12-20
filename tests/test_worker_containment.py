@@ -372,10 +372,10 @@ def test_mandatory_cgroup_limits_are_read_back(tmp_path):
     rb = c["cgroup_limits_readback"]
     if c["cgroup"] == "v2":
         assert rb["pids.max"] == "42" and rb["memory.max"] == str(256 << 20)
-        assert rb["cpu.max"].split()[0] == "50000"
+        assert rb["cpu.max"] == "50000 100000" and rb["memory.oom.group"] == "1"
     else:
-        assert rb["pids.max"] == "42" and int(rb["memory.limit_in_bytes"]) == 256 << 20
-        assert rb["cpu.cfs_quota_us"] == "50000"
+        assert rb["pids.max"] == "42" and rb["memory.limit_in_bytes"] == str(256 << 20)
+        assert rb["cpu.cfs_quota_us"] == "50000" and rb["cpu.cfs_period_us"] == "100000"
     assert set(c["enforcement"]) >= {"aggregate_memory", "aggregate_cpu", "process_count", "filesystem",
                                      "aggregate_disk", "network"}
 
@@ -442,20 +442,69 @@ def test_aggregate_cpu_is_bounded_across_processes(tmp_path):
     assert used <= 0.5 * elapsed * 1.5 + 0.2, (used, elapsed, stats)
 
 
-@pytest.mark.parametrize("listed, waiver", [("memory cpu", "1"), ("pids cpu", "1"), ("memory pids", None)])
-def test_refuses_when_a_mandatory_controller_is_missing(tmp_path, monkeypatch, listed, waiver):
-    """memory and pids can never be waived; cpu is mandatory unless the operator waiver is set."""
+@pytest.mark.parametrize("listed", ["memory cpu", "pids cpu", "memory pids"])
+def test_refuses_when_a_mandatory_controller_is_missing(tmp_path, monkeypatch, listed):
     fake = tmp_path / "cg"
     fake.mkdir()
     (fake / "cgroup.subtree_control").write_text(listed + "\n")
     marker = tmp_path / "ran"
     worker = _worker(tmp_path, f"open({str(marker)!r}, 'w').write('ran')", timeout=30)
     monkeypatch.setenv("AIOS_WORKER_CGROUP_V2_PARENT", str(fake))
-    if waiver:
-        monkeypatch.setenv("AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA", waiver)
-    else:
-        monkeypatch.delenv("AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA", raising=False)
     with pytest.raises(WorkerContainmentError, match="mandatory controllers"):
+        worker.test()
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("name, value", [
+    ("AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA", "1"), ("AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA", "true"),
+    ("AIOS_WORKER_CPU_QUOTA", "optional"), ("AIOS_WORKER_CONTAINMENT", "off"),
+    ("AIOS_WORKER_REQUIRED_CONTROLLERS", "memory,pids"), ("AIOS_CONTAINMENT_WAIVE", "cpu"),
+])
+def test_no_environment_value_can_waive_the_cpu_controller(tmp_path, monkeypatch, name, value):
+    fake = tmp_path / "cg"
+    fake.mkdir()
+    (fake / "cgroup.subtree_control").write_text("memory pids\n")
+    marker = tmp_path / "ran"
+    worker = _worker(tmp_path, f"open({str(marker)!r}, 'w').write('ran')", timeout=30)
+    monkeypatch.setenv("AIOS_WORKER_CGROUP_V2_PARENT", str(fake))
+    monkeypatch.setenv(name, value)
+    with pytest.raises(WorkerContainmentError, match=r"mandatory controllers \['cpu'\]"):
+        worker.test()
+    assert not marker.exists()
+
+
+def test_containment_reads_no_policy_from_the_environment():
+    """Static guard: the only environment input is the delegated cgroup location (and PATH)."""
+    import ast
+    src = (Path(__file__).resolve().parents[1] / "core" / "worker_containment.py").read_text()
+    keys = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in ("os.environ.get", "os.getenv"):
+            keys.add(ast.unparse(node.args[0]))
+        if isinstance(node, ast.Subscript) and ast.unparse(node.value) == "os.environ":
+            keys.add(ast.unparse(node.slice))
+    assert keys <= {"'AIOS_WORKER_CGROUP_V2_PARENT'", "'PATH'"}, keys
+    assert "ALLOW_MISSING" not in src
+
+
+@pytest.mark.parametrize("target", ["cpu", "memory", "pids", "oom_group"])
+def test_cgroup_readback_must_match_exactly(tmp_path, monkeypatch, target):
+    """A finite but wrong value (e.g. 2 cores instead of 0.5) must refuse, not pass."""
+    from core import worker_containment as wc
+    knobs = {"cpu": {"cpu.max": "200000 100000", "cpu.cfs_quota_us": "200000"},
+             "memory": {"memory.max": str(1 << 30), "memory.limit_in_bytes": str(1 << 30)},
+             "pids": {"pids.max": "4096"}, "oom_group": {"memory.oom.group": "0"}}[target]
+    real = wc._Cgroup._read
+
+    def tampered(d, knob):
+        return knobs.get(knob, real(d, knob))
+    monkeypatch.setattr(wc._Cgroup, "_read", staticmethod(tampered))
+    marker = tmp_path / "ran"
+    worker = _worker(tmp_path, f"open({str(marker)!r}, 'w').write('ran')", timeout=30,
+                     cpu_quota_cores=0.5, memory_bytes=256 << 20, max_processes=40)
+    if target == "oom_group" and not os.environ.get("AIOS_WORKER_CGROUP_V2_PARENT"):
+        pytest.skip("memory.oom.group exists only on cgroup v2 (v1 OOM semantics documented)")
+    with pytest.raises(WorkerContainmentError, match="did not take effect exactly"):
         worker.test()
     assert not marker.exists()
 
@@ -577,3 +626,88 @@ def test_refuses_a_fake_cgroup_directory(tmp_path, monkeypatch):
     with pytest.raises(WorkerContainmentError, match="not on a cgroup v2 filesystem"):
         worker.test()
     assert not marker.exists()
+
+
+# ---------------------------------------------------------------------------- /etc and secrets
+
+def _fake_home(tmp_path, marker):
+    home = tmp_path / "aios-home"
+    for rel in (".ssh/id_ed25519", ".aws/credentials", ".git-credentials", ".config/gh/hosts.yml"):
+        f = home / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(f"synthetic {marker}\n")
+        f.chmod(0o600)
+    (home / ".local" / "bin").mkdir(parents=True)
+    return home
+
+
+def test_etc_is_an_allowlist_and_secrets_stay_unreadable(tmp_path, monkeypatch):
+    """Runs as the host UID it finds (root or unprivileged); host-root adds /etc secrets."""
+    marker = "aios-secret-" + uuid.uuid4().hex
+    home = _fake_home(tmp_path, marker)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{home}/.local/bin{os.pathsep}{os.environ['PATH']}")
+    planted = []
+    if os.geteuid() == 0:
+        for d in ("/etc", "/etc/ssl/private", "/etc/ssh"):
+            if os.path.isdir(d):
+                f = Path(d) / f"aios-proctree-{uuid.uuid4().hex}.key"
+                f.write_text(f"synthetic {marker}\n")
+                f.chmod(0o600)
+                planted.append(str(f))
+    probes = planted + [str(home / ".ssh/id_ed25519"), str(home / ".aws/credentials"), "/etc/shadow",
+                        "/etc/gshadow", "/etc/machine-id", "/etc/ssh", "/etc/ssl/private", "/etc/sudoers"]
+    code = f"""
+        import os
+        needle = {marker[:13]!r} + {marker[13:]!r}
+        for path in {probes!r}:
+            try:
+                open(path, 'rb').read()
+            except OSError:
+                pass
+            else:
+                raise SystemExit('read ' + path)
+        hits, scanned = [], 0
+        for top, dirs, files in os.walk('/'):
+            if top in ('/proc', '/dev', '/sys', '/usr'):
+                dirs[:] = []
+                continue
+            for name in files:
+                p = os.path.join(top, name)
+                try:
+                    with open(p, 'rb') as fh:
+                        data = fh.read(1 << 20)
+                except OSError:
+                    continue
+                scanned += 1
+                if needle.encode() in data:
+                    hits.append(p)
+        assert not hits, hits
+        etc = sorted(os.listdir('/etc'))
+        lines = open('/etc/passwd').read().splitlines()
+        assert len(lines) == 1 and lines[0].startswith('aios-worker:'), lines
+        for name in ('shadow', 'gshadow', 'ssh', 'sudoers', 'machine-id', 'hostname'):
+            assert name not in etc, etc
+        print('scanned', scanned, 'etc', etc)
+    """
+    work = tmp_path / "wt"  # the worktree is visible in the sandbox; the fake home is not in it
+    work.mkdir()
+    try:
+        result = _worker(work, code, timeout=60).test()
+        assert result.status == "PASS", result.details["results"][0]["stderr_tail"]
+        assert int(result.details["results"][0]["stdout_tail"].split()[1]) > 0
+    finally:
+        for f in planted:
+            os.unlink(f)
+
+
+def test_refuses_a_path_that_would_expose_secrets(tmp_path, monkeypatch):
+    marker = "aios-secret-" + uuid.uuid4().hex
+    home = _fake_home(tmp_path, marker)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{home}{os.pathsep}{os.environ['PATH']}")  # PATH entry contains .ssh
+    ran = tmp_path / "ran"
+    worker = _worker(tmp_path, f"open({str(ran)!r}, 'w').write('ran')", timeout=30)
+    with pytest.raises(WorkerContainmentError, match="would expose protected paths"):
+        worker.test()
+    assert not ran.exists()

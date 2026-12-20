@@ -200,6 +200,16 @@ def _build_root(cfg):
     for path in cfg["readonly_paths"]:
         if os.path.lexists(path):
             _bind_readonly(root, path)
+    # Synthetic identity files: the host's /etc is never bound as a whole.
+    ident = cfg["identity"]
+    _mkdirs(root + "/etc")
+    for name, content in (
+            ("passwd", f"aios-worker:x:{ident['uid']}:{ident['gid']}:AIOS worker sandbox:{cfg['home']}:/bin/sh\n"),
+            ("group", f"aios-worker:x:{ident['gid']}:\n"),
+            ("hosts", "127.0.0.1 localhost\n::1 localhost\n"),
+            ("nsswitch.conf", "passwd: files\ngroup: files\nhosts: files\n")):
+        with open(f"{root}/etc/{name}", "w") as fh:
+            fh.write(content)
     # private /proc of the new PID namespace
     _mkdirs(root + "/proc")
     _mount("proc", root + "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)

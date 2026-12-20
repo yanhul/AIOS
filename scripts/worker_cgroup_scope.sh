@@ -13,19 +13,18 @@ cg="/sys/fs/cgroup${rel}"
 [ -w "$cg/cgroup.procs" ] || { echo "worker_cgroup_scope: $cg is not delegated to $(id -u)" >&2; exit 3; }
 mkdir -p "$cg/leaf" "$cg/workers"
 echo $$ > "$cg/leaf/cgroup.procs"
+# All three controllers are mandatory for AIOS. If one is missing, the scope is still set up with
+# what exists so that AIOS can report the gap: AIOS itself refuses to run tests without it.
 enable=""
 for c in memory pids cpu; do
   if grep -qw "$c" "$cg/cgroup.controllers"; then
     enable="$enable +$c"
-  elif [ "$c" != cpu ]; then
-    echo "worker_cgroup_scope: controller $c not delegated" >&2; exit 3
   else
-    # cpu missing: AIOS refuses to run tests unless the operator sets the explicit waiver
-    echo "worker_cgroup_scope: controller cpu not delegated (aggregate CPU quota unavailable)" >&2
+    echo "worker_cgroup_scope: controller $c not delegated; AIOS will refuse to run worker tests" >&2
   fi
 done
-echo "$enable" > "$cg/cgroup.subtree_control"
-echo "$enable" > "$cg/workers/cgroup.subtree_control"
+[ -n "$enable" ] && echo "$enable" > "$cg/cgroup.subtree_control"
+[ -n "$enable" ] && echo "$enable" > "$cg/workers/cgroup.subtree_control"
 AIOS_WORKER_CGROUP_V2_PARENT="$cg/workers"
 export AIOS_WORKER_CGROUP_V2_PARENT
 exec "$@"

@@ -84,41 +84,29 @@ jobs:
           git worktree add "$RUNNER_TEMP/base" 7741e6f8a7f3804381997e48e5a2bea826fba4cf
           cp scripts/repro_proc_tree_01.py "$RUNNER_TEMP/repro.py"
           (cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$RUNNER_TEMP/base") | tee "$RUNNER_TEMP/repro_before.json"; echo "before rc=${PIPESTATUS[0]}"
-      - name: Reproducer on this head (must report no violation)
+      - name: Reproducer on this head (exit 2 = sandbox unavailable, nothing ran)
+        if: ${{ !cancelled() }}
         run: (cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$GITHUB_WORKSPACE")
-      - name: Targeted containment tests (as the runner provides them)
+      # Evidence classes (see the PROC-TREE-01 report):
+      #   strict security evidence  = the steps below whose names start with "STRICT"; they count only
+      #                               if every mandatory control (userns, pidns, memory+pids+cpu cgroup,
+      #                               private root, netns) was established. There is no waiver mode.
+      #   BLOCKED (host policy)     = the sandbox could not be established; tests refuse, nothing ran.
+      - name: STRICT containment tests, runner as provided
         if: ${{ !cancelled() }}
         run: python -m pytest -q -p no:cacheprovider -rA tests/test_worker_containment.py tests/test_v4_open_residuals.py tests/test_agent_repair_worker.py
-      - name: Targeted tests in an unprivileged delegated user scope, strict policy
+      - name: STRICT containment tests in an unprivileged delegated user scope (no host change)
         if: ${{ !cancelled() }}
         run: |
-          systemctl --user is-system-running >/dev/null 2>&1 || [ "$(systemctl --user is-system-running 2>/dev/null)" = degraded ] || { echo "NOT_RUN: no systemd user manager"; exit 1; }
+          systemctl --user is-system-running >/dev/null 2>&1 || [ "$(systemctl --user is-system-running 2>/dev/null)" = degraded ] || { echo "BLOCKED: no systemd user manager"; exit 1; }
           echo "delegated controllers: $(cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers 2>&1)"
           systemd-run --user --scope -p Delegate=yes --quiet -- scripts/worker_cgroup_scope.sh \
             python -m pytest -q -p no:cacheprovider -rA tests/test_worker_containment.py tests/test_v4_open_residuals.py tests/test_agent_repair_worker.py
-      - name: Same scope with the operator CPU waiver (evidence only; aggregate CPU reported NOT_ENFORCED)
-        if: ${{ !cancelled() }}
-        env:
-          AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA: "1"
-        run: |
-          systemd-run --user --scope -p Delegate=yes --quiet -E AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA=1 -- scripts/worker_cgroup_scope.sh \
-            python -m pytest -q -p no:cacheprovider -rA tests/test_worker_containment.py tests/test_v4_open_residuals.py tests/test_agent_repair_worker.py
-      - name: Reproducer on this head in the delegated scope with the CPU waiver
-        if: ${{ !cancelled() }}
-        run: |
-          systemd-run --user --scope -p Delegate=yes --quiet -E AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA=1 -E PATH="$PATH" -- scripts/worker_cgroup_scope.sh \
-            sh -c 'cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$GITHUB_WORKSPACE"'
       - name: Six-layer boundary gate (strict)
         if: ${{ !cancelled() }}
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
-      - name: Full suite (as the runner provides it)
+      - name: Full suite (regression; worker-sandbox tests refuse where the host cannot contain)
         if: ${{ !cancelled() }}
         env:
           HARNESS_GATEWAY_CLI: ${{ runner.temp }}/harness-gateway/gateway_cli.py
         run: python -m pytest -q -p no:cacheprovider -rfs
-      - name: Full suite in the delegated scope with the CPU waiver (regression evidence)
-        if: ${{ !cancelled() }}
-        run: |
-          systemd-run --user --scope -p Delegate=yes --quiet -E AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA=1 \
-            -E HARNESS_GATEWAY_CLI="$RUNNER_TEMP/harness-gateway/gateway_cli.py" -E PATH="$PATH" -- \
-            scripts/worker_cgroup_scope.sh python -m pytest -q -p no:cacheprovider -rfs
