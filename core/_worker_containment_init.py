@@ -13,10 +13,15 @@ Process layout (host view)::
   member of the PID namespace (zap_pid_ns_processes). The parent SIGKILLs the supervisor to
   terminate, so termination never depends on code running inside the sandbox.
 * command exits ──▶ init SIGKILLs every remaining member and reaps until ECHILD.
+* identity: the user namespace maps ns id 0 (supervisor, init: setup only) to the caller and
+  ns id WORKER to a host id that owns nothing; the parent writes both maps from outside and
+  reads them back. The command drops every supplementary group and capability and runs as
+  WORKER, so the kernel grants it only the "other" bits of any host inode at each open().
 * filesystem: init builds a new root (tmpfs) holding only read-only binds of the toolchain
-  paths the parent lists, a private /proc, a minimal /dev, bounded tmpfs /tmp and /dev/shm, and
-  the worktree as an overlay whose writable layer is a bounded tmpfs that is discarded; then
-  pivot_root and detach the host root. Nothing else of the host filesystem is reachable.
+  paths the parent lists (entries private at start additionally masked), a private /proc, a
+  minimal /dev, bounded tmpfs /tmp and /dev/shm, and a snapshot copy of the worktree in a
+  bounded tmpfs owned by WORKER (discarded); then pivot_root and detach the host root. Nothing
+  else of the host filesystem is reachable.
 * network: a fresh network namespace with only loopback, unless the caller allows network.
 * members cannot raise rlimits, remount, or regain capabilities (bounding set dropped,
   no_new_privs) and cannot address the supervisor or any host process.
@@ -96,13 +101,38 @@ def _die_with_parent(expected_ppid):
         os._exit(125)
 
 
-def _write_id_maps(uid, gid):
-    with open("/proc/self/setgroups", "w") as fh:
-        fh.write("deny")
-    with open("/proc/self/uid_map", "w") as fh:
-        fh.write(f"{uid} {uid} 1\n")
-    with open("/proc/self/gid_map", "w") as fh:
-        fh.write(f"{gid} {gid} 1\n")
+def _read_id_map(kind):
+    with open(f"/proc/self/{kind}_map") as fh:
+        return [[int(x) for x in ln.split()] for ln in fh.read().splitlines() if ln.strip()]
+
+
+def _check_id_maps(cfg):
+    """The parent wrote the maps from outside; confirm from inside before going on."""
+    for kind in ("uid", "gid"):
+        got = _read_id_map(kind)
+        if got != cfg["idmap"][kind]:
+            raise RuntimeError(f"{kind}_map is {got}, expected {cfg['idmap'][kind]}")
+    with open("/proc/self/setgroups") as fh:
+        if fh.read().strip() != "allow":
+            raise RuntimeError("setgroups is not 'allow'")
+    if (os.getuid(), os.getgid()) != (0, 0):
+        raise RuntimeError(f"setup identity is {os.getuid()}:{os.getgid()}, expected 0:0")
+
+
+def _become_worker(worker_id):
+    """Command child, after rlimits and the bounding-set drop: no groups, no caps, WORKER id."""
+    os.setgroups([])
+    os.setresgid(worker_id, worker_id, worker_id)
+    os.setresuid(worker_id, worker_id, worker_id)  # non-zero uid: permitted/effective caps cleared
+    if os.getresuid() != (worker_id,) * 3 or os.getresgid() != (worker_id,) * 3 or os.getgroups():
+        raise RuntimeError(f"identity not dropped: {os.getresuid()} {os.getresgid()} {os.getgroups()}")
+    with open("/proc/self/status") as fh:
+        caps = {ln.split(":")[0]: int(ln.split()[1], 16) for ln in fh if ln.startswith("Cap")}
+    if any(caps.get(k) for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")):
+        raise RuntimeError(f"capabilities remain: {caps}")
+    mapped = [line for line in _read_id_map("uid") if line[0] == worker_id]
+    if len(mapped) != 1 or mapped[0][1] in (0,):
+        raise RuntimeError(f"worker id {worker_id} not mapped to an unprivileged host id: {mapped}")
 
 
 def _drop_capabilities():
@@ -193,6 +223,69 @@ def _bind_readonly(root, host_path):
     _remount_readonly(real)
 
 
+_O_SRC = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+_MAX_DEPTH = 256
+
+
+def _copy_worktree(src, dst, owner):
+    """Copy ``src`` to ``dst`` through directory fds only: no path is re-resolved, no symlink is
+    followed (copied as a link, resolved later inside the sandbox), anything but a regular file,
+    directory or symlink refuses. Modes keep their rwx bits (owner gets rw/rwx), setuid/setgid
+    and sticky bits are dropped, and everything is owned by the worker id."""
+    import stat as st_mod
+    top = os.open(src, _O_SRC | os.O_DIRECTORY)
+    try:
+        st = os.fstat(top)
+        _copy_dir(top, dst, owner, 0)
+        os.chown(dst, owner, owner)
+        os.chmod(dst, (st.st_mode & 0o777) | 0o700)
+    finally:
+        os.close(top)
+
+
+def _copy_dir(dfd, dst, owner, depth):
+    import stat as st_mod
+    if depth > _MAX_DEPTH:
+        raise OSError(0, "worktree nested too deeply")
+    with os.scandir(dfd) as it:
+        names = [e.name for e in it]
+    for name in names:
+        target = f"{dst}/{name}"
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        if st_mod.S_ISLNK(st.st_mode):
+            os.symlink(os.readlink(name, dir_fd=dfd), target)
+            os.lchown(target, owner, owner)
+            continue
+        if not (st_mod.S_ISDIR(st.st_mode) or st_mod.S_ISREG(st.st_mode)):
+            raise OSError(0, f"special file in worktree: {name!r}")
+        fd = os.open(name, _O_SRC | (os.O_DIRECTORY if st_mod.S_ISDIR(st.st_mode) else 0), dir_fd=dfd)
+        try:
+            cur = os.fstat(fd)
+            if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
+                raise OSError(0, f"worktree entry changed while copying: {name!r}")
+            if st_mod.S_ISDIR(cur.st_mode):
+                os.mkdir(target, 0o700)
+                _copy_dir(fd, target, owner, depth + 1)
+                os.chown(target, owner, owner)
+                os.chmod(target, (cur.st_mode & 0o777) | 0o700)
+            else:
+                out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                try:
+                    while True:
+                        chunk = os.read(fd, 1 << 20)
+                        if not chunk:
+                            break
+                        view = memoryview(chunk)
+                        while view:
+                            view = view[os.write(out, view):]
+                    os.fchown(out, owner, owner)
+                    os.fchmod(out, (cur.st_mode & 0o777) | 0o600)
+                finally:
+                    os.close(out)
+        finally:
+            os.close(fd)
+
+
 def _build_root(cfg):
     lim = cfg["limits"]
     root = cfg["root"]
@@ -201,6 +294,7 @@ def _build_root(cfg):
     _mkdirs(root + "/tmp")
     _mount("tmpfs", root + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV,
            f"size={int(lim['scratch_bytes'])},nr_inodes={int(lim['scratch_inodes'])},mode=1777")
+    worker = int(cfg["identity"]["uid"])
     for path in cfg["readonly_paths"]:
         if os.path.lexists(path):
             _bind_readonly(root, path)
@@ -247,27 +341,16 @@ def _build_root(cfg):
     _mount("tmpfs", dev + "/shm", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
            f"size={int(lim['shm_bytes'])},nr_inodes=4096,mode=1777")
     _mkdirs(root + cfg["home"], 0o700)
-    # worktree: overlay; writes land in a bounded tmpfs that dies with the mount namespace
+    os.chown(root + cfg["home"], worker, worker)
+    # worktree: snapshot copy into a bounded tmpfs owned by the worker; dies with the namespace
     work = cfg["cwd"]
-    upper_mnt = root + "/.aios-upper"
-    _mkdirs(upper_mnt)
-    _mount("tmpfs", upper_mnt, "tmpfs", MS_NOSUID | MS_NODEV,
-           f"size={int(lim['workspace_write_bytes'])},nr_inodes={int(lim['workspace_write_inodes'])},mode=0755")
-    _mkdirs(upper_mnt + "/upper")
-    _mkdirs(upper_mnt + "/work")
     _mkdirs(root + work)
-    base = f"lowerdir={work},upperdir={upper_mnt}/upper,workdir={upper_mnt}/work"
-    errors = []
-    for extra in (",userxattr", ""):
-        try:
-            _mount("overlay", root + work, "overlay", MS_NOSUID | MS_NODEV, base + extra)
-            break
-        except OSError as exc:
-            errors.append(str(exc))
-    else:
-        raise OSError(0, f"worktree overlay unavailable: {errors}")
-    _umount_detach(upper_mnt)  # the overlay keeps its upper layer; the path disappears
-    os.rmdir(upper_mnt)
+    _mount("tmpfs", root + work, "tmpfs", MS_NOSUID | MS_NODEV,
+           f"size={int(lim['workspace_write_bytes'])},nr_inodes={int(lim['workspace_write_inodes'])},mode=0700")
+    try:
+        _copy_worktree(work, root + work, worker)
+    except OSError as exc:
+        raise OSError(exc.errno or 0, f"worktree snapshot failed: {exc}") from None
     # switch root and drop the host tree entirely
     os.chdir(root)
     _pivot_root(".", ".")
@@ -311,26 +394,48 @@ def _init_main(cfg, status):
 
     out_fd, err_fd, status_fd = cfg["stdout_fd"], cfg["stderr_fd"], cfg["status_fd"]
     lim = cfg["limits"]
+    ident_r, ident_w = os.pipe2(os.O_CLOEXEC)
     pid = os.fork()
     if pid == 0:
+        os.close(ident_r)
         try:
             os.setsid()
             devnull = os.open(os.devnull, os.O_RDONLY)
             os.dup2(devnull, 0)
             os.dup2(out_fd, 1)
             os.dup2(err_fd, 2)
-            os.closerange(3, 65536)
-            os.chdir(cfg["cwd"])
+            os.closerange(3, ident_w)
+            os.closerange(ident_w + 1, 65536)
             _apply_rlimits(lim)
             _drop_capabilities()
+            _become_worker(int(cfg["identity"]["uid"]))
+            os.chdir(cfg["cwd"])
+        except BaseException as exc:  # noqa: BLE001 - identity/limits not established: never exec
+            try:
+                os.write(ident_w, f"{type(exc).__name__}: {exc}".encode()[:2000])
+            finally:
+                os._exit(126)
+        try:
             os.execvpe(cfg["command"][0], cfg["command"], cfg["env"])
         except BaseException as exc:  # noqa: BLE001 - report and exit, never return into init
             try:
                 os.write(2, f"aios-containment: exec failed: {type(exc).__name__}: {exc}\n".encode())
             finally:
                 os._exit(127)
+    os.close(ident_w)
     os.close(out_fd)
     os.close(err_fd)
+    failure = b""
+    while True:  # EOF at exec (O_CLOEXEC) or at exit; data only if the identity drop failed
+        chunk = os.read(ident_r, 4096)
+        if not chunk:
+            break
+        failure += chunk
+    os.close(ident_r)
+    if failure:
+        status.emit(event="unavailable", phase="worker_identity", error=failure.decode("utf-8", "replace"))
+        os.close(status_fd)
+        os._exit(4)  # PID 1 exits: the kernel kills the namespace
     command_status = None
     reaped = 0
     while True:
@@ -359,13 +464,19 @@ def _init_main(cfg, status):
 
 
 def main():
-    cfg = json.loads(sys.stdin.read())
+    cfg = json.loads(sys.stdin.buffer.readline())
     status = _Status(cfg["status_fd"])
+    sync_fd = cfg["sync_fd"]
     try:
         _die_with_parent(cfg["parent_pid"])
-        uid, gid = os.getuid(), os.getgid()
         os.unshare(os.CLONE_NEWUSER)
-        _write_id_maps(uid, gid)  # needs a dumpable process: /proc/self is root-owned otherwise
+        # Stay dumpable until the parent has written the maps (newuidmap checks the owner of
+        # /proc/<pid>, which becomes root for a non-dumpable process).
+        os.write(sync_fd, b"U")
+        os.close(sync_fd)
+        if sys.stdin.buffer.readline() != b"go\n":
+            raise RuntimeError("parent did not confirm the id maps")
+        _check_id_maps(cfg)
         _prctl(PR_SET_DUMPABLE, 0)
         os.unshare(os.CLONE_NEWPID)
     except Exception as exc:  # noqa: BLE001

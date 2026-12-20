@@ -254,6 +254,8 @@ CALLERS: Mapping[str, CallerPolicy] = {
     "core.repository_patch_adapter.git": _g(_GIT),
     "core.worker_containment.supervisor": _c(UNTRUSTED, "PROC-TREE-01 namespace supervisor; the "
                                              "payload env is policy-scrubbed and passed in its stdin config"),
+    "core.worker_containment.idmap": _c(TRUSTED_TOOL, "PROC-TREE-01 newuidmap/newgidmap (setuid helpers) "
+                                        "mapping the worker identity; argv carries only pid and ids"),
     "core.gateway_effect_adapter.cli": _c(TRUSTED_TOOL, "gateway CLI (state/identity passed as argv)",
                                           public_inherit={"AIOS_GATEWAY_RETRY_PUBLIC_KEYS"}),
     "core.trusted_test_evidence.launcher": _c(TRUSTED_TOOL, "sudo/unshare/env -i launcher for pytest"),

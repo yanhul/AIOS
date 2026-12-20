@@ -21,24 +21,36 @@ host processes              separate PID namespace + private /proc: not visible,
 aggregate memory            cgroup ``memory.max`` (v2) / ``memory.limit_in_bytes`` (v1), swap
                             limited to 0 when swap exists; ``memory.oom.group=1`` mandatory on
                             v2 (whole cgroup killed as one unit); v1 kills tasks individually
-process count               cgroup ``pids.max`` (+ RLIMIT_NPROC per user namespace, non-root)
+process count               cgroup ``pids.max`` + RLIMIT_NPROC of the dedicated worker UID
 aggregate CPU               cgroup ``cpu.max`` (v2) / CFS quota (v1); RLIMIT_CPU per process and
                             a wall-clock deadline in addition
+worker identity             the command runs as a dedicated host UID/GID that owns no file
+                            and has no supplementary group and no capability: a fresh random
+                            id from a reserved block when the caller is host root, else an id
+                            from the caller's /etc/subuid + /etc/subgid range (mapped by the
+                            setuid helpers newuidmap/newgidmap). The kernel therefore grants it
+                            only the "other" permission bits of every host inode, checked at
+                            each open(): files created, replaced, linked or chmod-ed at any
+                            time (before or after the mounts) are covered. No helper or range
+                            -> ContainmentUnavailable.
 filesystem                  private root: read-only binds of system/toolchain/PATH directories
-                            and an /etc allowlist; every entry in them that is not
-                            world-readable is masked (empty read-only file/dir mounted over it),
-                            so owner/group permission of the host UID (root included) reads
-                            nothing private; synthetic passwd/group/hosts; a denylist
-                            (shadow, ssh, private keys, machine-id, cloud/SCM credentials) is
-                            never bound and refuses any path that would contain it
+                            and an /etc allowlist; defence in depth: every entry in them that
+                            is not world-readable at start is also masked (empty read-only
+                            file/dir mounted over it), and a traversal error refuses the run;
+                            synthetic passwd/group/hosts; a denylist (shadow, ssh, private
+                            keys, machine-id, cloud/SCM credentials) is never bound and
+                            refuses any path that would contain it
 aggregate disk              all writable places are size/inode-bounded tmpfs: /tmp (HOME,
-                            TMPDIR), /dev/shm, and the worktree overlay's upper layer, which is
-                            discarded (the host worktree is never written); RLIMIT_FSIZE per file
+                            TMPDIR), /dev/shm, and the worktree: a snapshot copy (fd-based, no
+                            symlink following) in a bounded tmpfs owned by the worker identity,
+                            discarded at the end (the host worktree is never written);
+                            RLIMIT_FSIZE per file
 network                     fresh network namespace with only loopback (default deny)
 captured output             parent reads with hard byte caps; exceeding a cap ends the tree
 cleanup verification        parent-side, independent of sandbox claims: pipes at EOF, supervisor
                             reaped, no host process in the sandbox PID namespace or descended
-                            from init, cgroup empty and removed, root mountpoint removed
+                            from init, no host process running as the worker UID, cgroup empty
+                            and removed, root mountpoint removed
 ==========================  =================================================================
 
 Cgroup source: ``AIOS_WORKER_CGROUP_V2_PARENT`` (an operator-delegated cgroup v2 directory with
@@ -50,6 +62,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
+import stat as st_mod
 import selectors
 import shutil
 import signal
@@ -82,6 +96,15 @@ _DENY_ABSOLUTE = ("/etc/shadow", "/etc/gshadow", "/etc/ssh", "/etc/ssl/private",
 _DENY_IN_HOME = (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".docker",
                  ".kube", ".netrc", ".git-credentials", ".pypirc", ".npmrc", ".aios")
 _UNSAFE_PATH_CHARS = (",", ":", "\\", "\n", "\x00")
+# Worker identity. Inside the user namespace the setup side (supervisor, init) is ns uid/gid 0,
+# mapped to the caller; the command is ns uid/gid WORKER_NS_ID, mapped to a host id that owns
+# nothing. Host root draws a fresh id per run from this block (refused if passwd/group name it).
+WORKER_NS_ID = 1000
+ROOT_WORKER_ID_BASE = 0x7A00_0000
+ROOT_WORKER_ID_SPAN = 0x00F0_0000
+_IDMAP_HELPER_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+_SUBID_MIN_COUNT = 64
+SYNC_TIMEOUT_SECONDS = 15.0
 
 
 class ContainmentUnavailable(RuntimeError):
@@ -368,8 +391,19 @@ def _stat_fields(pid: int) -> list[str] | None:
     return raw[raw.rindex(")") + 2:].split()
 
 
-def _host_scan(pidns: str | None, init_pid: int | None) -> dict:
+def _proc_uids(pid: int) -> list[int] | None:
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("Uid:"):
+                return [int(x) for x in line.split()[1:]]
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _host_scan(pidns: str | None, init_pid: int | None, worker_uid: int | None = None) -> dict:
     """Independent host-side check that no process of the sandbox remains."""
+    as_worker: list[int] = []
     in_ns: list[int] = []
     descendants: list[int] = []
     parents: dict[int, int] = {}
@@ -381,6 +415,8 @@ def _host_scan(pidns: str | None, init_pid: int | None) -> dict:
         if fields is None:
             continue
         parents[pid] = int(fields[1])
+        if worker_uid is not None and worker_uid in (_proc_uids(pid) or ()):
+            as_worker.append(pid)
         if pidns:
             try:
                 if os.readlink(f"/proc/{pid}/ns/pid") == pidns:
@@ -398,60 +434,199 @@ def _host_scan(pidns: str | None, init_pid: int | None) -> dict:
                     descendants.append(pid)
                     break
     return {"pidns_members": sorted(in_ns), "init_alive": init_alive,
-            "init_descendants": sorted(descendants)}
+            "init_descendants": sorted(descendants), "worker_uid_processes": sorted(as_worker)}
 
 
 MAX_MASKS = 4096
 
 
-def _private_entries(roots: Sequence[str]) -> list[dict]:
-    """Entries under the read-only roots that are not world-readable.
+def _list_dir(path: str) -> list[os.DirEntry]:
+    with os.scandir(path) as it:
+        return list(it)
 
-    The sandbox runs with the host UID (and its groups); file capabilities are gone, so it can
-    read exactly what that UID can read by owner/group permission. Anything not readable by
-    "others" is private to some owner or group, possibly the worker's own (host root included),
-    and is masked: an empty read-only file or directory is mounted over it inside the sandbox.
+
+def _private_entries(roots: Sequence[str]) -> list[dict]:
+    """Entries under the read-only roots that are not world-readable (defence in depth).
+
+    The primary guarantee is the worker identity (see ``_worker_identity``): the kernel grants
+    the command only the "other" bits of every host inode at open() time, so a file created,
+    replaced or linked after this scan stays unreadable. This scan additionally masks what is
+    private *now*, so a mistake in the identity setup still does not expose it. A directory that
+    is not world-readable+searchable is masked whole and not entered; every traversal or stat
+    error refuses the run (nothing is skipped silently). Symlinks are not followed: their
+    targets are judged where they resolve inside the sandbox, by the kernel.
     """
-    import stat as st_mod
     masks: list[dict] = []
+
+    def add(path: str, kind: str) -> None:
+        masks.append({"path": path, "kind": kind})
+        if len(masks) > MAX_MASKS:
+            raise ContainmentUnavailable(f"more than {MAX_MASKS} private entries under the read-only paths")
+
+    def fail(path: str, exc: OSError) -> None:
+        raise ContainmentUnavailable(f"read-only path scan failed at {path}: {exc}") from exc
+
     for top in roots:
-        if os.path.islink(top) or not os.path.exists(top):
-            continue
         try:
             st = os.lstat(top)
-        except OSError:
-            continue
-        if st_mod.S_ISDIR(st.st_mode) and (st.st_mode & 0o005) != 0o005:
-            masks.append({"path": top, "kind": "dir"})
+        except FileNotFoundError:
+            continue  # not bound either (the init skips a missing path)
+        except OSError as exc:
+            fail(top, exc)
+        if st_mod.S_ISLNK(st.st_mode):
             continue
         if not st_mod.S_ISDIR(st.st_mode):
             if not st.st_mode & 0o004:
-                masks.append({"path": top, "kind": "file"})
+                add(top, "file")
             continue
-        for base, dirs, files in os.walk(top, followlinks=False):
-            for name in list(dirs):
-                path = os.path.join(base, name)
+        if (st.st_mode & 0o005) != 0o005:
+            add(top, "dir")
+            continue
+        stack = [top]
+        while stack:
+            base = stack.pop()
+            try:
+                entries = _list_dir(base)
+            except OSError as exc:
+                fail(base, exc)
+            for entry in entries:
+                path = os.path.join(base, entry.name)
                 try:
-                    mode = os.lstat(path).st_mode
-                except OSError:
+                    mode = entry.stat(follow_symlinks=False).st_mode
+                except OSError as exc:
+                    fail(path, exc)
+                if st_mod.S_ISLNK(mode):
                     continue
-                if not st_mod.S_ISLNK(mode) and (mode & 0o005) != 0o005:
-                    masks.append({"path": path, "kind": "dir"})
-                    dirs.remove(name)
-            for name in files:
-                path = os.path.join(base, name)
-                try:
-                    mode = os.lstat(path).st_mode
-                except OSError:
-                    continue
-                if not st_mod.S_ISLNK(mode) and not mode & 0o004:
-                    masks.append({"path": path, "kind": "file"})
-            if len(masks) > MAX_MASKS:
-                raise ContainmentUnavailable(f"more than {MAX_MASKS} private entries under the read-only paths")
+                if st_mod.S_ISDIR(mode):
+                    if (mode & 0o005) != 0o005:
+                        add(path, "dir")
+                    else:
+                        stack.append(path)
+                elif not mode & 0o004:
+                    add(path, "file")
     for m in masks:
         if any(c in m["path"] for c in ("\n", "\x00")):
             raise ContainmentUnavailable(f"cannot mask a path with control characters: {m['path']!r}")
     return masks
+
+
+def _id_is_named(uid: int, gid: int) -> bool:
+    import grp
+    import pwd
+    for lookup, value in ((pwd.getpwuid, uid), (grp.getgrgid, gid)):
+        try:
+            lookup(value)
+            return True
+        except KeyError:
+            pass
+    return False
+
+
+def _subordinate_range(table: str, uid: int) -> tuple[int, int] | None:
+    import pwd
+    keys = {str(uid)}
+    try:
+        keys.add(pwd.getpwuid(uid).pw_name)
+    except KeyError:
+        pass
+    try:
+        lines = Path(table).read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        parts = line.strip().split(":")
+        if len(parts) == 3 and parts[0] in keys and parts[1].isdigit() and parts[2].isdigit():
+            start, count = int(parts[1]), int(parts[2])
+            if count >= _SUBID_MIN_COUNT and start > 0:
+                return start, count
+    return None
+
+
+def _idmap_helper(name: str) -> str | None:
+    for d in _IDMAP_HELPER_DIRS:
+        path = os.path.join(d, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _worker_identity() -> dict:
+    """Choose the host UID/GID the command runs as: one that owns nothing (see module doc)."""
+    rng = secrets.SystemRandom()
+    if os.geteuid() == 0:
+        for _ in range(32):
+            k = ROOT_WORKER_ID_BASE + rng.randrange(ROOT_WORKER_ID_SPAN)
+            if not _id_is_named(k, k):
+                return {"mode": "host_root_dedicated_id", "setup_uid": 0, "setup_gid": 0,
+                        "worker_uid": k, "worker_gid": k}
+        raise ContainmentUnavailable("no unnamed id left in the reserved worker id block")
+    uid, gid = os.getuid(), os.getgid()
+    sub_u = _subordinate_range("/etc/subuid", uid)
+    sub_g = _subordinate_range("/etc/subgid", uid)
+    helpers = {n: _idmap_helper(n) for n in ("newuidmap", "newgidmap")}
+    missing = [n for n, v in (("/etc/subuid range", sub_u), ("/etc/subgid range", sub_g),
+                              *helpers.items()) if not v]
+    if missing:
+        raise ContainmentUnavailable(
+            "no worker identity that owns nothing is available for an unprivileged caller "
+            f"(missing: {', '.join(missing)}); the command did not run")
+
+    def pick(r: tuple[int, int]) -> int:
+        start, count = r  # upper half, away from ids rootless containers usually map first
+        return start + count // 2 + rng.randrange(max(1, count - count // 2 - 2))
+
+    for _ in range(32):
+        k, g = pick(sub_u), pick(sub_g)
+        if k != uid and g != gid and not _id_is_named(k, g):
+            return {"mode": "subordinate_id", "setup_uid": uid, "setup_gid": gid,
+                    "worker_uid": k, "worker_gid": g, "helpers": helpers}
+    raise ContainmentUnavailable("no unnamed id found in the caller's subordinate ranges")
+
+
+def _id_lines(ident: dict, kind: str) -> list[list[int]]:
+    return [[0, ident[f"setup_{kind}"], 1], [WORKER_NS_ID, ident[f"worker_{kind}"], 1]]
+
+
+def _read_id_map(path: str) -> list[list[int]]:
+    return [[int(x) for x in ln.split()] for ln in Path(path).read_text().splitlines() if ln.strip()]
+
+
+def _install_id_maps(pid: int, ident: dict) -> dict:
+    """Write the supervisor's uid/gid maps from outside the namespace; read them back exactly."""
+    for kind in ("gid", "uid"):
+        lines = _id_lines(ident, kind)
+        if ident["mode"] == "host_root_dedicated_id":
+            with open(f"/proc/{pid}/{kind}_map", "w") as fh:
+                fh.write("".join(f"{a} {b} {c}\n" for a, b, c in lines))
+        else:
+            helper = ident["helpers"][f"new{kind}map"]
+            argv = [helper, str(pid)] + [str(x) for line in lines for x in line]
+            res = subprocess.run(argv, capture_output=True, text=True, timeout=SYNC_TIMEOUT_SECONDS,
+                                 env=child_process_environment({"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                                                               caller="core.worker_containment.idmap"))
+            if res.returncode != 0:
+                raise ContainmentUnavailable(f"{os.path.basename(helper)} failed: {res.stderr.strip()[:300]}")
+    got = {k: _read_id_map(f"/proc/{pid}/{k}_map") for k in ("uid", "gid")}
+    want = {k: _id_lines(ident, k) for k in ("uid", "gid")}
+    if got != want:
+        raise ContainmentUnavailable(f"id map readback mismatch: want {want} got {got}")
+    setgroups = Path(f"/proc/{pid}/setgroups").read_text().strip()
+    if setgroups != "allow":
+        raise ContainmentUnavailable(f"setgroups is {setgroups!r}: supplementary groups could not be dropped")
+    return {"mode": ident["mode"], "worker_uid": ident["worker_uid"], "worker_gid": ident["worker_gid"],
+            "worker_ns_id": WORKER_NS_ID, "uid_map": got["uid"], "gid_map": got["gid"],
+            "setgroups": setgroups}
+
+
+def _await_byte(fd: int, timeout: float) -> bytes:
+    sel = selectors.DefaultSelector()
+    try:
+        sel.register(fd, selectors.EVENT_READ)
+        if not sel.select(timeout=timeout):
+            return b""
+        return os.read(fd, 1)
+    finally:
+        sel.close()
 
 
 def _denied_paths() -> list[str]:
@@ -546,7 +721,8 @@ def run_contained(
     """Run ``command`` inside the sandbox and return only after verified cleanup.
 
     ``env`` must already be policy-scrubbed; HOME/TMPDIR/TMP/TEMP are replaced by a directory in
-    the bounded /tmp of the sandbox. Writes to ``cwd`` go to a discarded overlay layer.
+    the bounded /tmp of the sandbox. ``cwd`` is copied into a bounded tmpfs owned by the worker
+    identity; writes go there and are discarded.
     """
     if not sys.platform.startswith("linux"):
         raise ContainmentUnavailable(f"worker containment requires Linux namespaces (platform {sys.platform})")
@@ -564,6 +740,7 @@ def run_contained(
     skipped: list[str] = []
     readonly = _readonly_paths(command, env, extra_readonly_paths, skipped)
     masks = _private_entries(readonly)
+    ident = _worker_identity()
     tag = f"aios-worker-{os.getpid()}-{os.urandom(6).hex()}"
     cgroup = _Cgroup()
     try:
@@ -575,8 +752,6 @@ def run_contained(
     except OSError as exc:
         cgroup.remove()
         raise ContainmentUnavailable(f"cgroup setup failed: {exc}") from exc
-    host_root = os.geteuid() == 0
-
     root = tempfile.mkdtemp(prefix=scratch_prefix)
     home = root if root.startswith("/tmp/") else "/tmp/" + os.path.basename(root)
     run_env = dict(env)
@@ -585,14 +760,17 @@ def run_contained(
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
     st_r, st_w = os.pipe()
+    sync_r, sync_w = os.pipe()
     cfg = {
         "command": command, "cwd": workdir, "env": run_env, "root": root, "home": home,
         "readonly_paths": readonly, "masks": masks, "allow_network": bool(allow_network),
-        "identity": {"uid": os.getuid(), "gid": os.getgid()},
-        "stdout_fd": out_w, "stderr_fd": err_w, "status_fd": st_w, "parent_pid": os.getpid(),
+        "identity": {"uid": WORKER_NS_ID, "gid": WORKER_NS_ID},
+        "idmap": {k: _id_lines(ident, k) for k in ("uid", "gid")},
+        "stdout_fd": out_w, "stderr_fd": err_w, "status_fd": st_w, "sync_fd": sync_w,
+        "parent_pid": os.getpid(),
         "limits": {
             "cpu_seconds": cpu, "address_space_bytes": limits.address_space_bytes,
-            "nproc": None if host_root else limits.max_processes + 2,
+            "nproc": limits.max_processes,
             "file_size_bytes": limits.file_size_bytes, "open_files": limits.open_files,
             "scratch_bytes": limits.scratch_bytes, "scratch_inodes": limits.scratch_inodes,
             "workspace_write_bytes": limits.workspace_write_bytes,
@@ -606,10 +784,10 @@ def run_contained(
         "cgroup_limits_readback": readback,
         "enforcement": {
             "process_tree": "pid_namespace", "aggregate_memory": f"cgroup_{cgroup.version}",
-            "process_count": f"cgroup_{cgroup.version}" + ("" if host_root else "+rlimit_nproc"),
+            "process_count": f"cgroup_{cgroup.version}+rlimit_nproc(worker_uid)",
             "aggregate_cpu": f"cgroup_{cgroup.version}",
-            "filesystem": "private_root_readonly_binds",
-            "aggregate_disk": "tmpfs_only_writable(overlay_discarded)+rlimit_fsize",
+            "filesystem": "private_root_readonly_binds+worker_identity_owns_nothing+masks",
+            "aggregate_disk": "tmpfs_only_writable(worktree_copy_discarded)+rlimit_fsize",
             "network": "allowed_by_caller" if allow_network else "netns_loopback_only",
             "output": "parent_byte_caps",
         },
@@ -617,19 +795,21 @@ def run_contained(
         "denied_paths_skipped": skipped,
         "private_entries_masked": len(masks),
         "etc": "allowlist+synthetic(passwd,group,hosts,nsswitch.conf)",
-        "workspace": "overlay_discarded",
+        "workspace": "tmpfs_snapshot_copy_discarded",
+        "worker_identity": {"mode": ident["mode"], "worker_uid": ident["worker_uid"],
+                            "worker_gid": ident["worker_gid"], "worker_ns_id": WORKER_NS_ID},
         "limits": {**asdict(limits), "cpu_seconds": cpu},
     }
     try:
         sup = subprocess.Popen(
             [sys.executable, "-I", "-S", str(_INIT_SCRIPT)],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            pass_fds=(out_w, err_w, st_w), close_fds=True, cwd="/",
+            pass_fds=(out_w, err_w, st_w, sync_w), close_fds=True, cwd="/",
             env=child_process_environment({"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                                            "LANG": "C.UTF-8"}, caller="core.worker_containment.supervisor"),
         )
     except BaseException:
-        for fd in (out_r, out_w, err_r, err_w, st_r, st_w):
+        for fd in (out_r, out_w, err_r, err_w, st_r, st_w, sync_r, sync_w):
             os.close(fd)
         cgroup.remove()
         shutil.rmtree(root, ignore_errors=True)
@@ -637,18 +817,30 @@ def run_contained(
     os.close(out_w)
     os.close(err_w)
     os.close(st_w)
+    os.close(sync_w)
     try:
         cgroup.attach(sup.pid)  # before the config is sent: the supervisor blocks on stdin
-        sup.stdin.write(json.dumps(cfg).encode())
+        sup.stdin.write(json.dumps(cfg).encode() + b"\n")
+        sup.stdin.flush()
+        # The supervisor creates its user namespace and waits; the maps are written from here
+        # (outside), read back exactly, and only then is it told to continue. A supervisor that
+        # failed to unshare reports "unavailable" on the status pipe and exits instead.
+        if _await_byte(sync_r, SYNC_TIMEOUT_SECONDS) == b"U":
+            report["worker_identity"] = _install_id_maps(sup.pid, ident)
+            sup.stdin.write(b"go\n")
         sup.stdin.close()
-    except (OSError, ContainmentUnavailable) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, ContainmentUnavailable) as exc:
         sup.kill()
         sup.wait()
         for fd in (out_r, err_r, st_r):
             os.close(fd)
         cgroup.remove()
         shutil.rmtree(root, ignore_errors=True)
+        if isinstance(exc, ContainmentUnavailable):
+            raise
         raise ContainmentUnavailable(f"supervisor start failed: {exc}") from exc
+    finally:
+        os.close(sync_r)
     return _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, root, report)
 
 
@@ -779,12 +971,13 @@ def _verify_cleanup(report: dict, cgroup: _Cgroup, root: str) -> None:
     started = next((e for e in report.get("events", []) if e.get("event") == "started"), {})
     pidns = started.get("pidns") if str(started.get("pidns", "")).startswith("pid:[") else None
     init_pid = started.get("init_host_pid")
+    worker_uid = (report.get("worker_identity") or {}).get("worker_uid")
     problems: list[str] = []
     scan: dict = {}
     for _ in range(100):  # the kernel finishes zapping the namespace asynchronously
-        scan = _host_scan(pidns, init_pid)
+        scan = _host_scan(pidns, init_pid, worker_uid)
         cg = cgroup.members()
-        if not scan["pidns_members"] and not scan["init_alive"] and not cg:
+        if not scan["pidns_members"] and not scan["init_alive"] and not cg and not scan["worker_uid_processes"]:
             break
         time.sleep(0.05)
     else:

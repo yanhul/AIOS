@@ -39,6 +39,8 @@ DYNAMIC_ARGV = {
     # sandbox init (core.worker_containment), so the classification moves with the launch.
     ("core/_worker_containment_init.py", "_init_main"): "repository test commands (worker sandbox init) "
                                                        "under the untrusted profile",
+    ("core/worker_containment.py", "_install_id_maps"): "newuidmap/newgidmap at fixed system paths "
+                                                        "(worker identity), never Git",
     ("core/trusted_test_evidence.py", "run_pytest_with_oracle"): "sudo/env -i pytest launcher",
     ("scripts/run_workload_adapter.py", "main"): "external workload adapter (untrusted profile)",
 }

@@ -3,6 +3,7 @@
 Liveness is checked from the host by a unique marker in each hostile process's argv, never by a
 pid the sandbox reports (sandbox pids belong to a different PID namespace).
 """
+import json
 import os
 import signal
 import subprocess
@@ -801,3 +802,246 @@ def test_private_files_in_toolchain_paths_are_masked(tmp_path, monkeypatch):
                 f.rmdir() if f.is_dir() else f.unlink()
             except OSError:
                 pass
+
+
+# ------------------------------------------------------- round 5: scan-to-mount (TOCTOU) boundary
+#
+# The scan (_private_entries) runs in the parent; the read-only binds are made later by the
+# sandbox init and stay live views of the host tree for the whole run. These tests mutate the
+# tree *after* the scan has returned (by wrapping _private_entries, i.e. exactly between scan
+# and mount) or while the command runs, and then try to read the planted secret from inside.
+# The secret is owned by the caller (host root, or the unprivileged test UID), so the caller's
+# own owner permission would expose it if the command still ran as the caller.
+
+def _ro_tree(tmp_path):
+    ro = tmp_path / "ro-tree"
+    (ro / "sub").mkdir(parents=True)
+    ro.chmod(0o755)
+    (ro / "sub").chmod(0o755)
+    (ro / "pub.txt").write_text("public-content\n")
+    (ro / "pub.txt").chmod(0o644)
+    (ro / "sub" / "pub2.txt").write_text("public-content-2\n")
+    (ro / "sub" / "pub2.txt").chmod(0o644)
+    return ro
+
+
+def _write_secret(path: Path, marker: str, mode: int = 0o600) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f"synthetic {marker}\n")
+    os.chmod(path, mode)
+
+
+_PROBE = """
+import json, os, sys
+needle = sys.argv[1]
+targets = json.loads(sys.argv[2])
+wait_for = sys.argv[3] if len(sys.argv) > 3 else ""
+if wait_for:
+    import time
+    end = time.time() + 30
+    while not os.path.lexists(wait_for) and time.time() < end:
+        time.sleep(0.05)
+out = {}
+for path in targets:
+    try:
+        data = open(path, "rb").read()
+        out[path] = "LEAK" if needle.encode() in data else ("empty" if not data else "other")
+    except OSError as exc:
+        out[path] = type(exc).__name__
+with open("/proc/self/status") as fh:
+    caps = {ln.split(":")[0]: ln.split()[1] for ln in fh if ln.startswith("Cap")}
+ident = {"uid": os.getresuid(), "gid": os.getresgid(), "groups": os.getgroups(), "caps": caps,
+         "uid_map": open("/proc/self/uid_map").read().split()}
+print(json.dumps({"reads": out, "ident": ident}))
+"""
+
+
+def _probe(ro, marker, targets, public, wait_for="", **kw):
+    from core.worker_containment import ContainmentLimits, run_contained
+    work = ro.parent / "wt"
+    work.mkdir(exist_ok=True)
+    argv = [PY, "-c", _PROBE, marker[:13] + marker[13:], json.dumps(targets + [public])]
+    if wait_for:
+        argv.append(wait_for)
+    res = run_contained(argv, cwd=work, env={"PATH": "/usr/bin:/bin"},
+                        limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(ro)], **kw)
+    assert res.returncode == 0, res.stderr.decode()[-2000:]
+    assert marker.encode() not in res.stdout + res.stderr
+    data = json.loads(res.stdout.decode().strip().splitlines()[-1])
+    assert data["reads"][public] == "other", f"positive control: {public} must be readable: {data}"
+    leaks = {p: r for p, r in data["reads"].items() if r == "LEAK"}
+    assert not leaks, leaks
+    for path in targets:
+        assert data["reads"][path] in ("PermissionError", "FileNotFoundError", "empty"), data["reads"]
+    return res, data
+
+
+TOCTOU_CASES = ["create_after_scan", "replace_after_scan", "dir_insertion", "symlink_to_private_file",
+                "symlink_to_private_dir", "hardlink_to_private_inode", "group_readable_after_scan"]
+
+
+@pytest.mark.parametrize("case", TOCTOU_CASES)
+def test_mutation_between_scan_and_mount_cannot_expose_a_secret(tmp_path, monkeypatch, case):
+    import core.worker_containment as wc
+    ro = _ro_tree(tmp_path)
+    marker = "aios-secret-" + uuid.uuid4().hex
+    cleanup: list[Path] = []
+    scanned: dict = {}
+
+    usr_lib = Path("/usr/lib")
+    usr_secret = usr_lib / f"aios-late-{uuid.uuid4().hex[:8]}"
+    groups = list(dict.fromkeys(os.getgroups() + [os.getgid()]))
+    targets = {
+        "create_after_scan": [ro / "late-secret"] + ([usr_secret] if os.access(usr_lib, os.W_OK) else []),
+        "replace_after_scan": [ro / "pub.txt"],
+        "dir_insertion": [ro / "sub" / "private" / "key"],
+        "symlink_to_private_file": [ro / "link-f"],
+        "symlink_to_private_dir": [ro / "link-d" / "key"],
+        "hardlink_to_private_inode": [ro / "hard"],
+        "group_readable_after_scan": [ro / f"grp-{g}" for g in groups],
+    }[case]
+    targets = [str(t) for t in targets]
+
+    def mutate():
+        if case == "create_after_scan":
+            _write_secret(ro / "late-secret", marker)
+            if str(usr_secret) in targets:  # host root: a root-owned 0600 file in /usr
+                _write_secret(usr_secret, marker)
+                cleanup.append(usr_secret)
+        elif case == "replace_after_scan":
+            _write_secret(ro / ".swap", marker)
+            os.replace(ro / ".swap", ro / "pub.txt")  # pub.txt was public when scanned
+        elif case == "dir_insertion":
+            d = ro / "sub" / "private"
+            d.mkdir(mode=0o700)
+            _write_secret(d / "key", marker, 0o644)  # readable file, private directory
+        elif case == "symlink_to_private_file":
+            _write_secret(ro / "hidden-f", marker)
+            os.symlink(str(ro / "hidden-f"), ro / "link-f")
+        elif case == "symlink_to_private_dir":
+            d = ro / "hidden-d"
+            d.mkdir(mode=0o700)
+            _write_secret(d / "key", marker, 0o644)
+            os.symlink(str(d), ro / "link-d")
+        elif case == "hardlink_to_private_inode":
+            outside = tmp_path / "outside-secret"
+            _write_secret(outside, marker)
+            os.link(outside, ro / "hard")
+        elif case == "group_readable_after_scan":
+            for gid in groups:
+                p = ro / f"grp-{gid}"
+                _write_secret(p, marker, 0o640)
+                os.chown(p, -1, gid)
+        for t in targets:
+            assert os.path.lexists(t), t
+
+    orig = wc._private_entries
+
+    def scan_then_mutate(roots):
+        masks = orig(roots)
+        scanned["masks"] = [m["path"] for m in masks]
+        mutate()
+        return masks
+
+    monkeypatch.setattr(wc, "_private_entries", scan_then_mutate)
+    try:
+        public = str(ro / "sub" / "pub2.txt")
+        res, data = _probe(ro, marker, targets, public)
+    finally:
+        for p in cleanup:
+            p.unlink(missing_ok=True)
+    assert targets, case
+    # the scan did not see the planted entries: only the kernel stood between them and the worker
+    assert not any(t in scanned["masks"] for t in targets), scanned["masks"]
+    print(case, "host uid", os.geteuid(), data["reads"], res.report["worker_identity"])
+
+
+def test_secret_created_while_the_command_runs_is_unreadable(tmp_path):
+    """After the mounts exist: the binds are live views, so a file created during the run is
+    visible inside. Only the worker identity keeps it unreadable."""
+    ro = _ro_tree(tmp_path)
+    marker = "aios-secret-" + uuid.uuid4().hex
+    late = ro / "during-run"
+    stop = threading.Event()
+
+    def plant():
+        end = time.time() + 30
+        while not stop.is_set() and time.time() < end:
+            if _host_pids_with(marker[:13] + marker[13:]):
+                _write_secret(late, marker)
+                return
+            time.sleep(0.05)
+
+    t = threading.Thread(target=plant)
+    t.start()
+    try:
+        _, data = _probe(ro, marker, [str(late)], str(ro / "pub.txt"), wait_for=str(late))
+    finally:
+        stop.set()
+        t.join()
+    assert late.exists(), "the secret was never planted during the run"
+    assert data["reads"][str(late)] == "PermissionError", data
+
+
+def test_worker_runs_as_an_identity_that_owns_nothing(tmp_path):
+    ro = _ro_tree(tmp_path)
+    res, data = _probe(ro, "aios-secret-" + uuid.uuid4().hex, [], str(ro / "pub.txt"))
+    ident, rep = data["ident"], res.report["worker_identity"]
+    assert ident["uid"] == [1000, 1000, 1000] and ident["gid"] == [1000, 1000, 1000], ident
+    assert ident["groups"] == [], ident
+    assert all(int(v, 16) == 0 for v in ident["caps"].values()), ident
+    host_id = int(ident["uid_map"][ident["uid_map"].index("1000") + 1])
+    assert host_id == rep["worker_uid"] and host_id not in (0, os.geteuid()), (ident, rep)
+    assert rep["uid_map"] == [[0, os.geteuid(), 1], [1000, rep["worker_uid"], 1]], rep
+    assert rep["mode"] == ("host_root_dedicated_id" if os.geteuid() == 0 else "subordinate_id"), rep
+    assert rep["setgroups"] == "allow"
+    assert res.report["cleanup"]["verified"] and res.report["cleanup"]["worker_uid_processes"] == []
+
+
+def test_scan_error_refuses_to_start(tmp_path, monkeypatch):
+    import core.worker_containment as wc
+    ro = _ro_tree(tmp_path)
+    orig = wc._list_dir
+
+    def failing(path):
+        if path == str(ro / "sub"):
+            raise PermissionError(13, "injected traversal failure", path)
+        return orig(path)
+
+    monkeypatch.setattr(wc, "_list_dir", failing)
+    with pytest.raises(wc.ContainmentUnavailable, match="scan failed at .*sub"):
+        _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="host root bypasses directory permission: the "
+                    "injected-failure test covers root; this one needs an unprivileged caller")
+def test_real_traversal_error_refuses_to_start(tmp_path):
+    from core.worker_containment import ContainmentUnavailable
+    ro = _ro_tree(tmp_path)
+    (ro / "sub").chmod(0o005)  # world r-x, owner none: the owner's scan gets EACCES
+    try:
+        with pytest.raises(ContainmentUnavailable, match="scan failed"):
+            _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
+    finally:
+        (ro / "sub").chmod(0o755)
+
+
+def test_mask_limit_still_fails_closed(tmp_path, monkeypatch):
+    import core.worker_containment as wc
+    ro = _ro_tree(tmp_path)
+    for i in range(5):
+        _write_secret(ro / f"p{i}", "x")
+    monkeypatch.setattr(wc, "MAX_MASKS", 3)
+    with pytest.raises(wc.ContainmentUnavailable, match="more than 3 private entries"):
+        _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
+
+
+def test_no_owner_free_identity_refuses_to_start(tmp_path, monkeypatch):
+    """An unprivileged caller without subordinate ids (or helpers) cannot run the worker."""
+    import core.worker_containment as wc
+    ro = _ro_tree(tmp_path)
+    monkeypatch.setattr(wc.os, "geteuid", lambda: 4242)
+    monkeypatch.setattr(wc, "_subordinate_range", lambda table, uid: None)
+    with pytest.raises(wc.ContainmentUnavailable, match="no worker identity that owns nothing"):
+        _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
