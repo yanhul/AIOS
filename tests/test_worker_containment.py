@@ -908,7 +908,7 @@ def _probe(ro, marker, targets, public, wait_for=""):
     return res, data
 
 
-def _paused_init(tmp_path, monkeypatch, fault: str = "", pin_fault: str = ""):
+def _paused_init(tmp_path, monkeypatch, fault: str = "", pin_fault: str = "", copy_pause: str = ""):
     """Run a copy of the init script whose _after_pin seam pauses (and optionally a scan that
     fails at path ``fault``). Returns the hook directory."""
     import core.worker_containment as wc
@@ -934,6 +934,16 @@ def _paused_init(tmp_path, monkeypatch, fault: str = "", pin_fault: str = ""):
         assert src.count(pin) == 1
         src = src.replace(pin, f"                if comp == {pin_fault!r}:\n"
                                "                    raise PermissionError(13, 'injected pin failure', comp)\n" + pin)
+    if copy_pause:  # pause after the first chunk of worktree file ``copy_pause`` was read
+        read = '                        chunk = os.read(fd, 1 << 20)\n'
+        assert src.count(read) == 1
+        src = src.replace(read, read + (
+            f"                        if name == {copy_pause!r} and not os.path.exists({str(hook)!r} + '/copying'):\n"
+            f"                            open({str(hook)!r} + '/copying', 'w').close()\n"
+            "                            import time\n"
+            "                            _end = time.time() + 60\n"
+            f"                            while not os.path.exists({str(hook)!r} + '/copy-release') and time.time() < _end:\n"
+            "                                time.sleep(0.02)\n"))
     copy = tmp_path / "init_copy.py"
     copy.write_text(src)
     monkeypatch.setattr(wc, "_INIT_SCRIPT", copy)
@@ -956,6 +966,8 @@ def _between_pin_and_bind(hook, run, mutate):
         end = time.time() + 60
         while not (hook / "pinned").exists() and t.is_alive() and time.time() < end:
             time.sleep(0.02)
+        if not (hook / "pinned").exists() and "error" in box:
+            raise box["error"]  # refused before the seam: nothing to mutate
         assert (hook / "pinned").exists(), f"init never paused: {box}"
         mutate()
     finally:
@@ -1168,7 +1180,7 @@ def test_ancestor_permissions_are_preserved(open_base, case):
     assert str(tool) in res.report["readonly"]["unreachable"], res.report["readonly"]
 
 
-def _set_acl(path: Path, user_id: int | None = None, group_id: int | None = None) -> None:
+def _set_acl(path: Path, user_id: int | None = None, group_id: int | None = None, default: bool = False) -> None:
     """Access ACL: owner rwx, named user/group r-x, group ---, mask r-x, other ---."""
     entries = [(0x01, 7, 0xFFFFFFFF)]
     if user_id is not None:
@@ -1179,7 +1191,7 @@ def _set_acl(path: Path, user_id: int | None = None, group_id: int | None = None
     entries += [(0x10, 5, 0xFFFFFFFF), (0x20, 0, 0xFFFFFFFF)]
     raw = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
     try:
-        os.setxattr(path, "system.posix_acl_access", raw)
+        os.setxattr(path, "system.posix_acl_default" if default else "system.posix_acl_access", raw)
     except OSError as exc:
         pytest.skip(f"BLOCKED: POSIX ACLs unavailable here ({exc})")
 
@@ -1447,3 +1459,350 @@ def test_recreated_ancestors_keep_the_host_other_bits(open_base):
                         limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(tool)])
     assert res.returncode == 0, res.stderr.decode()[-2000:]
     assert res.stdout.decode().split() == ["public-v1", "listing-denied"], res.stdout
+
+
+# ------------------------------------------------------------------------------- round 7
+#
+# R6-1: sockets, FIFOs and device nodes in read-only trees. R6-2: masks land on the scanned
+# object. R6-3: no "." / ".." components. R5-3: identity named inside a tree. R5-4: torn
+# worktree copy. R5-5: hardlinked or foreign-owned worktree files (setup identity reads them).
+
+import socket as _socket  # noqa: E402
+
+_SPECIAL_PROBE = """
+import json, os, socket, stat, sys
+out = {}
+for kind, path in json.loads(sys.argv[1]):
+    r = {}
+    try:
+        st = os.lstat(path)
+        r["type"] = {stat.S_IFREG: "reg", stat.S_IFSOCK: "sock", stat.S_IFIFO: "fifo", stat.S_IFCHR: "chr",
+                     stat.S_IFBLK: "blk", stat.S_IFDIR: "dir"}.get(stat.S_IFMT(st.st_mode), "other")
+        r["size"] = st.st_size
+    except OSError as exc:
+        r["type"] = type(exc).__name__
+    if kind == "sock":
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(2)
+        try:
+            s.connect(path)
+            s.sendall(b"PING-FROM-WORKER")
+            r["io"] = "CONNECTED"
+        except OSError as exc:
+            r["io"] = type(exc).__name__
+    elif kind == "fifo":
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            os.write(fd, b"PING-FROM-WORKER")
+            r["io"] = "WROTE"
+        except OSError as exc:
+            r["io"] = type(exc).__name__
+    elif kind in ("dev", "file"):
+        try:
+            with open(path, "rb") as fh:
+                r["io"] = fh.read(32).hex()
+        except OSError as exc:
+            r["io"] = type(exc).__name__
+    out[path] = r
+print(json.dumps(out))
+"""
+
+
+class _HostListener:
+    """A host-side AF_UNIX server (and FIFO reader) recording anything the worker sends."""
+
+    def __init__(self):
+        self.received = bytearray()
+        self.stop = threading.Event()
+        self.socks: list = []
+        self.fifos: list[int] = []
+        self.thread = threading.Thread(target=self._loop)
+
+    def unix(self, path: Path, mode: int = 0o777) -> Path:
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(path))
+        os.chmod(path, mode)
+        srv.listen(8)
+        srv.settimeout(0.05)
+        self.socks.append(srv)
+        return path
+
+    def fifo(self, path: Path, mode: int = 0o666) -> Path:
+        os.mkfifo(path)
+        os.chmod(path, mode)
+        self.fifos.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+        return path
+
+    def _loop(self):
+        while not self.stop.is_set():
+            for srv in self.socks:
+                try:
+                    conn, _ = srv.accept()
+                except (TimeoutError, OSError):
+                    continue
+                conn.settimeout(1)
+                try:
+                    self.received += conn.recv(64)
+                except OSError:
+                    pass
+                conn.close()
+            for fd in self.fifos:
+                try:
+                    self.received += os.read(fd, 64)
+                except BlockingIOError:
+                    pass
+            time.sleep(0.02)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        time.sleep(0.3)
+        self.stop.set()
+        self.thread.join()
+        for srv in self.socks:
+            srv.close()
+        for fd in self.fifos:
+            os.close(fd)
+
+
+def _special_probe(base, items, extra):
+    from core.worker_containment import ContainmentLimits, run_contained
+    work = base / "wt"
+    work.mkdir(exist_ok=True)
+    res = run_contained([PY, "-c", _SPECIAL_PROBE, json.dumps([[k, str(p)] for k, p in items])], cwd=work,
+                        env={"PATH": "/usr/bin:/bin"}, limits=ContainmentLimits(wall_seconds=60),
+                        extra_readonly_paths=[str(e) for e in extra])
+    assert res.returncode == 0, res.stderr.decode()[-2000:]
+    return res, json.loads(res.stdout.decode().strip().splitlines()[-1])
+
+
+def test_special_files_in_a_readonly_tree_are_masked(open_base):
+    """R6-1: a world-writable host socket, a FIFO with a host reader and (host root) a device
+    node in a bound tree. The worker must not connect, write or see a device; the public file
+    next to them stays readable."""
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    items = [("file", tree / "pub")]
+    with _HostListener() as host:
+        items.append(("sock", host.unix(tree / "sock")))
+        items.append(("fifo", host.fifo(tree / "fifo")))
+        if os.geteuid() == 0:
+            os.mknod(tree / "zero", 0o666 | 0o020000, os.makedev(1, 5))  # like /dev/zero
+            items.append(("dev", tree / "zero"))
+        res, out = _special_probe(open_base, items, [tree])
+    assert bytes(host.received) == b"", f"the worker reached a host endpoint: {bytes(host.received)!r}"
+    assert out[str(tree / "pub")]["io"] == b"public-v1\n".hex(), out
+    for kind, path in items[1:]:
+        r = out[str(path)]
+        assert r["type"] == "reg" and r["size"] == 0, f"{kind} not masked: {r}"
+        assert r["io"] not in ("CONNECTED", "WROTE") and not str(r["io"]).startswith("0000"), r
+    print("host uid", os.geteuid(), out, "masked", res.report["private_entries_masked"])
+
+
+@pytest.mark.parametrize("kind", ["sock", "fifo"])
+def test_special_file_appearing_between_scan_and_bind_refuses(tmp_path, monkeypatch, open_base, kind):
+    """R6-1 + live view: a socket or FIFO created after the scan is not masked, so the init
+    refuses after a validation pass over the bound trees."""
+    import core.worker_containment as wc
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    hook = _paused_init(tmp_path, monkeypatch)
+    with _HostListener() as host:
+        def mutate():
+            (host.unix if kind == "sock" else host.fifo)(tree / f"late-{kind}")
+        try:
+            (_, out), _ = _between_pin_and_bind(
+                hook, lambda: _special_probe(open_base, [(kind, tree / f"late-{kind}")], [tree]), mutate)
+        except wc.ContainmentUnavailable as exc:
+            assert "unvalidated special file" in str(exc), exc
+        else:
+            pytest.fail(f"no refusal: {out}")
+    assert bytes(host.received) == b""
+
+
+def test_special_file_as_a_readonly_path_refuses(open_base):
+    import core.worker_containment as wc
+    with _HostListener() as host:
+        sock = host.unix(open_base / "s.sock")
+        with pytest.raises(wc.ContainmentUnavailable, match="is a special file"):
+            _special_probe(open_base, [("sock", sock)], [sock])
+    assert bytes(host.received) == b""
+
+
+def test_socket_created_during_the_run_needs_world_write(open_base):
+    """After the validation pass the trees stay live: a socket created during the run is
+    reachable only through the "other" bits, like for any local user. Here it is 0770."""
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    marker = "aios-run-" + uuid.uuid4().hex
+    late = tree / "late.sock"
+    with _HostListener() as host:
+        def plant():
+            end = time.time() + 30
+            while time.time() < end:
+                if _host_pids_with(marker[:9] + marker[9:]):
+                    host.unix(late, 0o770)
+                    return
+                time.sleep(0.05)
+        t = threading.Thread(target=plant)
+        t.start()
+        code = ("import os, socket, sys, time\n"
+                f"p = {str(late)!r}\n"
+                "end = time.time() + 30\n"
+                "while not os.path.lexists(p) and time.time() < end:\n    time.sleep(0.05)\n"
+                "s = socket.socket(socket.AF_UNIX)\n"
+                "try:\n    s.connect(p); s.sendall(b'PING'); print('CONNECTED')\n"
+                "except OSError as e:\n    print(type(e).__name__)\n")
+        from core.worker_containment import ContainmentLimits, run_contained
+        work = _mkdir(open_base / "wt", 0o755)
+        res = run_contained([PY, "-c", code, marker], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                            limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(tree)])
+        t.join()
+    assert res.returncode == 0, res.stderr.decode()[-2000:]
+    assert res.stdout.decode().strip() == "PermissionError", res.stdout
+    assert bytes(host.received) == b""
+
+
+def test_mask_target_replaced_after_the_scan_refuses(tmp_path, monkeypatch, open_base):
+    """R6-2: masks are mounted on the scanned object (dev/inode checked), not on whatever the
+    path names later. A private file swapped for a symlink after the scan refuses the run."""
+    import core.worker_containment as wc
+    ro = _ro_tree(open_base)
+    _write_secret(ro / "priv", "aios-secret-x", 0o600)  # masked at scan time
+    hook = _paused_init(tmp_path, monkeypatch)
+
+    def mutate():
+        os.rename(ro / "priv", ro / "priv.old")
+        os.symlink(str(ro / "sub"), ro / "priv")
+
+    with pytest.raises(wc.ContainmentUnavailable, match="masked entry changed after the scan"):
+        _between_pin_and_bind(hook, lambda: _probe(ro, "aios-secret-x", [], ro / "pub.txt"), mutate)
+
+
+def test_dot_components_refuse_in_the_init(open_base, monkeypatch):
+    """R6-3: the parent normalizes paths; the init refuses "." and ".." on its own as well."""
+    import core.worker_containment as wc
+    ro = _ro_tree(open_base)
+    orig = wc._readonly_paths
+    monkeypatch.setattr(wc, "_readonly_paths",
+                        lambda *a, **k: orig(*a, **k) + [str(ro / "sub" / ".." / "sub")])
+    with pytest.raises(wc.ContainmentUnavailable, match="not absolute and normalized"):
+        _probe(ro, "aios-secret-x", [], ro / "pub.txt")
+
+
+@pytest.mark.parametrize("who", ["user", "group"])
+def test_default_acl_naming_the_worker_inside_a_tree_refuses(tmp_path, monkeypatch, open_base, who):
+    """R5-3: a default ACL naming the worker id on a bound directory would hand files created
+    later (here a 0640 file, after the scan) to the worker. The init refuses instead."""
+    import core.worker_containment as wc
+    ro = _ro_tree(open_base)
+    shared = _mkdir(ro / "shared", 0o755)
+    marker = "aios-secret-" + uuid.uuid4().hex
+    orig = wc._worker_identity
+
+    def identity_then_grant():
+        ident = orig()
+        if who == "user":
+            _set_acl(shared, user_id=ident["worker_uid"], default=True)
+        else:
+            _set_acl(shared, group_id=ident["worker_gid"], default=True)
+        return ident
+
+    monkeypatch.setattr(wc, "_worker_identity", identity_then_grant)
+    hook = _paused_init(tmp_path, monkeypatch)
+    try:
+        (_, data), _ = _between_pin_and_bind(
+            hook, lambda: _run_probe(open_base, marker, [shared / "late"], [ro]),
+            lambda: _write_secret(shared / "late", marker, 0o640))
+    except wc.ContainmentUnavailable as exc:
+        assert "names the worker identity (ACL)" in str(exc), exc
+        return
+    pytest.fail(f"no refusal: {data['reads']}")
+
+
+def test_entry_owned_by_the_worker_inside_a_tree_refuses(open_base, monkeypatch):
+    import core.worker_containment as wc
+    if os.geteuid() != 0:
+        pytest.skip("BLOCKED: only host root can chown a file to the worker id")
+    ro = _ro_tree(open_base)
+    orig = wc._worker_identity
+
+    def identity_then_chown():
+        ident = orig()
+        os.chown(ro / "sub" / "pub2.txt", ident["worker_uid"], -1)
+        return ident
+
+    monkeypatch.setattr(wc, "_worker_identity", identity_then_chown)
+    with pytest.raises(wc.ContainmentUnavailable, match="names the worker identity"):
+        _probe(ro, "aios-secret-x", [], ro / "pub.txt")
+
+
+def test_worktree_file_changed_during_the_copy_refuses(tmp_path, monkeypatch):
+    """R5-4: the source is rewritten after the first 1 MiB was copied; a torn copy must never
+    reach the worker."""
+    import core.worker_containment as wc
+    from core.worker_containment import ContainmentLimits, run_contained
+    work = tmp_path / "wt"
+    work.mkdir()
+    big = work / "big.bin"
+    big.write_bytes(b"A" * (4 << 20))
+    hook = _paused_init(tmp_path, monkeypatch, copy_pause="big.bin")
+    (hook / "release").touch()
+    code = ("d = open('big.bin', 'rb').read()\n"
+            "print(d.count(b'A'), d.count(b'B'))\n")
+    box = {}
+
+    def run():
+        try:
+            box["res"] = run_contained([PY, "-c", code], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                                       limits=ContainmentLimits(wall_seconds=60))
+        except BaseException as exc:  # noqa: BLE001
+            box["err"] = exc
+
+    t = threading.Thread(target=run)
+    t.start()
+    end = time.time() + 60
+    while not (hook / "copying").exists() and t.is_alive() and time.time() < end:
+        time.sleep(0.02)
+    assert (hook / "copying").exists(), box
+    fd = os.open(big, os.O_WRONLY)
+    os.pwrite(fd, b"B" * (4 << 20), 0)  # same inode, new content
+    os.close(fd)
+    (hook / "copy-release").touch()
+    t.join(120)
+    if "err" in box:
+        assert isinstance(box["err"], wc.ContainmentUnavailable), box["err"]
+        assert "changed while copying" in str(box["err"]), box["err"]
+        return
+    counts = box["res"].stdout.decode().split()
+    pytest.fail(f"no refusal; the worker saw A/B byte counts {counts}")
+
+
+@pytest.mark.parametrize("how", ["hardlink", "foreign_owner"])
+def test_worktree_entries_the_setup_identity_should_not_hand_over_refuse(tmp_path, how):
+    """R5-5: the copy runs with the setup identity (host root in root mode). A hardlink to a
+    file outside the worktree, or a file owned by someone else, must not be copied."""
+    from core.worker_containment import ContainmentLimits, ContainmentUnavailable, run_contained
+    if how == "foreign_owner" and os.geteuid() != 0:
+        pytest.skip("BLOCKED: an unprivileged caller cannot create a file owned by someone else")
+    marker = "aios-secret-" + uuid.uuid4().hex
+    work = tmp_path / "wt"
+    work.mkdir()
+    (work / "ok.txt").write_text("fine\n")
+    if how == "hardlink":
+        outside = tmp_path / "outside-secret"
+        _write_secret(outside, marker, 0o600)
+        os.link(outside, work / "linked")
+    else:
+        _write_secret(work / "linked", marker, 0o600)
+        os.chown(work / "linked", 12345, 12345)
+    code = ("try:\n    print(open('linked').read())\nexcept OSError as e:\n    print(type(e).__name__)\n")
+    try:
+        res = run_contained([PY, "-c", code], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                            limits=ContainmentLimits(wall_seconds=60))
+    except ContainmentUnavailable as exc:
+        assert ("hardlink" in str(exc)) if how == "hardlink" else ("not owned by the worktree owner" in str(exc)), exc
+        return
+    pytest.fail(f"no refusal; worker read: {res.stdout.decode()!r} (secret {'LEAKED' if marker.encode() in res.stdout else 'not seen'})")

@@ -253,6 +253,8 @@ def _pin(path, worker):
     the worker cannot search on the host) or "missing". Any other error propagates (refuse).
     """
     comps = [c for c in path.split("/") if c]
+    if any(c in (".", "..") for c in comps) or not path.startswith("/"):
+        raise OSError(0, f"read-only path is not absolute and normalized: {path!r}")
     fd = os.open("/", _O_PIN | os.O_DIRECTORY)
     st = os.fstat(fd)
     walked = ""
@@ -276,6 +278,8 @@ def _pin(path, worker):
                 return ("link", walked, os.readlink(comp, dir_fd=fd), nst, ancestors)
             os.close(fd)
             fd, st = nfd, nst
+        if not (st_mod.S_ISDIR(st.st_mode) or st_mod.S_ISREG(st.st_mode)):
+            raise OSError(0, f"read-only path {walked} is a special file (mode {st.st_mode:o})")
         result = ("object", walked, fd, st, ancestors)
         fd = -1
         return result
@@ -284,23 +288,42 @@ def _pin(path, worker):
             os.close(fd)
 
 
-def _scan_private(fd, st, base, masks, limit, depth=0):
-    """Entries under the pinned object that are not world-readable (defence in depth: the
-    worker identity is the primary barrier). Every error propagates and refuses the run."""
-    def add(path, kind):
-        masks.append({"path": path, "kind": kind})
+_SPECIAL = (st_mod.S_ISSOCK, st_mod.S_ISFIFO, st_mod.S_ISCHR, st_mod.S_ISBLK)
+
+
+def _is_special(mode):
+    return any(test(mode) for test in _SPECIAL)
+
+
+def _scan_private(fd, st, root, rel, masks, limit, worker, depth=0):
+    """Scan the pinned object ``fd`` (``root`` + ``rel``) for entries to mask. Masked: anything
+    not world-readable, and every socket, FIFO and device node whatever its mode (a read-only
+    bind blocks neither connect() on a socket nor I/O on a FIFO). An entry owned by the worker
+    id, or a searchable directory whose ACLs name it, refuses the run. Every error refuses."""
+    base = root + "".join("/" + c for c in rel)
+
+    def add(kind, est, comps):
+        masks.append({"path": root + "".join("/" + c for c in comps), "root": root, "rel": list(comps),
+                      "kind": kind, "dev": est.st_dev, "ino": est.st_ino})
         if len(masks) > limit:
             raise OSError(0, f"more than {limit} private entries under the read-only paths")
 
+    def check_owner(est, path):
+        if est.st_uid == worker or est.st_gid == worker:
+            raise OSError(0, f"{path} names the worker identity (owner or group)")
+
     if depth > _MAX_DEPTH:
         raise OSError(0, f"read-only tree nested too deeply at {base}")
+    check_owner(st, base)
     if not st_mod.S_ISDIR(st.st_mode):
-        if not st.st_mode & 0o004:
-            add(base, "file")
+        if _is_special(st.st_mode) or not st.st_mode & 0o004:
+            add("file", st, rel)
         return
     if (st.st_mode & 0o005) != 0o005:
-        add(base, "dir")
+        add("dir", st, rel)
         return
+    if _acl_names(fd, worker):  # a default ACL would hand future files to the worker
+        raise OSError(0, f"{base} names the worker identity (ACL)")
     dfd = os.open(".", _O_DIRFD, dir_fd=fd)
     try:
         if (os.fstat(dfd).st_dev, os.fstat(dfd).st_ino) != (st.st_dev, st.st_ino):
@@ -310,6 +333,7 @@ def _scan_private(fd, st, base, masks, limit, depth=0):
         for name in names:
             path = base + "/" + name if base != "/" else "/" + name
             est = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            check_owner(est, path)
             if st_mod.S_ISLNK(est.st_mode):
                 continue
             if st_mod.S_ISDIR(est.st_mode) and (est.st_mode & 0o005) == 0o005:
@@ -318,15 +342,75 @@ def _scan_private(fd, st, base, masks, limit, depth=0):
                     cst = os.fstat(cfd)
                     if (cst.st_dev, cst.st_ino) != (est.st_dev, est.st_ino):
                         raise OSError(0, f"read-only directory changed while scanning: {path}")
-                    _scan_private(cfd, cst, path, masks, limit, depth + 1)
+                    _scan_private(cfd, cst, root, rel + [name], masks, limit, worker, depth + 1)
                 finally:
                     os.close(cfd)
             elif st_mod.S_ISDIR(est.st_mode):
-                add(path, "dir")
-            elif not est.st_mode & 0o004:
-                add(path, "file")
+                add("dir", est, rel + [name])
+            elif _is_special(est.st_mode) or not est.st_mode & 0o004:
+                add("file", est, rel + [name])
     finally:
         os.close(dfd)
+
+
+def _validate_bound(dfd, path, depth=0):
+    """After binding and masking: walk the sandbox view of a bound tree (the live host tree
+    with the masks on top) and refuse if any socket, FIFO or device is reachable unmasked,
+    i.e. one created after the scan. Directories the worker cannot list+search are skipped:
+    it cannot reach their entries."""
+    if depth > _MAX_DEPTH:
+        raise OSError(0, f"read-only tree nested too deeply at {path}")
+    rfd = os.open(".", _O_DIRFD, dir_fd=dfd)
+    try:
+        with os.scandir(rfd) as it:
+            names = [e.name for e in it]
+        for name in names:
+            est = os.stat(name, dir_fd=rfd, follow_symlinks=False)  # a mask on top is what shows
+            child = f"{path}/{name}"
+            if _is_special(est.st_mode):
+                raise OSError(0, f"unvalidated special file in a read-only tree: {child}")
+            if st_mod.S_ISDIR(est.st_mode) and (est.st_mode & 0o005) == 0o005:
+                cfd = os.open(name, _O_PIN | os.O_DIRECTORY, dir_fd=rfd)
+                try:
+                    _validate_bound(cfd, child, depth + 1)
+                finally:
+                    os.close(cfd)
+    finally:
+        os.close(rfd)
+
+
+def _apply_mask(root, mask, template):
+    """Mount the mask on the scanned object itself: walk from the sandbox bind root with
+    O_PATH|O_NOFOLLOW, require the scanned dev/inode, mount through /proc/self/fd/N."""
+    fd = os.open(root + mask["root"], _O_PIN)
+    parent = None
+    try:
+        for comp in mask["rel"]:
+            if parent is not None:
+                os.close(parent)
+            parent, fd = fd, os.open(comp, _O_PIN, dir_fd=fd)
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != (mask["dev"], mask["ino"]):
+            raise OSError(0, f"masked entry changed after the scan: {mask['path']}")
+        if mask["kind"] == "dir":
+            _mount("tmpfs", f"/proc/self/fd/{fd}", "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                   "size=4096,nr_inodes=2,mode=0555")
+            return
+        _mount(template, f"/proc/self/fd/{fd}", None, MS_BIND)
+        # reopen through the new mount and make that mount read-only
+        top = (os.open(mask["rel"][-1], _O_PIN, dir_fd=parent) if mask["rel"]
+               else os.open(root + mask["root"], _O_PIN))
+        try:
+            tst, est = os.fstat(top), os.stat(template)
+            if (tst.st_dev, tst.st_ino) != (est.st_dev, est.st_ino):
+                raise OSError(0, f"mask did not land on {mask['path']}")
+            _mount(None, f"/proc/self/fd/{top}", None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
+        finally:
+            os.close(top)
+    finally:
+        os.close(fd)
+        if parent is not None:
+            os.close(parent)
 
 
 def _within(path, base):
@@ -379,7 +463,7 @@ def _pin_readonly(cfg):
         if exposed:
             os.close(value)
             raise OSError(0, f"read-only path {walked} would expose protected paths {exposed}")
-        _scan_private(value, st, walked, masks, int(cfg["max_masks"]))
+        _scan_private(value, st, walked, [], masks, int(cfg["max_masks"]), worker)
         plan.append(("object", walked, value, ancestors))
         summary["bound"].append(walked)
     for m in masks:
@@ -440,14 +524,23 @@ def _copy_worktree(src, dst, owner):
     top = os.open(src, _O_SRC | os.O_DIRECTORY)
     try:
         st = os.fstat(top)
-        _copy_dir(top, dst, owner, 0)
+        _copy_dir(top, dst, owner, 0, st.st_uid)
         os.chown(dst, owner, owner)
         os.chmod(dst, (st.st_mode & 0o777) | 0o700)
     finally:
         os.close(top)
 
 
-def _copy_dir(dfd, dst, owner, depth):
+def _same_state(a, b):
+    return (a.st_dev, a.st_ino, a.st_size, a.st_mtime_ns, a.st_ctime_ns) == \
+        (b.st_dev, b.st_ino, b.st_size, b.st_mtime_ns, b.st_ctime_ns)
+
+
+def _copy_dir(dfd, dst, owner, depth, tree_uid):
+    """R5-5: every entry must belong to the worktree's owner and no regular file may have a
+    second name (a hardlink would pull in another file's content with the setup identity's
+    access). R5-4: a file whose size or timestamps change while it is copied, or whose source
+    no longer matches the copy afterwards, refuses (no torn copy)."""
     if depth > _MAX_DEPTH:
         raise OSError(0, "worktree nested too deeply")
     with os.scandir(dfd) as it:
@@ -455,6 +548,8 @@ def _copy_dir(dfd, dst, owner, depth):
     for name in names:
         target = f"{dst}/{name}"
         st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        if st.st_uid != tree_uid:
+            raise OSError(0, f"worktree entry {name!r} is not owned by the worktree owner")
         if st_mod.S_ISLNK(st.st_mode):
             os.symlink(os.readlink(name, dir_fd=dfd), target)
             os.lchown(target, owner, owner)
@@ -466,13 +561,15 @@ def _copy_dir(dfd, dst, owner, depth):
             cur = os.fstat(fd)
             if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
                 raise OSError(0, f"worktree entry changed while copying: {name!r}")
+            if st_mod.S_ISREG(cur.st_mode) and cur.st_nlink != 1:
+                raise OSError(0, f"worktree file {name!r} has {cur.st_nlink} names (hardlink)")
             if st_mod.S_ISDIR(cur.st_mode):
                 os.mkdir(target, 0o700)
-                _copy_dir(fd, target, owner, depth + 1)
+                _copy_dir(fd, target, owner, depth + 1, tree_uid)
                 os.chown(target, owner, owner)
                 os.chmod(target, (cur.st_mode & 0o777) | 0o700)
             else:
-                out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                out = os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
                 try:
                     while True:
                         chunk = os.read(fd, 1 << 20)
@@ -481,6 +578,19 @@ def _copy_dir(dfd, dst, owner, depth):
                         view = memoryview(chunk)
                         while view:
                             view = view[os.write(out, view):]
+                    mid = os.fstat(fd)
+                    # verify: the source, read again, must equal the copy, and must not have
+                    # changed at all (size, mtime, ctime) from before the copy to after this
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    os.lseek(out, 0, os.SEEK_SET)
+                    while True:
+                        a, b = os.read(fd, 1 << 20), os.read(out, 1 << 20)
+                        if a != b:
+                            raise OSError(0, f"worktree file {name!r} changed while copying")
+                        if not a:
+                            break
+                    if not (_same_state(cur, mid) and _same_state(cur, os.fstat(fd))):
+                        raise OSError(0, f"worktree file {name!r} changed while copying")
                     os.fchown(out, owner, owner)
                     os.fchmod(out, (cur.st_mode & 0o777) | 0o600)
                 finally:
@@ -510,15 +620,20 @@ def _build_root(cfg, status):
         pass
     os.chmod(empty, 0o444)
     for mask in masks:
-        target = os.path.realpath(root + mask["path"])
-        if target != root and not target.startswith(root + "/"):
-            raise OSError(0, f"mask target escapes the sandbox root: {mask['path']}")
-        if mask["kind"] == "dir":
-            _mount("tmpfs", target, "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
-                   "size=4096,nr_inodes=2,mode=0555")
-        else:
-            _mount(empty, target, None, MS_BIND)
-            _remount_readonly(target)
+        _apply_mask(root, mask, empty)
+    # Anything special that appeared between the scan and now is unvalidated: refuse.
+    for kind, walked, _value, _anc in plan:
+        if kind != "object":
+            continue
+        bfd = os.open(root + walked, _O_PIN)
+        try:
+            bst = os.fstat(bfd)
+            if _is_special(bst.st_mode):
+                raise OSError(0, f"unvalidated special file in a read-only tree: {walked}")
+            if st_mod.S_ISDIR(bst.st_mode) and (bst.st_mode & 0o005) == 0o005:
+                _validate_bound(bfd, walked)
+        finally:
+            os.close(bfd)
     # Synthetic identity files: the host's /etc is never bound as a whole.
     ident = cfg["identity"]
     _mkdirs(root + "/etc")
