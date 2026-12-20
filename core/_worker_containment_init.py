@@ -5,46 +5,77 @@ Protocol: one JSON config object on stdin; JSON lines on the inherited status fd
 
 Process layout (host view)::
 
-    AIOS parent ──▶ supervisor (new user namespace, host PID namespace)
-                       └──▶ init (PID 1 of a new PID + mount + IPC namespace)
+    AIOS parent ──▶ supervisor (new user namespace, host PID namespace; in the AIOS cgroup leaf)
+                       └──▶ init (PID 1 of new PID + mount + IPC + network namespaces)
                               └──▶ command (session leader) ──▶ descendants ...
 
 * supervisor dies (any reason)  ──▶ PR_SET_PDEATHSIG kills init ──▶ the kernel kills every
   member of the PID namespace (zap_pid_ns_processes). The parent SIGKILLs the supervisor to
   terminate, so termination never depends on code running inside the sandbox.
 * command exits ──▶ init SIGKILLs every remaining member and reaps until ECHILD.
-* members cannot address the supervisor or any host process (separate PID namespace, fresh
-  /proc), cannot raise rlimits or remount (capability bounding set dropped, no_new_privs).
+* filesystem: init builds a new root (tmpfs) holding only read-only binds of the toolchain
+  paths the parent lists, a private /proc, a minimal /dev, bounded tmpfs /tmp and /dev/shm, and
+  the worktree as an overlay whose writable layer is a bounded tmpfs that is discarded; then
+  pivot_root and detach the host root. Nothing else of the host filesystem is reachable.
+* network: a fresh network namespace with only loopback, unless the caller allows network.
+* members cannot raise rlimits, remount, or regain capabilities (bounding set dropped,
+  no_new_privs) and cannot address the supervisor or any host process.
 """
 import ctypes
 import json
 import os
+import platform
 import resource
 import signal
+import socket
+import struct
 import sys
 
 PR_SET_PDEATHSIG = 1
 PR_SET_DUMPABLE = 4
 PR_CAPBSET_DROP = 24
 PR_SET_NO_NEW_PRIVS = 38
-MS_NOSUID, MS_NODEV, MS_NOEXEC = 2, 4, 8
-MS_REC, MS_PRIVATE = 0x4000, 1 << 18
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC = 1, 2, 4, 8
+MS_SYNCHRONOUS, MS_MANDLOCK, MS_NOATIME, MS_NODIRATIME = 16, 64, 1024, 2048
+MS_REMOUNT, MS_BIND, MS_REC, MS_PRIVATE = 32, 4096, 0x4000, 1 << 18
+MS_RELATIME = 1 << 21
+MNT_DETACH = 2
+# statvfs f_flag -> mount flag; keeps flags a less privileged namespace may not clear ("locked").
+_ST_TO_MS = ((1, MS_RDONLY), (2, MS_NOSUID), (4, MS_NODEV), (8, MS_NOEXEC), (16, MS_SYNCHRONOUS),
+             (64, MS_MANDLOCK), (1024, MS_NOATIME), (2048, MS_NODIRATIME), (4096, MS_RELATIME))
+_PIVOT_ROOT_NR = {"x86_64": 155, "aarch64": 41, "arm64": 41, "riscv64": 41, "ppc64le": 203,
+                  "s390x": 217, "armv7l": 218}
+DEVICES = ("null", "zero", "full", "random", "urandom", "tty")
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
 
+def _errcheck(rc, what):
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"{what}: {os.strerror(err)}")
+
+
 def _prctl(option, arg2=0):
-    if _libc.prctl(ctypes.c_int(option), ctypes.c_ulong(arg2), ctypes.c_ulong(0),
-                   ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
-        err = ctypes.get_errno()
-        raise OSError(err, f"prctl({option}): {os.strerror(err)}")
+    _errcheck(_libc.prctl(ctypes.c_int(option), ctypes.c_ulong(arg2), ctypes.c_ulong(0),
+                          ctypes.c_ulong(0), ctypes.c_ulong(0)), f"prctl({option})")
 
 
-def _mount(source, target, fstype, flags, data):
-    if _libc.mount(source.encode(), target.encode(), fstype.encode() if fstype else None,
-                   ctypes.c_ulong(flags), data.encode() if data else None) != 0:
-        err = ctypes.get_errno()
-        raise OSError(err, f"mount {fstype or source} on {target}: {os.strerror(err)}")
+def _mount(source, target, fstype, flags, data=None):
+    _errcheck(_libc.mount(source.encode() if source else None, target.encode(),
+                          fstype.encode() if fstype else None, ctypes.c_ulong(flags),
+                          data.encode() if data else None), f"mount {fstype or source} on {target}")
+
+
+def _umount_detach(target):
+    _errcheck(_libc.umount2(target.encode(), ctypes.c_int(MNT_DETACH)), f"umount {target}")
+
+
+def _pivot_root(new_root, put_old):
+    nr = _PIVOT_ROOT_NR.get(platform.machine())
+    if nr is None:
+        raise OSError(0, f"pivot_root syscall number unknown for {platform.machine()}")
+    _errcheck(_libc.syscall(ctypes.c_long(nr), new_root.encode(), put_old.encode()), "pivot_root")
 
 
 class _Status:
@@ -52,9 +83,8 @@ class _Status:
         self.fd = fd
 
     def emit(self, **event):
-        data = (json.dumps(event, sort_keys=True) + "\n").encode()
         try:
-            os.write(self.fd, data)
+            os.write(self.fd, (json.dumps(event, sort_keys=True) + "\n").encode())
         except OSError:
             pass
 
@@ -105,23 +135,145 @@ def _apply_rlimits(limits):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
+# ----------------------------------------------------------------------------- filesystem
+
+def _unescape(field):
+    return field.encode().decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
+
+
+def _mounts_under(prefix):
+    """Mount points at or below ``prefix`` (from /proc/self/mountinfo)."""
+    prefix = prefix.rstrip("/") or "/"
+    out = []
+    with open("/proc/self/mountinfo") as fh:
+        for line in fh:
+            mp = _unescape(line.split()[4])
+            if mp == prefix or mp.startswith(prefix + "/"):
+                out.append(mp)
+    return out
+
+
+def _remount_readonly(target):
+    """Make every mount at/below ``target`` read-only, nosuid, nodev, keeping locked flags."""
+    for mp in _mounts_under(target):
+        try:
+            current = os.statvfs(mp).f_flag
+        except OSError:
+            continue
+        flags = MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV
+        for st, ms in _ST_TO_MS:
+            if current & st:
+                flags |= ms
+        _mount(None, mp, None, flags)
+
+
+def _mkdirs(path, mode=0o755):
+    os.makedirs(path, mode=mode, exist_ok=True)
+
+
+def _bind_readonly(root, host_path):
+    dest = root + host_path
+    if os.path.islink(host_path):
+        _mkdirs(os.path.dirname(dest))
+        if not os.path.lexists(dest):
+            os.symlink(os.readlink(host_path), dest)
+        return
+    if os.path.isdir(host_path):
+        _mkdirs(dest)
+    else:
+        _mkdirs(os.path.dirname(dest))
+        if not os.path.exists(dest):
+            open(dest, "w").close()
+    _mount(host_path, dest, None, MS_BIND | MS_REC)
+    _remount_readonly(dest)
+
+
+def _build_root(cfg):
+    lim = cfg["limits"]
+    root = cfg["root"]
+    _mount("tmpfs", root, "tmpfs", MS_NOSUID | MS_NODEV, f"size={int(lim['rootfs_bytes'])},mode=0755")
+    for path in cfg["readonly_paths"]:
+        if os.path.lexists(path):
+            _bind_readonly(root, path)
+    # private /proc of the new PID namespace
+    _mkdirs(root + "/proc")
+    _mount("proc", root + "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
+    # minimal /dev
+    dev = root + "/dev"
+    _mkdirs(dev)
+    _mount("tmpfs", dev, "tmpfs", MS_NOSUID | MS_NOEXEC, "size=65536,nr_inodes=64,mode=0755")
+    for name in DEVICES:
+        if os.path.exists("/dev/" + name):
+            open(f"{dev}/{name}", "w").close()
+            _mount("/dev/" + name, f"{dev}/{name}", None, MS_BIND)
+    for name, target in (("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"),
+                         ("stdout", "/proc/self/fd/1"), ("stderr", "/proc/self/fd/2")):
+        os.symlink(target, f"{dev}/{name}")
+    _mkdirs(dev + "/shm")
+    _mount("tmpfs", dev + "/shm", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+           f"size={int(lim['shm_bytes'])},nr_inodes=4096,mode=1777")
+    # bounded /tmp holding HOME/TMPDIR
+    _mkdirs(root + "/tmp")
+    _mount("tmpfs", root + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV,
+           f"size={int(lim['scratch_bytes'])},nr_inodes={int(lim['scratch_inodes'])},mode=1777")
+    _mkdirs(root + cfg["home"], 0o700)
+    # worktree: overlay; writes land in a bounded tmpfs that dies with the mount namespace
+    work = cfg["cwd"]
+    upper_mnt = root + "/.aios-upper"
+    _mkdirs(upper_mnt)
+    _mount("tmpfs", upper_mnt, "tmpfs", MS_NOSUID | MS_NODEV,
+           f"size={int(lim['workspace_write_bytes'])},nr_inodes={int(lim['workspace_write_inodes'])},mode=0755")
+    _mkdirs(upper_mnt + "/upper")
+    _mkdirs(upper_mnt + "/work")
+    _mkdirs(root + work)
+    base = f"lowerdir={work},upperdir={upper_mnt}/upper,workdir={upper_mnt}/work"
+    errors = []
+    for extra in (",userxattr", ""):
+        try:
+            _mount("overlay", root + work, "overlay", MS_NOSUID | MS_NODEV, base + extra)
+            break
+        except OSError as exc:
+            errors.append(str(exc))
+    else:
+        raise OSError(0, f"worktree overlay unavailable: {errors}")
+    _umount_detach(upper_mnt)  # the overlay keeps its upper layer; the path disappears
+    os.rmdir(upper_mnt)
+    # switch root and drop the host tree entirely
+    os.chdir(root)
+    _pivot_root(".", ".")
+    _umount_detach(".")
+    os.chdir("/")
+    _mount(None, "/", None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
+
+
+def _loopback_up():
+    import fcntl
+    siocgifflags, siocsifflags, iff_up = 0x8913, 0x8914, 0x1
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        req = fcntl.ioctl(s.fileno(), siocgifflags, struct.pack("16sh14x", b"lo", 0))
+        flags = struct.unpack("16sh14x", req)[1]
+        fcntl.ioctl(s.fileno(), siocsifflags, struct.pack("16sh14x", b"lo", flags | iff_up))
+
+
 def _init_main(cfg, status):
     """PID 1 of the sandbox namespace."""
-    os.unshare(os.CLONE_NEWNS | os.CLONE_NEWIPC | (os.CLONE_NEWNET if cfg.get("isolate_network") else 0))
-    _mount("none", "/", None, MS_REC | MS_PRIVATE, None)
-    _mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, None)
-    lim = cfg["limits"]
-    _mount("tmpfs", cfg["scratch"], "tmpfs", MS_NOSUID | MS_NODEV,
-           f"size={int(lim['scratch_bytes'])},nr_inodes={int(lim['scratch_inodes'])},mode=0700")
-    if os.path.isdir("/dev/shm") and not os.path.islink("/dev/shm"):
-        _mount("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
-               f"size={int(lim['shm_bytes'])},nr_inodes=4096,mode=1777")
+    netns = not cfg.get("allow_network")
+    os.unshare(os.CLONE_NEWNS | os.CLONE_NEWIPC | (os.CLONE_NEWNET if netns else 0))
+    _mount(None, "/", None, MS_REC | MS_PRIVATE)
+    if netns:
+        _loopback_up()
+    _build_root(cfg)
     visible = sorted(int(d) for d in os.listdir("/proc") if d.isdigit())
     if visible != [1]:
         raise RuntimeError(f"fresh /proc shows foreign processes: {visible[:8]}")
-    status.emit(event="ready", proc_visible=visible)
+    interfaces = sorted(name for _, name in socket.if_nameindex())
+    if netns and interfaces != ["lo"]:
+        raise RuntimeError(f"network namespace has unexpected interfaces: {interfaces}")
+    status.emit(event="ready", proc_visible=visible, interfaces=interfaces,
+                root_entries=sorted(os.listdir("/")))
 
     out_fd, err_fd, status_fd = cfg["stdout_fd"], cfg["stderr_fd"], cfg["status_fd"]
+    lim = cfg["limits"]
     pid = os.fork()
     if pid == 0:
         try:

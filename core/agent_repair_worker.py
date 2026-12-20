@@ -86,6 +86,7 @@ class AgentRepairWorker:
         durable_runtime=None,
         provider_keyring=None,
         containment_limits: ContainmentLimits | None = None,
+        allow_test_network: bool = False,
     ) -> None:
         self.root = Path(repository_root).resolve()
         self.authority = authority
@@ -99,6 +100,7 @@ class AgentRepairWorker:
         self.provider_keyring = provider_keyring
         self._owned_dirty_paths: set[str] = set()
         self._cancel = threading.Event()
+        self.allow_test_network = bool(allow_test_network)
         self.containment_limits = replace(containment_limits or ContainmentLimits(),
                                           wall_seconds=float(timeout_seconds)) if timeout_seconds > 0 else None
         if not self.root.is_dir():
@@ -267,8 +269,9 @@ class AgentRepairWorker:
             "CI": "true",
             "PYTHONDONTWRITEBYTECODE": "1",
         }, caller="core.agent_repair_worker.tests")
-        # PROC-TREE-01: each command runs in its own user+PID+mount namespace with resource
-        # limits; test() returns only after the whole tree is gone and cleanup is verified.
+        # PROC-TREE-01: each command runs in its own user+PID+mount+net namespaces, a private
+        # filesystem root and a mandatory memory/pids/cpu cgroup; test() returns only after the
+        # whole tree is gone and cleanup is verified. Worktree writes are discarded.
         results = []
         try:
             return self._run_contained_tests(selected, test_env, results)
@@ -279,7 +282,7 @@ class AgentRepairWorker:
         for command in selected:
             try:
                 run = run_contained(command, cwd=self.root, env=test_env, limits=self.containment_limits,
-                                    cancel_event=self._cancel)
+                                    cancel_event=self._cancel, allow_network=self.allow_test_network)
             except ContainmentUnavailable as exc:
                 raise WorkerContainmentError(f"test sandbox unavailable; command not run: {exc}") from exc
             except ContainmentError as exc:
@@ -294,8 +297,9 @@ class AgentRepairWorker:
                             "stdout_tail": stdout[-4000:], "stderr_tail": stderr[-4000:],
                             "output_truncated": run.output_limit is not None,
                             "containment": {k: run.report.get(k) for k in
-                                            ("mechanism", "process_limit_via", "cgroup", "limits",
-                                             "terminated_by", "cleanup", "elapsed_seconds")}})
+                                            ("mechanism", "enforcement", "cgroup", "cgroup_limits_readback",
+                                             "cgroup_stats", "workspace", "limits", "terminated_by",
+                                             "cleanup", "elapsed_seconds")}})
             if run.cancelled:
                 raise WorkerCancelled("test() cancelled; process tree terminated and cleanup verified")
             if run.terminated_early or run.returncode:

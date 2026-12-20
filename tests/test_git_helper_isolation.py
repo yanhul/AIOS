@@ -240,10 +240,12 @@ def test_agent_repair_worker_candidate_tests_get_no_credentials(repo, monkeypatc
     from core.agent_repair_worker import AgentRepairWorker
     monkeypatch.setenv("GITHUB_TOKEN", "synthetic-test-only-github-token")
     monkeypatch.setenv("TRY_PROVIDER_TOKEN", "synthetic-test-only-try-token")
-    dump = repo["tmp"] / "env.json"
-    cmd = (sys.executable, "-c", f"import json, os; open({str(dump)!r}, 'w').write(json.dumps(dict(os.environ)))")
+    # PROC-TREE-01: host paths outside the worker sandbox are unreachable, so the child reports
+    # its environment on stdout instead of writing a dump file next to the repository.
+    cmd = (sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))")
     worker = AgentRepairWorker(str(repo["root"]), object(), allowed_test_commands=(cmd,), timeout_seconds=30)
-    assert worker.test().status == "PASS"
-    seen = json.loads(dump.read_text())
+    result = worker.test()
+    assert result.status == "PASS"
+    seen = json.loads(result.details["results"][0]["stdout_tail"])
     assert not {SIGNING, "GITHUB_TOKEN", "TRY_PROVIDER_TOKEN"} & set(seen)
     assert seen["GIT_CONFIG_GLOBAL"] == os.devnull and seen["CI"] == "true"

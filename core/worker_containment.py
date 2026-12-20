@@ -1,38 +1,43 @@
-"""Process-tree containment for repository-controlled worker commands (PROC-TREE-01).
+"""Process-tree and resource containment for repository-controlled worker commands (PROC-TREE-01).
 
 Threat: a repository test command (trusted argv, attacker-influenced repository content) runs as
-the worker's UID. It may fork, ``setsid``, double-fork, ``CLONE_PARENT``, fork-bomb, allocate
-memory, write unbounded output or files, ignore signals, or try to keep running after the worker
-returns. ``subprocess.run(timeout=...)`` kills only the direct child.
+the worker's UID. It may fork, ``setsid``, double-fork, fork-bomb, allocate memory across many
+processes, spin on every CPU, write unbounded output or files, read files the UID can read, use
+the network, ignore signals, or try to keep running after the worker returns.
 
-Boundary (Linux): every command runs as the init-owned subtree of a fresh user + PID + mount + IPC
-namespace (see ``core/_worker_containment_init.py``). Properties and how each is enforced:
+Boundary (Linux only): every command runs as the init-owned subtree of fresh user + PID + mount +
+IPC + network namespaces, inside a dedicated cgroup, in a private filesystem root (see
+``core/_worker_containment_init.py``). Each property is kernel-enforced; anything that cannot be
+established raises :class:`ContainmentUnavailable` *before* the command runs. There is no
+unconfined or partially confined fallback.
 
 ==========================  =================================================================
-whole-tree termination      kernel: when PID 1 of a PID namespace dies every member is killed
+property                    kernel mechanism (all REQUIRED)
+==========================  =================================================================
+whole-tree termination      PID namespace: when its PID 1 dies every member is killed
                             (``zap_pid_ns_processes``); the parent SIGKILLs the supervisor and
-                            PR_SET_PDEATHSIG kills init. ``setsid``/double fork cannot leave a
-                            PID namespace. Natural exit: init SIGKILLs all members.
-no addressing of host       fresh /proc; separate PID namespace (host pids are not nameable)
-processes
-process count               RLIMIT_NPROC (per user namespace since Linux 5.14; ignored for host
-                            root) and/or cgroup ``pids.max``. One of them must be effective.
-memory                      RLIMIT_AS per process (+ cgroup memory limit when available)
-CPU                         RLIMIT_CPU per process + wall-clock deadline over the whole tree
-disk                        RLIMIT_FSIZE per file; HOME/TMPDIR and /dev/shm are size- and
-                            inode-bounded tmpfs that vanish with the mount namespace
-captured output             parent reads with hard byte caps; exceeding a cap terminates the tree
+                            PR_SET_PDEATHSIG kills init. Natural exit: init SIGKILLs all members.
+host processes              separate PID namespace + private /proc: not visible, not signalable
+aggregate memory            cgroup ``memory.max`` (v2) / ``memory.limit_in_bytes`` (v1), swap
+                            limited to 0 when swap exists; ``memory.oom.group`` on v2
+process count               cgroup ``pids.max`` (+ RLIMIT_NPROC per user namespace, non-root)
+aggregate CPU               cgroup ``cpu.max`` (v2) / CFS quota (v1); RLIMIT_CPU per process and
+                            a wall-clock deadline in addition
+filesystem                  private root: read-only binds of the toolchain paths only; host
+                            HOME, AIOS state, shadow GIT_DIRs and everything else unreachable
+aggregate disk              all writable places are size/inode-bounded tmpfs: /tmp (HOME,
+                            TMPDIR), /dev/shm, and the worktree overlay's upper layer, which is
+                            discarded (the host worktree is never written); RLIMIT_FSIZE per file
+network                     fresh network namespace with only loopback (default deny)
+captured output             parent reads with hard byte caps; exceeding a cap ends the tree
 cleanup verification        parent-side, independent of sandbox claims: pipes at EOF, supervisor
-                            reaped, init gone, no host process in the sandbox PID namespace or
-                            descended from init, cgroup empty and removed, scratch dir removed
+                            reaped, no host process in the sandbox PID namespace or descended
+                            from init, cgroup empty and removed, root mountpoint removed
 ==========================  =================================================================
 
-Anything not established raises :class:`ContainmentUnavailable` (before the command runs) or
-:class:`ContainmentError` (cleanup not verified). There is no unconfined fallback.
-
-Not covered (see the PROC-TREE-01 report): filesystem writes outside the scratch tmpfs as the same
-UID (worktree and any path the UID can write), aggregate disk use outside tmpfs, network access
-unless ``isolate_network=True``, IPC with host daemons over filesystem sockets.
+Cgroup source: ``AIOS_WORKER_CGROUP_V2_PARENT`` (an operator-delegated cgroup v2 directory with
+memory, pids and cpu in ``cgroup.subtree_control``), else cgroup v1 controllers under the
+process's own cgroups when writable (host root). The module never changes host cgroup policy.
 """
 from __future__ import annotations
 
@@ -47,7 +52,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -55,10 +60,13 @@ from core.process_env import child_process_environment
 
 _INIT_SCRIPT = Path(__file__).with_name("_worker_containment_init.py")
 CLEANUP_GRACE_SECONDS = 10.0
+REQUIRED_CGROUP_CONTROLLERS = ("memory", "pids", "cpu")
+_SYSTEM_READONLY = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc")
+_UNSAFE_PATH_CHARS = (",", ":", "\\", "\n", "\x00")
 
 
 class ContainmentUnavailable(RuntimeError):
-    """The sandbox could not be established; the command did not run."""
+    """The sandbox could not be established with every mandatory limit; the command did not run."""
 
 
 class ContainmentError(RuntimeError):
@@ -72,14 +80,19 @@ class ContainmentError(RuntimeError):
 @dataclass(frozen=True)
 class ContainmentLimits:
     wall_seconds: float = 900.0
-    cpu_seconds: int | None = None          # default: ceil(wall_seconds)
-    address_space_bytes: int = 8 << 30
-    max_processes: int = 256
-    file_size_bytes: int = 1 << 30
+    memory_bytes: int = 4 << 30             # aggregate, cgroup
+    cpu_quota_cores: float = 2.0            # aggregate, cgroup
+    max_processes: int = 256                # aggregate, cgroup pids.max
+    cpu_seconds: int | None = None          # per process; default ceil(wall_seconds)
+    address_space_bytes: int = 8 << 30      # per process (RLIMIT_AS)
+    file_size_bytes: int = 1 << 30          # per file (RLIMIT_FSIZE)
     open_files: int = 4096
-    scratch_bytes: int = 1 << 30
+    scratch_bytes: int = 1 << 30            # /tmp tmpfs (HOME, TMPDIR)
     scratch_inodes: int = 65536
+    workspace_write_bytes: int = 1 << 30    # worktree overlay upper tmpfs
+    workspace_write_inodes: int = 65536
     shm_bytes: int = 64 << 20
+    rootfs_bytes: int = 16 << 20
     max_stdout_bytes: int = 16 << 20
     max_stderr_bytes: int = 16 << 20
 
@@ -108,12 +121,23 @@ class ContainedResult:
 
 # --------------------------------------------------------------------------- cgroups
 
+def _swap_total() -> int:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("SwapTotal:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 class _Cgroup:
-    """Optional kernel-enforced pids/memory limit (cgroup v1 controllers or a delegated v2 dir)."""
+    """Mandatory memory/pids/cpu cgroup for one run (v2 delegated parent, or v1 as host root)."""
 
     def __init__(self) -> None:
         self.dirs: dict[str, Path] = {}
         self.version: str | None = None
+        self.readback: dict[str, str] = {}
 
     @staticmethod
     def _self_paths() -> dict[str, str]:
@@ -127,48 +151,99 @@ class _Cgroup:
             pass
         return out
 
-    def create(self, tag: str, limits: ContainmentLimits, pids_max: int) -> None:
+    def _set(self, d: Path, knob: str, value: str) -> None:
+        (d / knob).write_text(value)
+        got = (d / knob).read_text().strip()
+        self.readback[str(d / knob)] = got
+
+    def create(self, tag: str, limits: ContainmentLimits) -> None:
+        pids_max = str(limits.max_processes + 2)  # + supervisor and init
+        period = 100_000
+        quota = str(max(1000, int(limits.cpu_quota_cores * period)))
+        swap = _swap_total()
         delegated = os.environ.get("AIOS_WORKER_CGROUP_V2_PARENT")
         if delegated:
             base = Path(delegated)
-            ctl = (base / "cgroup.subtree_control").read_text().split()
-            if "pids" not in ctl:
-                raise ContainmentUnavailable(f"delegated cgroup {base} lacks the pids controller")
+            try:
+                enabled = (base / "cgroup.subtree_control").read_text().split()
+            except OSError as exc:
+                raise ContainmentUnavailable(f"delegated cgroup v2 parent unusable: {exc}") from exc
+            missing = [c for c in REQUIRED_CGROUP_CONTROLLERS if c not in enabled]
+            if missing:
+                raise ContainmentUnavailable(f"delegated cgroup {base} lacks mandatory controllers {missing}")
             d = base / tag
             d.mkdir(mode=0o700)
             self.dirs["unified"] = d
             self.version = "v2"
-            (d / "pids.max").write_text(str(pids_max))
-            if "memory" in ctl:
-                (d / "memory.max").write_text(str(limits.address_space_bytes))
-                (d / "memory.swap.max").write_text("0") if (d / "memory.swap.max").exists() else None
+            self._set(d, "pids.max", pids_max)
+            self._set(d, "memory.max", str(limits.memory_bytes))
+            if (d / "memory.swap.max").exists():
+                self._set(d, "memory.swap.max", "0")
+            elif swap:
+                raise ContainmentUnavailable("swap is enabled but memory.swap.max is unavailable")
+            if (d / "memory.oom.group").exists():
+                self._set(d, "memory.oom.group", "1")
+            self._set(d, "cpu.max", f"{quota} {period}")
             return
         paths = self._self_paths()
-        for controller, knob, value in (("pids", "pids.max", pids_max),
-                                        ("memory", "memory.limit_in_bytes", limits.address_space_bytes)):
+        self.version = "v1"
+        for controller in REQUIRED_CGROUP_CONTROLLERS + ("cpuacct",):
             root = Path("/sys/fs/cgroup") / controller
             if controller not in paths or not (root / "cgroup.procs").exists():
-                continue
+                if controller == "cpuacct":
+                    continue
+                raise ContainmentUnavailable(
+                    f"mandatory cgroup controller {controller!r} unavailable (no delegated cgroup v2 "
+                    "parent in AIOS_WORKER_CGROUP_V2_PARENT and no writable cgroup v1 hierarchy)")
             d = root / paths[controller].lstrip("/") / tag
             try:
                 d.mkdir(mode=0o700)
-                (d / knob).write_text(str(value))
-            except OSError:
-                try:
-                    d.rmdir()
-                except OSError:
-                    pass
-                continue
+            except OSError as exc:
+                if controller == "cpuacct":
+                    continue
+                raise ContainmentUnavailable(f"cannot create {controller} cgroup: {exc}") from exc
             self.dirs[controller] = d
-            self.version = "v1"
+        try:
+            self._set(self.dirs["pids"], "pids.max", pids_max)
+            mem = self.dirs["memory"]
+            self._set(mem, "memory.limit_in_bytes", str(limits.memory_bytes))
+            if (mem / "memory.memsw.limit_in_bytes").exists():
+                self._set(mem, "memory.memsw.limit_in_bytes", str(limits.memory_bytes))
+            elif swap:
+                raise ContainmentUnavailable("swap is enabled but memory.memsw.limit_in_bytes is unavailable")
+            self._set(self.dirs["cpu"], "cpu.cfs_period_us", str(period))
+            self._set(self.dirs["cpu"], "cpu.cfs_quota_us", quota)
+        except OSError as exc:
+            raise ContainmentUnavailable(f"cannot set mandatory cgroup limits: {exc}") from exc
 
-    @property
-    def enforces_pids(self) -> bool:
-        return "pids" in self.dirs or "unified" in self.dirs
+    def verify_limits(self, limits: ContainmentLimits) -> dict:
+        """Read back every mandatory limit; raise if any is not what was requested."""
+        want_mem = limits.memory_bytes
+        if self.version == "v2":
+            d = self.dirs["unified"]
+            checks = {"pids.max": str(limits.max_processes + 2), "memory.max": str(want_mem)}
+            got = {k: (d / k).read_text().strip() for k in checks}
+            cpu = (d / "cpu.max").read_text().split()
+            ok = all(got[k] == v for k, v in checks.items()) and cpu[0] != "max"
+            got["cpu.max"] = " ".join(cpu)
+        else:
+            got = {"pids.max": (self.dirs["pids"] / "pids.max").read_text().strip(),
+                   "memory.limit_in_bytes": (self.dirs["memory"] / "memory.limit_in_bytes").read_text().strip(),
+                   "cpu.cfs_quota_us": (self.dirs["cpu"] / "cpu.cfs_quota_us").read_text().strip()}
+            # v1 rounds the memory limit to the page size
+            ok = (got["pids.max"] == str(limits.max_processes + 2)
+                  and 0 < int(got["memory.limit_in_bytes"]) <= want_mem
+                  and int(got["cpu.cfs_quota_us"]) > 0)
+        if not ok:
+            raise ContainmentUnavailable(f"cgroup limits did not take effect: {got}")
+        return got
 
     def attach(self, pid: int) -> None:
         for d in self.dirs.values():
             (d / "cgroup.procs").write_text(str(pid))
+        for d in self.dirs.values():
+            if str(pid) not in (d / "cgroup.procs").read_text().split():
+                raise ContainmentUnavailable(f"supervisor not attached to {d}")
 
     def members(self) -> list[int]:
         found: set[int] = set()
@@ -179,19 +254,53 @@ class _Cgroup:
                 pass
         return sorted(found)
 
+    def stats(self) -> dict:
+        out: dict[str, object] = {}
+
+        def read(path: Path) -> str | None:
+            try:
+                return path.read_text().strip()
+            except OSError:
+                return None
+        if self.version == "v2":
+            d = self.dirs.get("unified")
+            if d is not None:
+                out["memory.peak"] = read(d / "memory.peak")
+                out["memory.events"] = read(d / "memory.events")
+                out["pids.peak"] = read(d / "pids.peak")
+                out["pids.events"] = read(d / "pids.events")
+                out["cpu.stat"] = read(d / "cpu.stat")
+        else:
+            if "memory" in self.dirs:
+                out["memory.max_usage_in_bytes"] = read(self.dirs["memory"] / "memory.max_usage_in_bytes")
+                out["memory.failcnt"] = read(self.dirs["memory"] / "memory.failcnt")
+                oom = read(self.dirs["memory"] / "memory.oom_control") or ""
+                out["memory.oom_kill"] = next((ln.split()[1] for ln in oom.splitlines()
+                                               if ln.startswith("oom_kill ")), None)
+            if "pids" in self.dirs:
+                out["pids.events"] = read(self.dirs["pids"] / "pids.events")
+            if "cpu" in self.dirs:
+                out["cpu.stat"] = read(self.dirs["cpu"] / "cpu.stat")
+            if "cpuacct" in self.dirs:
+                out["cpuacct.usage_ns"] = read(self.dirs["cpuacct"] / "cpuacct.usage")
+        return out
+
     def remove(self) -> list[str]:
         errors = []
         for name, d in self.dirs.items():
+            err: Exception | None = None
             for _ in range(50):
                 try:
                     d.rmdir()
+                    err = None
                     break
                 except FileNotFoundError:
+                    err = None
                     break
                 except OSError as exc:
                     err = exc
                     time.sleep(0.02)
-            else:
+            if err is not None:
                 errors.append(f"{name}: {err}")
         return errors
 
@@ -206,7 +315,7 @@ def _stat_fields(pid: int) -> list[str] | None:
     return raw[raw.rindex(")") + 2:].split()
 
 
-def _host_scan(pidns: str | None, init_pid: int | None, init_start: str | None) -> dict:
+def _host_scan(pidns: str | None, init_pid: int | None) -> dict:
     """Independent host-side check that no process of the sandbox remains."""
     in_ns: list[int] = []
     descendants: list[int] = []
@@ -225,21 +334,42 @@ def _host_scan(pidns: str | None, init_pid: int | None, init_start: str | None) 
                     in_ns.append(pid)
             except OSError:
                 pass
-    init_alive = False
-    if init_pid is not None:
-        fields = _stat_fields(init_pid)
-        init_alive = fields is not None and (init_start is None or fields[19] == init_start)
-        if init_alive:
-            for pid in parents:
-                p, hops = pid, 0
-                while p > 1 and hops < 4096:
-                    p = parents.get(p, 0)
-                    hops += 1
-                    if p == init_pid:
-                        descendants.append(pid)
-                        break
+    init_alive = init_pid is not None and _stat_fields(init_pid) is not None
+    if init_alive:
+        for pid in parents:
+            p, hops = pid, 0
+            while p > 1 and hops < 4096:
+                p = parents.get(p, 0)
+                hops += 1
+                if p == init_pid:
+                    descendants.append(pid)
+                    break
     return {"pidns_members": sorted(in_ns), "init_alive": init_alive,
             "init_descendants": sorted(descendants)}
+
+
+def _readonly_paths(command: Sequence[str], env: Mapping[str, str], extra: Sequence[str]) -> list[str]:
+    candidates: list[str] = list(_SYSTEM_READONLY)
+    for p in {sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix,
+              os.path.dirname(os.path.realpath(sys.executable))}:
+        candidates.append(p)
+    for p in env.get("PATH", "").split(os.pathsep):
+        if p:
+            candidates.append(p)
+    exe = command[0]
+    resolved = exe if os.sep in exe else shutil.which(exe, path=env.get("PATH"))
+    if resolved:
+        candidates.append(os.path.dirname(os.path.realpath(resolved)))
+    candidates.extend(extra)
+    out: list[str] = []
+    for p in candidates:
+        if not os.path.isabs(p):
+            continue
+        p = os.path.normpath(p)
+        for form in (p, os.path.realpath(p)):
+            if form != "/" and form not in out and not any(c in form for c in _UNSAFE_PATH_CHARS[3:]):
+                out.append(form)
+    return out
 
 
 def probe() -> dict:
@@ -263,12 +393,13 @@ def run_contained(
     limits: ContainmentLimits = ContainmentLimits(),
     cancel_event: threading.Event | None = None,
     scratch_prefix: str = "aios-worker-test-home-",
-    isolate_network: bool = False,
+    allow_network: bool = False,
+    extra_readonly_paths: Sequence[str] = (),
 ) -> ContainedResult:
     """Run ``command`` inside the sandbox and return only after verified cleanup.
 
-    ``env`` must already be policy-scrubbed; HOME/TMPDIR/TMP/TEMP are replaced by the bounded
-    scratch mount.
+    ``env`` must already be policy-scrubbed; HOME/TMPDIR/TMP/TEMP are replaced by a directory in
+    the bounded /tmp of the sandbox. Writes to ``cwd`` go to a discarded overlay layer.
     """
     if not sys.platform.startswith("linux"):
         raise ContainmentUnavailable(f"worker containment requires Linux namespaces (platform {sys.platform})")
@@ -278,12 +409,15 @@ def run_contained(
     command = [str(c) for c in command]
     if not command:
         raise ValueError("empty command")
+    workdir = os.path.realpath(os.fspath(cwd))
+    if not os.path.isdir(workdir) or workdir == "/" or any(c in workdir for c in _UNSAFE_PATH_CHARS):
+        raise ContainmentUnavailable(f"worktree path cannot be overlaid safely: {workdir!r}")
     cpu = limits.cpu_seconds or max(1, int(limits.wall_seconds + 0.999))
     tag = f"aios-worker-{os.getpid()}-{os.urandom(6).hex()}"
     cgroup = _Cgroup()
-    pids_budget = limits.max_processes + 2  # + supervisor and init
     try:
-        cgroup.create(tag, limits, pids_budget)
+        cgroup.create(tag, limits)
+        readback = cgroup.verify_limits(limits)
     except ContainmentUnavailable:
         cgroup.remove()
         raise
@@ -291,38 +425,46 @@ def run_contained(
         cgroup.remove()
         raise ContainmentUnavailable(f"cgroup setup failed: {exc}") from exc
     host_root = os.geteuid() == 0
-    if host_root and not cgroup.enforces_pids:
-        cgroup.remove()
-        raise ContainmentUnavailable(
-            "process-count limit not enforceable: RLIMIT_NPROC is ignored for host root and no "
-            "writable pids cgroup is available")
 
-    scratch = tempfile.mkdtemp(prefix=scratch_prefix)
+    root = tempfile.mkdtemp(prefix=scratch_prefix)
+    home = root if root.startswith("/tmp/") else "/tmp/" + os.path.basename(root)
     run_env = dict(env)
     for key in ("HOME", "TMPDIR", "TMP", "TEMP"):
-        run_env[key] = scratch
+        run_env[key] = home
+    readonly = _readonly_paths(command, run_env, extra_readonly_paths)
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
     st_r, st_w = os.pipe()
     cfg = {
-        "command": command, "cwd": str(cwd), "env": run_env, "scratch": scratch,
+        "command": command, "cwd": workdir, "env": run_env, "root": root, "home": home,
+        "readonly_paths": readonly, "allow_network": bool(allow_network),
         "stdout_fd": out_w, "stderr_fd": err_w, "status_fd": st_w, "parent_pid": os.getpid(),
-        "isolate_network": bool(isolate_network),
         "limits": {
             "cpu_seconds": cpu, "address_space_bytes": limits.address_space_bytes,
-            "nproc": None if host_root else pids_budget, "file_size_bytes": limits.file_size_bytes,
-            "open_files": limits.open_files, "scratch_bytes": limits.scratch_bytes,
-            "scratch_inodes": limits.scratch_inodes, "shm_bytes": limits.shm_bytes,
+            "nproc": None if host_root else limits.max_processes + 2,
+            "file_size_bytes": limits.file_size_bytes, "open_files": limits.open_files,
+            "scratch_bytes": limits.scratch_bytes, "scratch_inodes": limits.scratch_inodes,
+            "workspace_write_bytes": limits.workspace_write_bytes,
+            "workspace_write_inodes": limits.workspace_write_inodes,
+            "shm_bytes": limits.shm_bytes, "rootfs_bytes": limits.rootfs_bytes,
         },
     }
     report: dict = {
-        "mechanism": "userns+pidns+mntns+ipcns" + ("+netns" if isolate_network else ""),
+        "mechanism": "userns+pidns+mntns(pivot_root)+ipcns" + ("" if allow_network else "+netns"),
         "cgroup": cgroup.version, "cgroup_controllers": sorted(cgroup.dirs),
-        "process_limit_via": sorted(x for x in (("rlimit_nproc" if not host_root else None),
-                                                ("cgroup_pids" if cgroup.enforces_pids else None)) if x),
+        "cgroup_limits_readback": readback,
+        "enforcement": {
+            "process_tree": "pid_namespace", "aggregate_memory": f"cgroup_{cgroup.version}",
+            "process_count": f"cgroup_{cgroup.version}" + ("" if host_root else "+rlimit_nproc"),
+            "aggregate_cpu": f"cgroup_{cgroup.version}", "filesystem": "private_root_readonly_binds",
+            "aggregate_disk": "tmpfs_only_writable(overlay_discarded)+rlimit_fsize",
+            "network": "allowed_by_caller" if allow_network else "netns_loopback_only",
+            "output": "parent_byte_caps",
+        },
+        "readonly_paths": readonly,
+        "workspace": "overlay_discarded",
         "limits": {**asdict(limits), "cpu_seconds": cpu},
     }
-    sup = None
     try:
         sup = subprocess.Popen(
             [sys.executable, "-I", "-S", str(_INIT_SCRIPT)],
@@ -335,28 +477,27 @@ def run_contained(
         for fd in (out_r, out_w, err_r, err_w, st_r, st_w):
             os.close(fd)
         cgroup.remove()
-        shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
         raise
     os.close(out_w)
     os.close(err_w)
     os.close(st_w)
     try:
-        if cgroup.dirs:
-            cgroup.attach(sup.pid)  # before the config is sent: the supervisor blocks on stdin
+        cgroup.attach(sup.pid)  # before the config is sent: the supervisor blocks on stdin
         sup.stdin.write(json.dumps(cfg).encode())
         sup.stdin.close()
-    except OSError as exc:
+    except (OSError, ContainmentUnavailable) as exc:
         sup.kill()
         sup.wait()
         for fd in (out_r, err_r, st_r):
             os.close(fd)
         cgroup.remove()
-        shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
         raise ContainmentUnavailable(f"supervisor start failed: {exc}") from exc
-    return _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, scratch, report)
+    return _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, root, report)
 
 
-def _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, scratch, report) -> ContainedResult:
+def _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, root, report) -> ContainedResult:
     sel = selectors.DefaultSelector()
     bufs = {"stdout": bytearray(), "stderr": bytearray(), "status": bytearray(), "supervisor": bytearray()}
     caps = {"stdout": limits.max_stdout_bytes, "stderr": limits.max_stderr_bytes,
@@ -395,8 +536,7 @@ def _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, scratch, r
                     cancelled = True
                     terminate("cancelled")
             elif now - kill_at > CLEANUP_GRACE_SECONDS:
-                raise ContainmentError("sandbox output pipes still open after termination grace",
-                                       report)
+                raise ContainmentError("sandbox output pipes still open after termination grace", report)
             wait = 0.1 if kill_at is not None else min(0.1, max(0.0, deadline - now))
             for key, _ in sel.select(timeout=wait):
                 name = key.data
@@ -445,7 +585,7 @@ def _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, scratch, r
         report["events"] = events
         report["supervisor_stderr"] = bytes(bufs["supervisor"]).decode("utf-8", "replace")[-2000:]
         report["elapsed_seconds"] = round(time.monotonic() - start, 3)
-        _verify_cleanup(report, cgroup, scratch)
+        _verify_cleanup(report, cgroup, root)
 
     events = report["events"]
     unavailable = next((e for e in events if e.get("event") == "unavailable"), None)
@@ -462,14 +602,14 @@ def _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, scratch, r
                            cancelled, output_limit, report)
 
 
-def _verify_cleanup(report: dict, cgroup: _Cgroup, scratch: str) -> None:
+def _verify_cleanup(report: dict, cgroup: _Cgroup, root: str) -> None:
     started = next((e for e in report.get("events", []) if e.get("event") == "started"), {})
     pidns = started.get("pidns") if str(started.get("pidns", "")).startswith("pid:[") else None
     init_pid = started.get("init_host_pid")
     problems: list[str] = []
     scan: dict = {}
     for _ in range(100):  # the kernel finishes zapping the namespace asynchronously
-        scan = _host_scan(pidns, init_pid, None)
+        scan = _host_scan(pidns, init_pid)
         cg = cgroup.members()
         if not scan["pidns_members"] and not scan["init_alive"] and not cg:
             break
@@ -477,16 +617,17 @@ def _verify_cleanup(report: dict, cgroup: _Cgroup, scratch: str) -> None:
     else:
         problems.append(f"sandbox processes remain: {scan} cgroup={cgroup.members()}")
     scan["cgroup_members"] = cgroup.members()
+    report["cgroup_stats"] = cgroup.stats()
     cg_errors = cgroup.remove()
     if cg_errors:
         problems.append(f"cgroup not removed: {cg_errors}")
     try:
-        os.rmdir(scratch)  # the tmpfs lived only in the dead mount namespace
+        os.rmdir(root)  # the private root tmpfs lived only in the dead mount namespace
     except FileNotFoundError:
         pass
     except OSError as exc:
-        problems.append(f"scratch directory not empty/removable: {exc}")
-    scan["scratch_removed"] = not os.path.exists(scratch)
+        problems.append(f"sandbox root mountpoint not empty/removable: {exc}")
+    scan["scratch_removed"] = not os.path.exists(root)
     scan["pidns"] = pidns
     report["cleanup"] = {"verified": not problems, "problems": problems, **scan}
     if problems:
@@ -498,4 +639,4 @@ def sha256_bytes(data: bytes) -> str:
 
 
 __all__ = ["ContainedResult", "ContainmentError", "ContainmentLimits", "ContainmentUnavailable",
-           "probe", "run_contained"]
+           "REQUIRED_CGROUP_CONTROLLERS", "probe", "run_contained"]

@@ -224,15 +224,19 @@ def test_site8_repair_worker_whitelist(sandbox):
 
     # A real worker instance executes only the explicitly allowlisted probe.
     # Its PatchAuthority is not consulted by the test() path.
+    # PROC-TREE-01: the worker sandbox discards worktree writes and hides every other host path,
+    # so the child reports the environment it received on stdout instead of a dump file.
     worker = AgentRepairWorker(
         sandbox["tmp"],
         authority=object(),
-        allowed_test_commands=((sys.executable, sandbox["probe"], sandbox["dump"]),),
+        allowed_test_commands=((sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"),),
         timeout_seconds=30,
     )
     evidence = worker.test()
     assert evidence.status == "PASS", evidence
-    _assert_no_secrets(_read_dump(sandbox), "site8 AgentRepairWorker.test allowlist")
+    child_env = json.loads(evidence.details["results"][0]["stdout_tail"])
+    assert child_env.get("PATH"), "child environment was not observed"
+    _assert_no_secrets(child_env, "site8 AgentRepairWorker.test allowlist")
 
 
 # ---------------------------------------------------------------------------

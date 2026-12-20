@@ -210,7 +210,7 @@ def test_process_exhaustion_is_bounded(tmp_path):
         r = result.details["results"][0]
         forked = int(r["stdout_tail"].split()[-1])
         assert 0 < forked <= 32, forked
-        assert r["containment"]["process_limit_via"]
+        assert r["containment"]["enforcement"]["process_count"].startswith("cgroup_")
         assert _host_pids_with(marker) == []
     finally:
         _kill_marker(marker)
@@ -284,7 +284,7 @@ def test_scratch_disk_and_file_size_are_bounded(tmp_path):
     """
     result = _worker(tmp_path, code, timeout=30, scratch_bytes=4 << 20, file_size_bytes=2 << 20).test()
     assert result.status == "PASS", result.details["results"][0]["stderr_tail"]
-    assert (tmp_path / "big.bin").stat().st_size <= 2 << 20
+    assert not (tmp_path / "big.bin").exists(), "worktree write reached the host"
 
 
 # ---------------------------------------------------------------------------- residue
@@ -307,10 +307,10 @@ def test_no_workspace_residue_after_termination(tmp_path):
         scratch = r["stdout_tail"].strip().splitlines()[0]
         assert not os.path.exists(scratch), "scratch HOME left behind"
         assert r["containment"]["cleanup"]["scratch_removed"] is True
-        assert residue.exists()
-        before = residue.stat().st_size
+        # the writer appended to the worktree overlay only: nothing reaches the host worktree,
+        # during or after the run, and nothing keeps running
         time.sleep(1.0)
-        assert residue.stat().st_size == before, "a process kept writing to the workspace after test()"
+        assert not residue.exists(), "a sandboxed write reached the host worktree"
         assert _host_pids_with(marker) == []
     finally:
         _kill_marker(marker)
@@ -354,3 +354,202 @@ def test_fail_closed_on_non_linux(tmp_path, monkeypatch):
     with pytest.raises(WorkerContainmentError, match="sandbox unavailable"):
         worker.test()
     assert not marker.exists()
+
+
+# ---------------------------------------------------------------------------- F1/F4/F5: cgroup
+
+def _cg(result):
+    return result.details["results"][0]["containment"]
+
+
+def test_mandatory_cgroup_limits_are_read_back(tmp_path):
+    result = _worker(tmp_path, "print('ok')", timeout=30, memory_bytes=256 << 20, max_processes=40,
+                     cpu_quota_cores=0.5).test()
+    assert result.status == "PASS"
+    c = _cg(result)
+    assert c["cgroup"] in ("v1", "v2")
+    rb = c["cgroup_limits_readback"]
+    if c["cgroup"] == "v2":
+        assert rb["pids.max"] == "42" and rb["memory.max"] == str(256 << 20)
+        assert rb["cpu.max"].split()[0] == "50000"
+    else:
+        assert rb["pids.max"] == "42" and int(rb["memory.limit_in_bytes"]) == 256 << 20
+        assert rb["cpu.cfs_quota_us"] == "50000"
+    assert set(c["enforcement"]) >= {"aggregate_memory", "aggregate_cpu", "process_count", "filesystem",
+                                     "aggregate_disk", "network"}
+
+
+def test_aggregate_memory_is_bounded_across_processes(tmp_path):
+    """Each child stays far below its own RLIMIT_AS; together they exceed the cgroup limit."""
+    code = """
+        import os, time
+        kids = []
+        for _ in range(6):
+            pid = os.fork()
+            if pid == 0:
+                b = bytearray(48 << 20)
+                for i in range(0, len(b), 4096):
+                    b[i] = 1
+                time.sleep(30)
+                os._exit(0)
+            kids.append(pid)
+        killed = 0
+        for pid in kids:
+            _, st = os.waitpid(pid, 0)
+            killed += os.WIFSIGNALED(st) and os.WTERMSIG(st) == 9
+        print('oom_killed_children', killed, flush=True)
+    """
+    result = _worker(tmp_path, code, timeout=20, memory_bytes=128 << 20,
+                     address_space_bytes=1 << 30).test()
+    c = _cg(result)
+    stats = c["cgroup_stats"]
+    if c["cgroup"] == "v2":
+        oom = int(dict(ln.split() for ln in stats["memory.events"].splitlines()).get("oom_kill", 0))
+        peak = int(stats["memory.peak"])
+    else:
+        oom = int(stats["memory.oom_kill"] or 0)
+        peak = int(stats["memory.max_usage_in_bytes"])
+    assert oom >= 1, stats
+    assert peak <= 128 << 20, stats
+    assert c["cleanup"]["verified"] is True
+
+
+def test_aggregate_cpu_is_bounded_across_processes(tmp_path):
+    code = """
+        import os
+        for _ in range(3):
+            if os.fork() == 0:
+                break
+        while True:
+            pass
+    """
+    result = _worker(tmp_path, code, timeout=3, cpu_quota_cores=0.5).test()
+    c = _cg(result)
+    stats = c["cgroup_stats"]
+    if c["cgroup"] == "v2":
+        used = int(dict(ln.split() for ln in stats["cpu.stat"].splitlines())["usage_usec"]) / 1e6
+        throttled = int(dict(ln.split() for ln in stats["cpu.stat"].splitlines()).get("nr_throttled", 0))
+    else:
+        used = int(stats["cpuacct.usage_ns"]) / 1e9
+        throttled = int(dict(ln.split() for ln in stats["cpu.stat"].splitlines())["nr_throttled"])
+    elapsed = c["elapsed_seconds"]
+    assert throttled > 0, stats
+    # 4 spinning processes under a 0.5-core quota: total CPU ~0.5 * wall, never ~4 * wall
+    assert used <= 0.5 * elapsed * 1.5 + 0.2, (used, elapsed, stats)
+
+
+def test_refuses_when_a_mandatory_controller_is_missing(tmp_path, monkeypatch):
+    fake = tmp_path / "cg"
+    fake.mkdir()
+    (fake / "cgroup.subtree_control").write_text("memory pids\n")  # no cpu
+    marker = tmp_path / "ran"
+    worker = _worker(tmp_path, f"open({str(marker)!r}, 'w').write('ran')", timeout=30)
+    monkeypatch.setenv("AIOS_WORKER_CGROUP_V2_PARENT", str(fake))
+    with pytest.raises(WorkerContainmentError, match="mandatory controllers"):
+        worker.test()
+    assert not marker.exists()
+
+
+# ---------------------------------------------------------------------------- F2: filesystem
+
+def test_host_filesystem_outside_the_toolchain_is_unreachable(tmp_path):
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("synthetic-secret")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    work = tmp_path / "wt"
+    work.mkdir()
+    (work / "tracked.txt").write_text("base")
+    aios_home = os.path.expanduser("~")
+    code = f"""
+        import errno, os
+        assert open('tracked.txt').read() == 'base'          # worktree readable
+        for path in ({str(secret)!r}, {str(outside)!r}):
+            assert not os.path.exists(path), path              # host paths not in the sandbox
+        try:
+            open({str(outside / 'x')!r}, 'w')
+        except OSError:
+            pass
+        else:
+            raise SystemExit('wrote outside the sandbox')
+        for path in ('/usr/aios-probe', '/etc/aios-probe', '/aios-probe'):
+            try:
+                open(path, 'w')
+            except OSError as exc:
+                assert exc.errno in (errno.EROFS, errno.EACCES, errno.ENOENT), (path, exc)
+            else:
+                raise SystemExit('wrote to ' + path)
+        assert not os.path.exists({aios_home + '/.aios'!r})
+        assert not os.path.exists('/sys') and not os.path.exists('/run')
+        open('tracked.txt', 'w').write('changed in sandbox')
+        open('new-file.txt', 'w').write('x')
+        print('isolated')
+    """
+    result = _worker(work, code, timeout=30).test()
+    assert result.status == "PASS", result.details["results"][0]["stderr_tail"]
+    assert (work / "tracked.txt").read_text() == "base", "sandbox write reached the host worktree"
+    assert not (work / "new-file.txt").exists()
+    assert not (outside / "x").exists()
+
+
+def test_aggregate_worktree_writes_are_bounded(tmp_path):
+    code = """
+        import errno
+        try:
+            for i in range(64):  # 1 MiB files: under the per-file limit, over the overlay quota
+                with open(f'f{i}.bin', 'wb') as fh:
+                    fh.write(b'z' * (1 << 20))
+        except OSError as exc:
+            assert exc.errno in (errno.ENOSPC, errno.EDQUOT), exc
+            print('bounded at', i)
+        else:
+            raise SystemExit('worktree writes not bounded')
+    """
+    result = _worker(tmp_path, code, timeout=30, workspace_write_bytes=8 << 20).test()
+    assert result.status == "PASS", result.details["results"][0]["stderr_tail"]
+    assert not list(tmp_path.glob("f*.bin"))
+
+
+# ---------------------------------------------------------------------------- F3: network
+
+def _listener():
+    import socket
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    return srv, srv.getsockname()[1]
+
+
+def test_network_is_denied_by_default(tmp_path):
+    srv, port = _listener()
+    try:
+        code = f"""
+            import socket
+            names = sorted(n for _, n in socket.if_nameindex())
+            assert names == ['lo'], names
+            s = socket.socket()
+            s.settimeout(3)
+            try:
+                s.connect(('127.0.0.1', {port}))
+            except OSError:
+                print('host loopback unreachable')
+            else:
+                raise SystemExit('reached a host listener')
+        """
+        result = _worker(tmp_path, code, timeout=30).test()
+        assert result.status == "PASS", result.details["results"][0]["stderr_tail"]
+        assert result.details["results"][0]["containment"]["enforcement"]["network"] == "netns_loopback_only"
+    finally:
+        srv.close()
+
+
+def test_network_positive_control_when_explicitly_allowed(tmp_path):
+    srv, port = _listener()
+    try:
+        code = f"import socket\ns = socket.create_connection(('127.0.0.1', {port}), timeout=5)\nprint('connected')\n"
+        worker = AgentRepairWorker(str(tmp_path), object(), allowed_test_commands=((PY, "-c", code),),
+                                   timeout_seconds=30, allow_test_network=True)
+        result = worker.test()
+        assert result.status == "PASS", result.details["results"][0]["stderr_tail"]
+    finally:
+        srv.close()

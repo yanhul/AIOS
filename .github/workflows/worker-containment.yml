@@ -12,6 +12,9 @@ on:
       - core/agent_repair_worker.py
       - tests/test_worker_containment.py
       - scripts/repro_proc_tree_01.py
+      - scripts/worker_cgroup_scope.sh
+      - tests/test_git_helper_isolation.py
+      - tests/wip/test_audit_p0_secret_leakage.py
       - .github/workflows/worker-containment.yml
 
 permissions:
@@ -55,13 +58,26 @@ jobs:
           gradle-version: "8.10"
       - name: Install test dependencies
         run: python -m pip install --upgrade pytest PyYAML cryptography
-      - name: Runner environment
+      - name: Runner environment and user-namespace diagnosis (read-only; no policy change)
         run: |
           set +e
           uname -a; id; head -2 /etc/os-release; nproc; free -m | head -2
-          for k in kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces kernel.unprivileged_userns_clone kernel.yama.ptrace_scope; do sysctl "$k" 2>/dev/null || echo "$k=absent"; done
+          for k in kernel.apparmor_restrict_unprivileged_userns kernel.apparmor_restrict_unprivileged_unconfined user.max_user_namespaces kernel.unprivileged_userns_clone kernel.yama.ptrace_scope; do sysctl "$k" 2>/dev/null || echo "$k=absent"; done
+          echo "--- unshare probes"
+          unshare -U true; echo "unshare -U: rc=$?"
+          unshare -U sh -c 'echo "label: $(cat /proc/self/attr/current 2>&1)"; grep -E "^Cap(Eff|Prm)" /proc/self/status; echo deny > /proc/self/setgroups && echo "setgroups write: ok" || echo "setgroups write: denied"'
+          unshare -Ur id; echo "unshare -Ur: rc=$?"
+          unshare -Ur --pid --fork --mount-proc true; echo "unshare -Ur --pid: rc=$?"
+          echo "--- kernel audit records (journal, read-only)"
+          journalctl -k --no-pager -q 2>/dev/null | grep -i 'apparmor=' | grep -iE 'userns|capable' | tail -8
+          echo "--- AppArmor profiles that grant userns (names only)"
+          grep -lE '^\s*userns,' /etc/apparmor.d/* 2>/dev/null | head -20
+          echo "--- cgroup"
           cat /proc/self/cgroup; stat -fc %T /sys/fs/cgroup; cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null
-          python -c "import json; from core.worker_containment import probe; print(json.dumps(probe(), indent=1, default=str))"
+          ls -ld "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
+          systemctl --user is-system-running 2>&1 | head -2; echo "user manager rc=$?"
+          loginctl show-user "$(id -un)" -p Linger 2>&1 | head -1
+          python -c "import json; from core.worker_containment import probe; print(json.dumps(probe(), indent=1, default=str)[:3000])"
           true
       - name: Reproducer on the unfixed base 7741e6f (violations expected)
         run: |
@@ -70,9 +86,18 @@ jobs:
           (cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$RUNNER_TEMP/base") | tee "$RUNNER_TEMP/repro_before.json"; echo "before rc=${PIPESTATUS[0]}"
       - name: Reproducer on this head (must report no violation)
         run: (cd /tmp && python -I "$RUNNER_TEMP/repro.py" "$GITHUB_WORKSPACE")
-      - name: Targeted containment tests
+      - name: Targeted containment tests (as the runner provides them)
         if: ${{ !cancelled() }}
         run: python -m pytest -q -p no:cacheprovider -rA tests/test_worker_containment.py tests/test_v4_open_residuals.py tests/test_agent_repair_worker.py
+      - name: Targeted containment tests inside an unprivileged delegated user scope (if the runner has a user manager)
+        if: ${{ !cancelled() }}
+        run: |
+          if systemctl --user is-system-running >/dev/null 2>&1 || [ "$(systemctl --user is-system-running 2>/dev/null)" = degraded ]; then
+            systemd-run --user --scope -p Delegate=yes --quiet -- scripts/worker_cgroup_scope.sh \
+              python -m pytest -q -p no:cacheprovider -rA tests/test_worker_containment.py tests/test_v4_open_residuals.py tests/test_agent_repair_worker.py
+          else
+            echo "NOT_RUN: no systemd user manager for $(id -un); no delegated cgroup v2 without a host change"
+          fi
       - name: Six-layer boundary gate (strict)
         if: ${{ !cancelled() }}
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
