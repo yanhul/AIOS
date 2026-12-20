@@ -504,6 +504,9 @@ def run_contained(
     if not os.path.isdir(workdir) or workdir == "/" or any(c in workdir for c in _UNSAFE_PATH_CHARS):
         raise ContainmentUnavailable(f"worktree path cannot be overlaid safely: {workdir!r}")
     cpu = limits.cpu_seconds or max(1, int(limits.wall_seconds + 0.999))
+    # Filesystem policy first: it needs no kernel state and refuses before anything is created.
+    skipped: list[str] = []
+    readonly = _readonly_paths(command, env, extra_readonly_paths, skipped)
     tag = f"aios-worker-{os.getpid()}-{os.urandom(6).hex()}"
     cgroup = _Cgroup()
     try:
@@ -522,13 +525,6 @@ def run_contained(
     run_env = dict(env)
     for key in ("HOME", "TMPDIR", "TMP", "TEMP"):
         run_env[key] = home
-    skipped: list[str] = []
-    try:
-        readonly = _readonly_paths(command, run_env, extra_readonly_paths, skipped)
-    except ContainmentUnavailable:
-        cgroup.remove()
-        shutil.rmtree(root, ignore_errors=True)
-        raise
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
     st_r, st_w = os.pipe()
