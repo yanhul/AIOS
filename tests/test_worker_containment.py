@@ -368,6 +368,7 @@ def test_mandatory_cgroup_limits_are_read_back(tmp_path):
     assert result.status == "PASS"
     c = _cg(result)
     assert c["cgroup"] in ("v1", "v2")
+    assert c["enforcement"]["aggregate_cpu"].startswith("cgroup_"), "aggregate CPU quota NOT enforced"
     rb = c["cgroup_limits_readback"]
     if c["cgroup"] == "v2":
         assert rb["pids.max"] == "42" and rb["memory.max"] == str(256 << 20)
@@ -412,6 +413,8 @@ def test_aggregate_memory_is_bounded_across_processes(tmp_path):
     assert oom >= 1, stats
     assert peak <= 128 << 20, stats
     assert c["cleanup"]["verified"] is True
+    # v2 (memory.oom.group): the whole tree is killed; v1: the offending children are killed
+    assert result.details["results"][0]["outcome"] in ("memory_limit_oom_kill", "0", "timeout")
 
 
 def test_aggregate_cpu_is_bounded_across_processes(tmp_path):
@@ -425,6 +428,7 @@ def test_aggregate_cpu_is_bounded_across_processes(tmp_path):
     """
     result = _worker(tmp_path, code, timeout=3, cpu_quota_cores=0.5).test()
     c = _cg(result)
+    assert c["enforcement"]["aggregate_cpu"].startswith("cgroup_"), "aggregate CPU quota NOT enforced"
     stats = c["cgroup_stats"]
     if c["cgroup"] == "v2":
         used = int(dict(ln.split() for ln in stats["cpu.stat"].splitlines())["usage_usec"]) / 1e6
@@ -438,13 +442,19 @@ def test_aggregate_cpu_is_bounded_across_processes(tmp_path):
     assert used <= 0.5 * elapsed * 1.5 + 0.2, (used, elapsed, stats)
 
 
-def test_refuses_when_a_mandatory_controller_is_missing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("listed, waiver", [("memory cpu", "1"), ("pids cpu", "1"), ("memory pids", None)])
+def test_refuses_when_a_mandatory_controller_is_missing(tmp_path, monkeypatch, listed, waiver):
+    """memory and pids can never be waived; cpu is mandatory unless the operator waiver is set."""
     fake = tmp_path / "cg"
     fake.mkdir()
-    (fake / "cgroup.subtree_control").write_text("memory pids\n")  # no cpu
+    (fake / "cgroup.subtree_control").write_text(listed + "\n")
     marker = tmp_path / "ran"
     worker = _worker(tmp_path, f"open({str(marker)!r}, 'w').write('ran')", timeout=30)
     monkeypatch.setenv("AIOS_WORKER_CGROUP_V2_PARENT", str(fake))
+    if waiver:
+        monkeypatch.setenv("AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA", waiver)
+    else:
+        monkeypatch.delenv("AIOS_WORKER_ALLOW_MISSING_CPU_QUOTA", raising=False)
     with pytest.raises(WorkerContainmentError, match="mandatory controllers"):
         worker.test()
     assert not marker.exists()

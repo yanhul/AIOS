@@ -122,10 +122,11 @@ class ContainedResult:
     cancelled: bool = False
     output_limit: str | None = None
     report: dict = field(default_factory=dict)
+    oom_killed: bool = False
 
     @property
     def terminated_early(self) -> bool:
-        return self.timed_out or self.cancelled or self.output_limit is not None
+        return self.timed_out or self.cancelled or self.output_limit is not None or self.oom_killed
 
 
 # --------------------------------------------------------------------------- cgroups
@@ -641,11 +642,29 @@ def _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, root, repo
     exit_event = next((e for e in events if e.get("event") == "exit"), None)
     if exit_event is not None and exit_event.get("remaining"):
         raise ContainmentError("sandbox init reported surviving members", report)
+    oom_killed = False
     if exit_event is None and kill_at is None:
-        raise ContainmentError("sandbox ended without an exit report", report)
+        # memory.oom.group: the kernel killed the whole cgroup (supervisor and init included)
+        # when the aggregate limit was hit. Cleanup was verified above; anything else is an error.
+        if _oom_kills(report.get("cgroup_stats", {})) > 0:
+            oom_killed = True
+            report["terminated_by"] = "cgroup_oom_group_kill"
+        else:
+            raise ContainmentError("sandbox ended without an exit report", report)
     returncode = None if (exit_event is None or kill_at is not None) else int(exit_event["returncode"])
     return ContainedResult(returncode, bytes(bufs["stdout"]), bytes(bufs["stderr"]), timed_out,
-                           cancelled, output_limit, report)
+                           cancelled, output_limit, report, oom_killed)
+
+
+def _oom_kills(stats: Mapping[str, object]) -> int:
+    events = stats.get("memory.events")
+    if isinstance(events, str):
+        table = dict(ln.split() for ln in events.splitlines() if len(ln.split()) == 2)
+        return int(table.get("oom_kill", 0)) + int(table.get("oom_group_kill", 0))
+    try:
+        return int(stats.get("memory.oom_kill") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _verify_cleanup(report: dict, cgroup: _Cgroup, root: str) -> None:

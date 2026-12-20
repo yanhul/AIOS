@@ -290,7 +290,8 @@ class AgentRepairWorker:
             stdout = run.stdout.decode("utf-8", "replace")
             stderr = run.stderr.decode("utf-8", "replace")
             outcome = ("cancelled" if run.cancelled else "timeout" if run.timed_out else
-                       f"{run.output_limit}_limit" if run.output_limit else str(run.returncode))
+                       f"{run.output_limit}_limit" if run.output_limit else
+                       "memory_limit_oom_kill" if run.oom_killed else str(run.returncode))
             results.append({"command": list(command), "returncode": run.returncode, "outcome": outcome,
                             "stdout_sha256": sha256_bytes(run.stdout),
                             "stderr_sha256": sha256_bytes(run.stderr),
