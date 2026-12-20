@@ -1045,3 +1045,41 @@ def test_no_owner_free_identity_refuses_to_start(tmp_path, monkeypatch):
     monkeypatch.setattr(wc, "_subordinate_range", lambda table, uid: None)
     with pytest.raises(wc.ContainmentUnavailable, match="no worker identity that owns nothing"):
         _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
+
+
+def test_worktree_symlinks_are_copied_as_links_not_followed(tmp_path):
+    """A repository may hold symlinks. The worktree snapshot copies them as links (resolved later
+    inside the sandbox), so a link to a private host file never copies its content."""
+    from core.worker_containment import ContainmentLimits, run_contained
+    ro = _ro_tree(tmp_path)
+    marker = "aios-secret-" + uuid.uuid4().hex
+    outside = tmp_path / "outside-secret"  # not bound at all
+    _write_secret(outside, marker)
+    inside = ro / "bound-secret"  # bound read-only, private
+    _write_secret(inside, marker)
+    work = tmp_path / "wt"
+    work.mkdir()
+    (work / "to-outside").symlink_to(outside)
+    (work / "to-bound").symlink_to(inside)
+    (work / "nested").mkdir()
+    (work / "nested" / "up").symlink_to("../to-bound")
+    targets = [str(work / "to-outside"), str(work / "to-bound"), str(work / "nested" / "up")]
+    argv = [PY, "-c", _PROBE, marker[:13] + marker[13:], json.dumps(targets + [str(ro / "pub.txt")])]
+    res = run_contained(argv, cwd=work, env={"PATH": "/usr/bin:/bin"},
+                        limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(ro)])
+    assert res.returncode == 0, res.stderr.decode()[-2000:]
+    assert marker.encode() not in res.stdout + res.stderr
+    reads = json.loads(res.stdout.decode().strip().splitlines()[-1])["reads"]
+    assert reads[targets[0]] == "FileNotFoundError", reads
+    # the bound secret existed at scan time, so it is masked (empty) as well as unreadable
+    assert reads[targets[1]] in ("PermissionError", "empty") and reads[targets[2]] == reads[targets[1]], reads
+
+
+def test_worktree_with_a_special_file_refuses_to_start(tmp_path):
+    from core.worker_containment import ContainmentLimits, ContainmentUnavailable, run_contained
+    work = tmp_path / "wt"
+    work.mkdir()
+    os.mkfifo(work / "fifo")
+    with pytest.raises(ContainmentUnavailable, match="special file in worktree"):
+        run_contained([PY, "-c", "print(1)"], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                      limits=ContainmentLimits(wall_seconds=30))
