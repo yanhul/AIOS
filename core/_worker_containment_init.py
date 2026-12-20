@@ -27,12 +27,14 @@ Process layout (host view)::
   no_new_privs) and cannot address the supervisor or any host process.
 """
 import ctypes
+import errno
 import json
 import os
 import platform
 import resource
 import signal
 import socket
+import stat as st_mod
 import struct
 import sys
 
@@ -186,10 +188,7 @@ def _mounts_under(prefix):
 def _remount_readonly(target):
     """Make every mount at/below ``target`` read-only, nosuid, nodev, keeping locked flags."""
     for mp in _mounts_under(target):
-        try:
-            current = os.statvfs(mp).f_flag
-        except OSError:
-            continue
+        current = os.statvfs(mp).f_flag  # an unreadable mount refuses (never left writable)
         flags = MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV
         for st, ms in _ST_TO_MS:
             if current & st:
@@ -201,26 +200,232 @@ def _mkdirs(path, mode=0o755):
     os.makedirs(path, mode=mode, exist_ok=True)
 
 
-def _bind_readonly(root, host_path):
-    dest = root + host_path
-    if os.path.islink(host_path):
-        _mkdirs(os.path.dirname(dest))
-        if not os.path.lexists(dest):
-            os.symlink(os.readlink(host_path), dest)
+# ------------------------------------------------- read-only paths: pin, check, scan, bind
+#
+# Every read-only path is resolved here, inside the sandbox's own (private) mount namespace,
+# one component at a time with O_PATH|O_NOFOLLOW: no symlink is ever followed and nothing is
+# resolved twice. The resulting descriptor is the only handle used afterwards: the ancestor
+# check, the private-entry scan (openat from it) and the bind mount (source /proc/self/fd/N)
+# all act on the same object, so renaming, replacing or symlinking any path component after
+# it was pinned changes nothing in the sandbox. Mounts made on the host after the unshare do
+# not propagate (rprivate), so the mount topology seen by the scan is the one bound.
+
+_O_PIN = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+_O_DIRFD = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_ACL_USER, _ACL_GROUP = 0x02, 0x08
+
+
+def _acl_names(fd, ns_id):
+    """True if a POSIX ACL (access or default) of the object behind ``fd`` names ``ns_id``.
+
+    Inside the user namespace the kernel reports ACL ids in this namespace's view, so the
+    worker's host id appears as its namespace id."""
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            raw = os.getxattr(f"/proc/self/fd/{fd}", attr)
+        except OSError as exc:
+            if exc.errno in (errno.ENODATA, errno.EOPNOTSUPP, errno.ENOTSUP):
+                continue
+            raise
+        if len(raw) < 4 or (len(raw) - 4) % 8:
+            raise OSError(0, f"malformed {attr}")
+        for off in range(4, len(raw), 8):
+            tag, _perm, ident = struct.unpack_from("<HHI", raw, off)
+            if tag in (_ACL_USER, _ACL_GROUP) and ident == ns_id:
+                return True
+    return False
+
+
+def _worker_may_search(fd, st, path, worker):
+    """Search permission of a host directory for the worker: it owns nothing, has no group and
+    no capability, so only the "other" class can apply. An object that names the worker id
+    (owner, group or ACL entry) refuses the run instead of being judged."""
+    if st.st_uid == worker or st.st_gid == worker or _acl_names(fd, worker):
+        raise OSError(0, f"{path} names the worker identity (owner, group or ACL)")
+    return bool(st.st_mode & 0o001)
+
+
+def _pin(path, worker):
+    """Resolve ``path`` without following symlinks, checking every ancestor for the worker.
+
+    Returns (kind, walked, value, st, ancestors): kind "object" (value = O_PATH fd), "link"
+    (value = link text; the link is reproduced, never followed), "unreachable" (an ancestor
+    the worker cannot search on the host) or "missing". Any other error propagates (refuse).
+    """
+    comps = [c for c in path.split("/") if c]
+    fd = os.open("/", _O_PIN | os.O_DIRECTORY)
+    st = os.fstat(fd)
+    walked = ""
+    ancestors = []
+    try:
+        for i, comp in enumerate(comps):
+            here = walked or "/"
+            if not st_mod.S_ISDIR(st.st_mode):
+                return ("missing", here, None, None, ancestors)
+            if not _worker_may_search(fd, st, here, worker):
+                return ("unreachable", here, None, None, ancestors)
+            ancestors.append((walked, st.st_mode))
+            try:
+                nfd = os.open(comp, _O_PIN, dir_fd=fd)
+            except (FileNotFoundError, NotADirectoryError):
+                return ("missing", walked + "/" + comp, None, None, ancestors)
+            nst = os.fstat(nfd)
+            walked += "/" + comp
+            if st_mod.S_ISLNK(nst.st_mode):
+                os.close(nfd)
+                return ("link", walked, os.readlink(comp, dir_fd=fd), nst, ancestors)
+            os.close(fd)
+            fd, st = nfd, nst
+        result = ("object", walked, fd, st, ancestors)
+        fd = -1
+        return result
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _scan_private(fd, st, base, masks, limit, depth=0):
+    """Entries under the pinned object that are not world-readable (defence in depth: the
+    worker identity is the primary barrier). Every error propagates and refuses the run."""
+    def add(path, kind):
+        masks.append({"path": path, "kind": kind})
+        if len(masks) > limit:
+            raise OSError(0, f"more than {limit} private entries under the read-only paths")
+
+    if depth > _MAX_DEPTH:
+        raise OSError(0, f"read-only tree nested too deeply at {base}")
+    if not st_mod.S_ISDIR(st.st_mode):
+        if not st.st_mode & 0o004:
+            add(base, "file")
         return
-    if os.path.isdir(host_path):
-        _mkdirs(dest)
-    else:
-        _mkdirs(os.path.dirname(dest))
-        if not os.path.exists(dest):
+    if (st.st_mode & 0o005) != 0o005:
+        add(base, "dir")
+        return
+    dfd = os.open(".", _O_DIRFD, dir_fd=fd)
+    try:
+        if (os.fstat(dfd).st_dev, os.fstat(dfd).st_ino) != (st.st_dev, st.st_ino):
+            raise OSError(0, f"read-only directory changed while scanning: {base}")
+        with os.scandir(dfd) as it:
+            names = [e.name for e in it]
+        for name in names:
+            path = base + "/" + name if base != "/" else "/" + name
+            est = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            if st_mod.S_ISLNK(est.st_mode):
+                continue
+            if st_mod.S_ISDIR(est.st_mode) and (est.st_mode & 0o005) == 0o005:
+                cfd = os.open(name, _O_PIN | os.O_DIRECTORY, dir_fd=dfd)
+                try:
+                    cst = os.fstat(cfd)
+                    if (cst.st_dev, cst.st_ino) != (est.st_dev, est.st_ino):
+                        raise OSError(0, f"read-only directory changed while scanning: {path}")
+                    _scan_private(cfd, cst, path, masks, limit, depth + 1)
+                finally:
+                    os.close(cfd)
+            elif st_mod.S_ISDIR(est.st_mode):
+                add(path, "dir")
+            elif not est.st_mode & 0o004:
+                add(path, "file")
+    finally:
+        os.close(dfd)
+
+
+def _within(path, base):
+    return path == base or path.startswith(base.rstrip("/") + "/")
+
+
+def _denied_inside(fd, walked, denied):
+    """Denied paths that exist inside the pinned object (looked up from its fd, no symlinks)."""
+    found = []
+    for d in denied:
+        if d == walked or not _within(d, walked):
+            continue
+        cur = os.dup(fd)
+        try:
+            for comp in [c for c in d[len(walked):].split("/") if c]:
+                try:
+                    nxt = os.open(comp, _O_PIN, dir_fd=cur)
+                except (FileNotFoundError, NotADirectoryError):
+                    break
+                os.close(cur)
+                cur = nxt
+            else:
+                found.append(d)
+        finally:
+            os.close(cur)
+    return found
+
+
+def _pin_readonly(cfg):
+    """Pin, check and scan every read-only path. Returns (plan, masks, summary)."""
+    worker = int(cfg["identity"]["uid"])
+    denied = cfg["denied"]
+    plan, masks = [], []
+    summary = {"bound": [], "links": [], "unreachable": [], "missing": [], "denied_skipped": []}
+    for path in cfg["readonly_paths"]:
+        kind, walked, value, st, ancestors = _pin(path, worker)
+        if kind in ("unreachable", "missing"):
+            summary[kind].append(path)
+            continue
+        if any(_within(walked, d) for d in denied):
+            summary["denied_skipped"].append(walked)
+            if kind == "object":
+                os.close(value)
+            continue
+        if kind == "link":
+            plan.append(("link", walked, value, ancestors))
+            summary["links"].append(walked)
+            continue
+        exposed = _denied_inside(value, walked, denied)
+        if exposed:
+            os.close(value)
+            raise OSError(0, f"read-only path {walked} would expose protected paths {exposed}")
+        _scan_private(value, st, walked, masks, int(cfg["max_masks"]))
+        plan.append(("object", walked, value, ancestors))
+        summary["bound"].append(walked)
+    for m in masks:
+        if any(c in m["path"] for c in ("\n", "\x00")):
+            raise OSError(0, f"cannot mask a path with control characters: {m['path']!r}")
+    return plan, masks, summary
+
+
+def _after_pin(cfg, plan, masks):
+    """Seam between pinning and binding (tests substitute a pause here). Does nothing."""
+
+
+def _make_ancestors(root, ancestors):
+    """Recreate the host ancestors inside the sandbox root with the host's "other" bits."""
+    for prefix, mode in ancestors:
+        if not prefix:
+            continue
+        d = root + prefix
+        if not os.path.lexists(d):
+            os.mkdir(d, 0o700)
+            os.chmod(d, 0o700 | (mode & 0o007))
+        elif os.path.islink(d) or not os.path.isdir(d):
+            raise OSError(0, f"sandbox path {prefix} is not a directory")
+
+
+def _bind_pinned(root, entry):
+    kind, walked, value, ancestors = entry
+    _make_ancestors(root, ancestors)
+    dest = root + walked
+    if os.path.realpath(os.path.dirname(dest)) != os.path.dirname(dest):
+        raise OSError(0, f"sandbox path for {walked} crosses a symlink")
+    if kind == "link":
+        if not os.path.lexists(dest):
+            os.symlink(value, dest)
+        return
+    try:
+        if st_mod.S_ISDIR(os.fstat(value).st_mode):
+            os.makedirs(dest, mode=0o755, exist_ok=True)
+        elif not os.path.exists(dest):
             open(dest, "w").close()
-    # Mount at the resolved place inside the new root (a symlink in the new root, such as
-    # /lib -> usr/lib, must neither escape it nor hide the mount from the read-only pass).
-    real = os.path.realpath(dest)
-    if real != root and not real.startswith(root + "/"):
-        raise OSError(0, f"bind target escapes the sandbox root: {host_path} -> {real}")
-    _mount(host_path, real, None, MS_BIND | MS_REC)
-    _remount_readonly(real)
+        if os.path.realpath(dest) != dest:
+            raise OSError(0, f"sandbox path for {walked} crosses a symlink")
+        _mount(f"/proc/self/fd/{value}", dest, None, MS_BIND | MS_REC)  # the pinned object
+        _remount_readonly(dest)
+    finally:
+        os.close(value)
 
 
 _O_SRC = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
@@ -232,7 +437,6 @@ def _copy_worktree(src, dst, owner):
     followed (copied as a link, resolved later inside the sandbox), anything but a regular file,
     directory or symlink refuses. Modes keep their rwx bits (owner gets rw/rwx), setuid/setgid
     and sticky bits are dropped, and everything is owned by the worker id."""
-    import stat as st_mod
     top = os.open(src, _O_SRC | os.O_DIRECTORY)
     try:
         st = os.fstat(top)
@@ -244,7 +448,6 @@ def _copy_worktree(src, dst, owner):
 
 
 def _copy_dir(dfd, dst, owner, depth):
-    import stat as st_mod
     if depth > _MAX_DEPTH:
         raise OSError(0, "worktree nested too deeply")
     with os.scandir(dfd) as it:
@@ -286,24 +489,27 @@ def _copy_dir(dfd, dst, owner, depth):
             os.close(fd)
 
 
-def _build_root(cfg):
+def _build_root(cfg, status):
     lim = cfg["limits"]
     root = cfg["root"]
+    plan, masks, summary = _pin_readonly(cfg)
+    status.emit(event="readonly", masks=len(masks), **summary)
+    _after_pin(cfg, plan, masks)
     _mount("tmpfs", root, "tmpfs", MS_NOSUID | MS_NODEV, f"size={int(lim['rootfs_bytes'])},mode=0755")
     # bounded /tmp holding HOME/TMPDIR; mounted first so read-only binds below /tmp sit on it
     _mkdirs(root + "/tmp")
     _mount("tmpfs", root + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV,
            f"size={int(lim['scratch_bytes'])},nr_inodes={int(lim['scratch_inodes'])},mode=1777")
     worker = int(cfg["identity"]["uid"])
-    for path in cfg["readonly_paths"]:
-        if os.path.lexists(path):
-            _bind_readonly(root, path)
-    # Mask every entry the parent found not world-readable (see _private_entries).
+    root = os.path.realpath(root)
+    for entry in plan:
+        _bind_pinned(root, entry)
+    # Mask every entry found not world-readable when pinned (defence in depth).
     empty = root + "/.aios-masked"
     with open(empty, "w"):
         pass
     os.chmod(empty, 0o444)
-    for mask in cfg.get("masks", []):
+    for mask in masks:
         target = os.path.realpath(root + mask["path"])
         if target != root and not target.startswith(root + "/"):
             raise OSError(0, f"mask target escapes the sandbox root: {mask['path']}")
@@ -382,7 +588,7 @@ def _init_main(cfg, status):
     _mount(None, "/", None, MS_REC | MS_PRIVATE)
     if netns:
         _loopback_up()
-    _build_root(cfg)
+    _build_root(cfg, status)
     visible = sorted(int(d) for d in os.listdir("/proc") if d.isdigit())
     if visible != [1]:
         raise RuntimeError(f"fresh /proc shows foreign processes: {visible[:8]}")

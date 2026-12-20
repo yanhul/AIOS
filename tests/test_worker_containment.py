@@ -726,15 +726,15 @@ def test_refuses_a_path_that_would_expose_secrets(tmp_path, monkeypatch):
     assert not ran.exists()
 
 
-def test_private_files_in_toolchain_paths_are_masked(tmp_path, monkeypatch):
+def test_private_files_in_toolchain_paths_are_masked(tmp_path, monkeypatch, open_base):
     """Synthetic 0600/0640 files and a 0700 directory planted in every kind of read-only path:
     a PATH directory, an extra read-only path, the Python prefix (when writable) and, as host
     root, /usr. The sandbox runs with the host UID, so owner/group permission would let it read
     them; they must be masked. Runs as host root and as an unprivileged UID."""
     from core.worker_containment import ContainmentLimits, run_contained
     marker = "aios-secret-" + uuid.uuid4().hex
-    tool_bin = tmp_path / "toolbin"
-    extra = tmp_path / "extra-ro"
+    tool_bin = open_base / "toolbin"  # read-only paths must be reachable on the host (R5-1)
+    extra = open_base / "extra-ro"
     tool_bin.mkdir()
     extra.mkdir()
     (tool_bin / "public-tool").write_text("#!/bin/sh\necho public\n")
@@ -804,17 +804,37 @@ def test_private_files_in_toolchain_paths_are_masked(tmp_path, monkeypatch):
                 pass
 
 
-# ------------------------------------------------------- round 5: scan-to-mount (TOCTOU) boundary
+# ------------------------------------------------ rounds 5-6: filesystem exposure boundary
 #
-# The scan (_private_entries) runs in the parent; the read-only binds are made later by the
-# sandbox init and stay live views of the host tree for the whole run. These tests mutate the
-# tree *after* the scan has returned (by wrapping _private_entries, i.e. exactly between scan
-# and mount) or while the command runs, and then try to read the planted secret from inside.
-# The secret is owned by the caller (host root, or the unprivileged test UID), so the caller's
-# own owner permission would expose it if the command still ran as the caller.
+# Read-only paths are pinned, checked, scanned and bound by the sandbox init (see
+# core/_worker_containment_init.py: _pin_readonly / _bind_pinned). Tests that need to act
+# between pinning and binding run a copy of the init script whose no-op seam _after_pin
+# pauses: it writes the mask list and a "pinned" flag, then waits for "release". Nothing else
+# in the copy differs from the production script.
+#
+# Read-only fixtures live in a world-traversable directory: a path below a directory the
+# worker could not search on the host is not bound at all (R5-1).
 
-def _ro_tree(tmp_path):
-    ro = tmp_path / "ro-tree"
+import shutil  # noqa: E402
+import struct  # noqa: E402
+
+
+@pytest.fixture
+def open_base():
+    base = Path(f"/tmp/aios-ro-{uuid.uuid4().hex[:12]}")
+    base.mkdir(mode=0o755)
+    base.chmod(0o755)
+    yield base
+    for dirpath, dirnames, _ in os.walk(base):
+        for d in dirnames:
+            p = os.path.join(dirpath, d)
+            if not os.path.islink(p):
+                os.chmod(p, 0o700)
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def _ro_tree(base):
+    ro = base / "ro-tree"
     (ro / "sub").mkdir(parents=True)
     ro.chmod(0o755)
     (ro / "sub").chmod(0o755)
@@ -832,6 +852,12 @@ def _write_secret(path: Path, marker: str, mode: int = 0o600) -> None:
     os.chmod(path, mode)
 
 
+def _mkdir(path: Path, mode: int) -> Path:
+    path.mkdir()
+    path.chmod(mode)
+    return path
+
+
 _PROBE = """
 import json, os, sys
 needle = sys.argv[1]
@@ -846,7 +872,7 @@ out = {}
 for path in targets:
     try:
         data = open(path, "rb").read()
-        out[path] = "LEAK" if needle.encode() in data else ("empty" if not data else "other")
+        out[path] = "LEAK" if needle.encode() in data else ("empty" if not data else "other:" + data[:40].decode("latin-1"))
     except OSError as exc:
         out[path] = type(exc).__name__
 with open("/proc/self/status") as fh:
@@ -857,38 +883,100 @@ print(json.dumps({"reads": out, "ident": ident}))
 """
 
 
-def _probe(ro, marker, targets, public, wait_for="", **kw):
+def _run_probe(base, marker, targets, extra, wait_for=""):
     from core.worker_containment import ContainmentLimits, run_contained
-    work = ro.parent / "wt"
+    work = base / "wt"
     work.mkdir(exist_ok=True)
-    argv = [PY, "-c", _PROBE, marker[:13] + marker[13:], json.dumps(targets + [public])]
+    argv = [PY, "-c", _PROBE, marker[:13] + marker[13:], json.dumps([str(t) for t in targets])]
     if wait_for:
-        argv.append(wait_for)
+        argv.append(str(wait_for))
     res = run_contained(argv, cwd=work, env={"PATH": "/usr/bin:/bin"},
-                        limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(ro)], **kw)
+                        limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(e) for e in extra])
     assert res.returncode == 0, res.stderr.decode()[-2000:]
     assert marker.encode() not in res.stdout + res.stderr
-    data = json.loads(res.stdout.decode().strip().splitlines()[-1])
-    assert data["reads"][public] == "other", f"positive control: {public} must be readable: {data}"
+    return res, json.loads(res.stdout.decode().strip().splitlines()[-1])
+
+
+def _probe(ro, marker, targets, public, wait_for=""):
+    """Reads ``targets`` (must stay unreadable) and ``public`` (positive control) inside."""
+    res, data = _run_probe(ro.parent, marker, targets + [public], [ro], wait_for)
+    assert data["reads"][str(public)].startswith("other"), f"positive control {public}: {data}"
     leaks = {p: r for p, r in data["reads"].items() if r == "LEAK"}
     assert not leaks, leaks
     for path in targets:
-        assert data["reads"][path] in ("PermissionError", "FileNotFoundError", "empty"), data["reads"]
+        assert data["reads"][str(path)] in ("PermissionError", "FileNotFoundError", "empty"), data["reads"]
     return res, data
 
+
+def _paused_init(tmp_path, monkeypatch, fault: str = "", pin_fault: str = ""):
+    """Run a copy of the init script whose _after_pin seam pauses (and optionally a scan that
+    fails at path ``fault``). Returns the hook directory."""
+    import core.worker_containment as wc
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    src = Path(wc._INIT_SCRIPT).read_text()
+    seam = 'def _after_pin(cfg, plan, masks):\n    """Seam between pinning and binding (tests substitute a pause here). Does nothing."""\n'
+    assert src.count(seam) == 1
+    pause = (seam + f"    import time\n    hook = {str(hook)!r}\n"
+             "    with open(hook + '/masks.json', 'w') as fh:\n"
+             "        json.dump([m['path'] for m in masks], fh)\n"
+             "    open(hook + '/pinned', 'w').close()\n"
+             "    end = time.time() + 60\n"
+             "    while not os.path.exists(hook + '/release') and time.time() < end:\n"
+             "        time.sleep(0.02)\n")
+    src = src.replace(seam, pause)
+    if fault:
+        scan = '    dfd = os.open(".", _O_DIRFD, dir_fd=fd)\n'
+        assert src.count(scan) == 1
+        src = src.replace(scan, f"    if base == {fault!r}:\n        raise PermissionError(13, 'injected scan failure', base)\n" + scan)
+    if pin_fault:
+        pin = '                nfd = os.open(comp, _O_PIN, dir_fd=fd)\n'
+        assert src.count(pin) == 1
+        src = src.replace(pin, f"                if comp == {pin_fault!r}:\n"
+                               "                    raise PermissionError(13, 'injected pin failure', comp)\n" + pin)
+    copy = tmp_path / "init_copy.py"
+    copy.write_text(src)
+    monkeypatch.setattr(wc, "_INIT_SCRIPT", copy)
+    return hook
+
+
+def _between_pin_and_bind(hook, run, mutate):
+    """Start ``run`` in a thread, apply ``mutate`` while the init is paused, return run()'s value."""
+    box = {}
+
+    def target():
+        try:
+            box["value"] = run()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    t = threading.Thread(target=target)
+    t.start()
+    try:
+        end = time.time() + 60
+        while not (hook / "pinned").exists() and t.is_alive() and time.time() < end:
+            time.sleep(0.02)
+        assert (hook / "pinned").exists(), f"init never paused: {box}"
+        mutate()
+    finally:
+        (hook / "release").touch()
+        t.join(120)
+    if "error" in box:
+        raise box["error"]
+    return box["value"], json.loads((hook / "masks.json").read_text())
+
+
+# --- round 5: mutation between scan and bind (the worker identity keeps new private data out)
 
 TOCTOU_CASES = ["create_after_scan", "replace_after_scan", "dir_insertion", "symlink_to_private_file",
                 "symlink_to_private_dir", "hardlink_to_private_inode", "group_readable_after_scan"]
 
 
 @pytest.mark.parametrize("case", TOCTOU_CASES)
-def test_mutation_between_scan_and_mount_cannot_expose_a_secret(tmp_path, monkeypatch, case):
-    import core.worker_containment as wc
-    ro = _ro_tree(tmp_path)
+def test_mutation_between_scan_and_mount_cannot_expose_a_secret(tmp_path, monkeypatch, open_base, case):
+    ro = _ro_tree(open_base)
     marker = "aios-secret-" + uuid.uuid4().hex
     cleanup: list[Path] = []
-    scanned: dict = {}
-
     usr_lib = Path("/usr/lib")
     usr_secret = usr_lib / f"aios-late-{uuid.uuid4().hex[:8]}"
     groups = list(dict.fromkeys(os.getgroups() + [os.getgid()]))
@@ -911,21 +999,19 @@ def test_mutation_between_scan_and_mount_cannot_expose_a_secret(tmp_path, monkey
                 cleanup.append(usr_secret)
         elif case == "replace_after_scan":
             _write_secret(ro / ".swap", marker)
-            os.replace(ro / ".swap", ro / "pub.txt")  # pub.txt was public when scanned
+            os.replace(ro / ".swap", ro / "pub.txt")  # same directory inode, new file inode
         elif case == "dir_insertion":
-            d = ro / "sub" / "private"
-            d.mkdir(mode=0o700)
-            _write_secret(d / "key", marker, 0o644)  # readable file, private directory
+            d = _mkdir(ro / "sub" / "private", 0o700)
+            _write_secret(d / "key", marker, 0o644)
         elif case == "symlink_to_private_file":
             _write_secret(ro / "hidden-f", marker)
             os.symlink(str(ro / "hidden-f"), ro / "link-f")
         elif case == "symlink_to_private_dir":
-            d = ro / "hidden-d"
-            d.mkdir(mode=0o700)
+            d = _mkdir(ro / "hidden-d", 0o700)
             _write_secret(d / "key", marker, 0o644)
             os.symlink(str(d), ro / "link-d")
         elif case == "hardlink_to_private_inode":
-            outside = tmp_path / "outside-secret"
+            outside = open_base / "outside-secret"
             _write_secret(outside, marker)
             os.link(outside, ro / "hard")
         elif case == "group_readable_after_scan":
@@ -936,31 +1022,19 @@ def test_mutation_between_scan_and_mount_cannot_expose_a_secret(tmp_path, monkey
         for t in targets:
             assert os.path.lexists(t), t
 
-    orig = wc._private_entries
-
-    def scan_then_mutate(roots):
-        masks = orig(roots)
-        scanned["masks"] = [m["path"] for m in masks]
-        mutate()
-        return masks
-
-    monkeypatch.setattr(wc, "_private_entries", scan_then_mutate)
+    hook = _paused_init(tmp_path, monkeypatch)
     try:
-        public = str(ro / "sub" / "pub2.txt")
-        res, data = _probe(ro, marker, targets, public)
+        (res, data), masks = _between_pin_and_bind(
+            hook, lambda: _probe(ro, marker, targets, ro / "sub" / "pub2.txt"), mutate)
     finally:
         for p in cleanup:
             p.unlink(missing_ok=True)
-    assert targets, case
-    # the scan did not see the planted entries: only the kernel stood between them and the worker
-    assert not any(t in scanned["masks"] for t in targets), scanned["masks"]
+    assert not any(t in masks for t in targets), masks  # the scan never saw them
     print(case, "host uid", os.geteuid(), data["reads"], res.report["worker_identity"])
 
 
-def test_secret_created_while_the_command_runs_is_unreadable(tmp_path):
-    """After the mounts exist: the binds are live views, so a file created during the run is
-    visible inside. Only the worker identity keeps it unreadable."""
-    ro = _ro_tree(tmp_path)
+def test_secret_created_while_the_command_runs_is_unreadable(open_base):
+    ro = _ro_tree(open_base)
     marker = "aios-secret-" + uuid.uuid4().hex
     late = ro / "during-run"
     stop = threading.Event()
@@ -976,7 +1050,7 @@ def test_secret_created_while_the_command_runs_is_unreadable(tmp_path):
     t = threading.Thread(target=plant)
     t.start()
     try:
-        _, data = _probe(ro, marker, [str(late)], str(ro / "pub.txt"), wait_for=str(late))
+        _, data = _probe(ro, marker, [late], ro / "pub.txt", wait_for=late)
     finally:
         stop.set()
         t.join()
@@ -984,9 +1058,9 @@ def test_secret_created_while_the_command_runs_is_unreadable(tmp_path):
     assert data["reads"][str(late)] == "PermissionError", data
 
 
-def test_worker_runs_as_an_identity_that_owns_nothing(tmp_path):
-    ro = _ro_tree(tmp_path)
-    res, data = _probe(ro, "aios-secret-" + uuid.uuid4().hex, [], str(ro / "pub.txt"))
+def test_worker_runs_as_an_identity_that_owns_nothing(open_base):
+    ro = _ro_tree(open_base)
+    res, data = _probe(ro, "aios-secret-" + uuid.uuid4().hex, [], ro / "pub.txt")
     ident, rep = data["ident"], res.report["worker_identity"]
     assert ident["uid"] == [1000, 1000, 1000] and ident["gid"] == [1000, 1000, 1000], ident
     assert ident["groups"] == [], ident
@@ -997,61 +1071,31 @@ def test_worker_runs_as_an_identity_that_owns_nothing(tmp_path):
     assert rep["mode"] == ("host_root_dedicated_id" if os.geteuid() == 0 else "subordinate_id"), rep
     assert rep["setgroups"] == "allow"
     assert res.report["cleanup"]["verified"] and res.report["cleanup"]["worker_uid_processes"] == []
+    assert str(ro) in res.report["readonly"]["bound"], res.report["readonly"]
 
 
-def test_scan_error_refuses_to_start(tmp_path, monkeypatch):
+def test_mask_limit_still_fails_closed(open_base, monkeypatch):
     import core.worker_containment as wc
-    ro = _ro_tree(tmp_path)
-    orig = wc._list_dir
-
-    def failing(path):
-        if path == str(ro / "sub"):
-            raise PermissionError(13, "injected traversal failure", path)
-        return orig(path)
-
-    monkeypatch.setattr(wc, "_list_dir", failing)
-    with pytest.raises(wc.ContainmentUnavailable, match="scan failed at .*sub"):
-        _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="host root bypasses directory permission: the "
-                    "injected-failure test covers root; this one needs an unprivileged caller")
-def test_real_traversal_error_refuses_to_start(tmp_path):
-    from core.worker_containment import ContainmentUnavailable
-    ro = _ro_tree(tmp_path)
-    (ro / "sub").chmod(0o005)  # world r-x, owner none: the owner's scan gets EACCES
-    try:
-        with pytest.raises(ContainmentUnavailable, match="scan failed"):
-            _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
-    finally:
-        (ro / "sub").chmod(0o755)
-
-
-def test_mask_limit_still_fails_closed(tmp_path, monkeypatch):
-    import core.worker_containment as wc
-    ro = _ro_tree(tmp_path)
+    ro = _ro_tree(open_base)
     for i in range(5):
         _write_secret(ro / f"p{i}", "x")
     monkeypatch.setattr(wc, "MAX_MASKS", 3)
     with pytest.raises(wc.ContainmentUnavailable, match="more than 3 private entries"):
-        _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
+        _probe(ro, "aios-secret-x", [], ro / "pub.txt")
 
 
-def test_no_owner_free_identity_refuses_to_start(tmp_path, monkeypatch):
-    """An unprivileged caller without subordinate ids (or helpers) cannot run the worker."""
+def test_no_owner_free_identity_refuses_to_start(open_base, monkeypatch):
     import core.worker_containment as wc
-    ro = _ro_tree(tmp_path)
+    ro = _ro_tree(open_base)
     monkeypatch.setattr(wc.os, "geteuid", lambda: 4242)
     monkeypatch.setattr(wc, "_subordinate_range", lambda table, uid: None)
     with pytest.raises(wc.ContainmentUnavailable, match="no worker identity that owns nothing"):
-        _probe(ro, "aios-secret-x", [], str(ro / "pub.txt"))
+        _probe(ro, "aios-secret-x", [], ro / "pub.txt")
 
 
-def test_worktree_symlinks_are_copied_as_links_not_followed(tmp_path):
-    """A repository may hold symlinks. The worktree snapshot copies them as links (resolved later
-    inside the sandbox), so a link to a private host file never copies its content."""
+def test_worktree_symlinks_are_copied_as_links_not_followed(tmp_path, open_base):
     from core.worker_containment import ContainmentLimits, run_contained
-    ro = _ro_tree(tmp_path)
+    ro = _ro_tree(open_base)
     marker = "aios-secret-" + uuid.uuid4().hex
     outside = tmp_path / "outside-secret"  # not bound at all
     _write_secret(outside, marker)
@@ -1071,7 +1115,7 @@ def test_worktree_symlinks_are_copied_as_links_not_followed(tmp_path):
     assert marker.encode() not in res.stdout + res.stderr
     reads = json.loads(res.stdout.decode().strip().splitlines()[-1])["reads"]
     assert reads[targets[0]] == "FileNotFoundError", reads
-    # the bound secret existed at scan time, so it is masked (empty) as well as unreadable
+    # the bound secret existed when pinned, so it is masked (empty) as well as unreadable
     assert reads[targets[1]] in ("PermissionError", "empty") and reads[targets[2]] == reads[targets[1]], reads
 
 
@@ -1083,3 +1127,280 @@ def test_worktree_with_a_special_file_refuses_to_start(tmp_path):
     with pytest.raises(ContainmentUnavailable, match="special file in worktree"):
         run_contained([PY, "-c", "print(1)"], cwd=work, env={"PATH": "/usr/bin:/bin"},
                       limits=ContainmentLimits(wall_seconds=30))
+
+
+# --- R5-1: the host ancestor chain decides whether a read-only path is reachable
+
+R51_CASES = {
+    # name: (ancestor modes from the open base down, expected reachable)
+    "file_under_non_traversable_parent": ([0o700], False),
+    "multiple_restricted_ancestors": ([0o750, 0o700], False),
+    "restricted_above_traversable": ([0o700, 0o755], False),
+    "traversable_chain": ([0o711, 0o755], True),
+}
+
+
+@pytest.mark.parametrize("case", list(R51_CASES))
+def test_ancestor_permissions_are_preserved(open_base, case):
+    modes, reachable = R51_CASES[case]
+    marker = "aios-secret-" + uuid.uuid4().hex
+    d = open_base
+    for i, mode in enumerate(modes):
+        d = _mkdir(d / f"anc{i}", 0o755)
+    tool = _mkdir(d / "tool", 0o755)
+    _write_secret(tool / "key", marker, 0o644)  # readable file, protected only by ancestors
+    pub = _mkdir(open_base / "pubtool", 0o755)
+    (pub / "pub.txt").write_text("public\n")
+    pub.joinpath("pub.txt").chmod(0o644)
+    d = open_base
+    for i, mode in enumerate(modes):
+        d = d / f"anc{i}"
+        d.chmod(mode)
+    if reachable:
+        res, data = _run_probe(open_base, "unused-marker-" + uuid.uuid4().hex, [tool / "key", pub / "pub.txt"],
+                               [tool, pub])
+        assert data["reads"][str(tool / "key")].startswith("other:synthetic"), data
+        assert str(tool) in res.report["readonly"]["bound"]
+        return
+    res, data = _run_probe(open_base, marker, [tool / "key", pub / "pub.txt"], [tool, pub])
+    assert data["reads"][str(tool / "key")] == "FileNotFoundError", data
+    assert data["reads"][str(pub / "pub.txt")].startswith("other"), data
+    assert str(tool) in res.report["readonly"]["unreachable"], res.report["readonly"]
+
+
+def _set_acl(path: Path, user_id: int | None = None, group_id: int | None = None) -> None:
+    """Access ACL: owner rwx, named user/group r-x, group ---, mask r-x, other ---."""
+    entries = [(0x01, 7, 0xFFFFFFFF)]
+    if user_id is not None:
+        entries.append((0x02, 5, user_id))
+    entries.append((0x04, 0, 0xFFFFFFFF))
+    if group_id is not None:
+        entries.append((0x08, 5, group_id))
+    entries += [(0x10, 5, 0xFFFFFFFF), (0x20, 0, 0xFFFFFFFF)]
+    raw = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+    try:
+        os.setxattr(path, "system.posix_acl_access", raw)
+    except OSError as exc:
+        pytest.skip(f"BLOCKED: POSIX ACLs unavailable here ({exc})")
+
+
+def test_acl_for_another_user_does_not_open_a_restricted_ancestor(open_base):
+    marker = "aios-secret-" + uuid.uuid4().hex
+    anc = _mkdir(open_base / "acl-anc", 0o700)
+    tool = _mkdir(anc / "tool", 0o755)
+    _write_secret(tool / "key", marker, 0o644)
+    _set_acl(anc, user_id=12345, group_id=12346)  # other::--- stays
+    res, data = _run_probe(open_base, marker, [tool / "key"], [tool])
+    assert data["reads"][str(tool / "key")] == "FileNotFoundError", data
+    assert str(tool) in res.report["readonly"]["unreachable"]
+
+
+@pytest.mark.parametrize("how", ["acl_user", "acl_group", "owner"])
+def test_ancestor_naming_the_worker_identity_refuses(open_base, monkeypatch, how):
+    """An ancestor that grants the worker id by name is not judged: the run refuses."""
+    import core.worker_containment as wc
+    if how == "owner" and os.geteuid() != 0:
+        pytest.skip("BLOCKED: only host root can chown a directory to the worker id")
+    anc = _mkdir(open_base / "named-anc", 0o700)
+    tool = _mkdir(anc / "tool", 0o755)
+    (tool / "x").write_text("x\n")
+    orig = wc._worker_identity
+
+    def identity_then_grant():
+        ident = orig()
+        if how == "acl_user":
+            _set_acl(anc, user_id=ident["worker_uid"])
+        elif how == "acl_group":
+            _set_acl(anc, group_id=ident["worker_gid"])
+        else:
+            os.chown(anc, ident["worker_uid"], -1)
+        return ident
+
+    monkeypatch.setattr(wc, "_worker_identity", identity_then_grant)
+    with pytest.raises(wc.ContainmentUnavailable, match="names the worker identity"):
+        _run_probe(open_base, "aios-secret-x", [tool / "x"], [tool])
+
+
+# --- R5-2: the bound object is the pinned object (no pathname re-resolution)
+
+def _public(path: Path, text: str = "public-v1\n") -> None:
+    path.write_text(text)
+    path.chmod(0o644)
+
+
+R52_CASES = ["replace_scanned_file", "replace_scanned_dir", "ancestor_to_symlink", "redirect_to_unscanned_tree",
+             "hardlink_private_inode", "mount_over_scanned_dir"]
+
+
+@pytest.mark.parametrize("case", R52_CASES)
+def test_pinned_object_is_what_gets_bound(tmp_path, monkeypatch, open_base, case):
+    """Mutations between pinning and binding. The planted data is world-readable (0644) unless
+    noted, so the worker identity cannot be what protects it: only binding the pinned object
+    does. A hidden 0700 directory also covers R5-1 for the redirected tree."""
+    if case == "mount_over_scanned_dir" and os.geteuid() != 0:
+        pytest.skip("BLOCKED: an unprivileged caller cannot mount on the host")
+    marker = "aios-secret-" + uuid.uuid4().hex
+    hidden = _mkdir(open_base / "hidden", 0o700)
+    tgt = _mkdir(hidden / "tgt", 0o755)
+    _mkdir(tgt / "bin", 0o755)
+    _write_secret(tgt / "bin" / "token", marker, 0o644)
+    unscanned = _mkdir(open_base / "unscanned", 0o755)
+    _write_secret(unscanned / "token", marker, 0o644)
+    a = _mkdir(open_base / "a", 0o755)
+    abin = _mkdir(a / "bin", 0o755)
+    _public(abin / "pub")
+    _mkdir(abin / "sub", 0o755)
+    cfg_file = open_base / "cfg.txt"
+    _public(cfg_file)
+    mounted: list[Path] = []
+    extra = {"replace_scanned_file": [cfg_file], "replace_scanned_dir": [abin], "ancestor_to_symlink": [abin],
+             "redirect_to_unscanned_tree": [abin], "hardlink_private_inode": [abin],
+             "mount_over_scanned_dir": [abin]}[case]
+    reads = {"replace_scanned_file": [cfg_file], "replace_scanned_dir": [abin / "token", abin / "pub"],
+             "ancestor_to_symlink": [abin / "token", abin / "pub"],
+             "redirect_to_unscanned_tree": [abin / "token", abin / "pub"],
+             "hardlink_private_inode": [abin / "hard", abin / "pub"],
+             "mount_over_scanned_dir": [abin / "sub" / "token", abin / "pub"]}[case]
+
+    def mutate():
+        if case == "replace_scanned_file":
+            _write_secret(open_base / ".swap", marker, 0o644)
+            os.replace(open_base / ".swap", cfg_file)
+        elif case == "replace_scanned_dir":
+            os.rename(abin, a / "bin.old")
+            _mkdir(abin, 0o755)
+            _write_secret(abin / "token", marker, 0o644)
+        elif case == "ancestor_to_symlink":
+            os.rename(a, open_base / "a.old")
+            os.symlink(tgt, a)  # a/bin/token now names the hidden tree on the host
+        elif case == "redirect_to_unscanned_tree":
+            os.rename(abin, a / "bin.old")
+            os.symlink(unscanned, abin)
+        elif case == "hardlink_private_inode":
+            priv = open_base / "priv"
+            _write_secret(priv, marker, 0o600)
+            os.link(priv, abin / "hard")
+        elif case == "mount_over_scanned_dir":
+            subprocess.run(["mount", "-t", "tmpfs", "-o", "size=64k", "tmpfs", str(abin / "sub")], check=True)
+            mounted.append(abin / "sub")
+            _write_secret(abin / "sub" / "token", marker, 0o644)
+
+    hook = _paused_init(tmp_path, monkeypatch)
+    try:
+        if case == "replace_scanned_file":
+            # The pinned file was unlinked by the replacement: the kernel refuses to bind a deleted
+            # file, so the run refuses (fail closed) and the new file is never bound.
+            import core.worker_containment as wc
+            with pytest.raises(wc.ContainmentUnavailable, match="mount /proc/self/fd/"):
+                _between_pin_and_bind(hook, lambda: _run_probe(open_base, marker, reads, extra), mutate)
+            return
+        (res, data), _ = _between_pin_and_bind(
+            hook, lambda: _run_probe(open_base, marker, reads, extra), mutate)
+    finally:
+        for m in mounted:
+            subprocess.run(["umount", "-l", str(m)], check=False)
+    r = data["reads"]
+    assert "LEAK" not in r.values(), r
+    if case == "hardlink_private_inode":
+        assert r[str(abin / "hard")] == "PermissionError", r
+        assert r[str(abin / "pub")] == "other:public-v1\n", r
+    else:
+        assert r[str(reads[0])] == "FileNotFoundError", r
+        assert r[str(abin / "pub")] == "other:public-v1\n", r  # the pinned directory is what is bound
+    print(case, "host uid", os.geteuid(), r)
+
+
+def test_redirection_race_during_repeated_runs_never_binds_the_other_tree(open_base):
+    """A writer flips a read-only path between a real directory and a symlink to a tree below a
+    0700 directory while runs start. Whatever the parent resolved and the init pinned, the
+    hidden tree is never readable: a link is reproduced (not followed), and a resolved target
+    is itself pinned and checked, ancestors included (R5-1)."""
+    marker = "aios-secret-" + uuid.uuid4().hex
+    unscanned = _mkdir(_mkdir(open_base / "hidden", 0o755) / "unscanned", 0o755)
+    _write_secret(unscanned / "token", marker, 0o644)
+    _write_secret(unscanned / "priv", marker, 0o600)
+    (open_base / "hidden").chmod(0o700)
+    real = _mkdir(open_base / "real", 0o755)
+    _public(real / "pub")
+    flip = open_base / "flip"
+    os.symlink(real, flip)
+    stop = threading.Event()
+    flips = [0]
+
+    def flipper():
+        tmp = open_base / "flip.tmp"
+        while not stop.is_set():
+            for target in (unscanned, real):
+                os.symlink(target, tmp)
+                os.replace(tmp, flip)
+                flips[0] += 1
+
+    t = threading.Thread(target=flipper)
+    t.start()
+    try:
+        for _ in range(6):
+            res, data = _run_probe(open_base, marker, [flip / "token", flip / "priv", unscanned / "token"],
+                                   [flip, real])
+            assert "LEAK" not in data["reads"].values(), data
+    finally:
+        stop.set()
+        t.join()
+    assert flips[0] > 10
+
+
+def test_replacement_after_binding_while_the_worker_runs(open_base):
+    marker = "aios-secret-" + uuid.uuid4().hex
+    unscanned = _mkdir(open_base / "unscanned", 0o755)
+    _write_secret(unscanned / "token", marker, 0o644)
+    live = _mkdir(open_base / "live", 0o755)
+    _public(live / "pub")
+    stop = threading.Event()
+    done = []
+
+    def swap():
+        end = time.time() + 30
+        while not stop.is_set() and time.time() < end:
+            if _host_pids_with(marker[:13] + marker[13:]):
+                os.rename(live, open_base / "live.old")
+                os.symlink(unscanned, live)
+                (open_base / "live.old" / "ready").write_text("go\n")  # visible inside: same inode
+                done.append(True)
+                return
+            time.sleep(0.05)
+
+    t = threading.Thread(target=swap)
+    t.start()
+    try:
+        _, data = _run_probe(open_base, marker, [live / "token", live / "pub"], [live], wait_for=live / "ready")
+    finally:
+        stop.set()
+        t.join()
+    assert done, "the swap never happened during the run"
+    assert data["reads"][str(live / "token")] == "FileNotFoundError", data
+    assert data["reads"][str(live / "pub")] == "other:public-v1\n", data
+
+
+# --- traversal and resolution errors refuse
+
+def test_scan_error_refuses_to_start(tmp_path, monkeypatch, open_base):
+    import core.worker_containment as wc
+    ro = _ro_tree(open_base)
+    _paused_init(tmp_path, monkeypatch, fault=str(ro / "sub"))
+    (tmp_path / "hook" / "release").touch()  # no pause needed
+    with pytest.raises(wc.ContainmentUnavailable, match="injected scan failure"):
+        _probe(ro, "aios-secret-x", [], ro / "pub.txt")
+
+
+def test_resolution_error_refuses_to_start(tmp_path, monkeypatch, open_base):
+    """Pinning a read-only path fails part-way (injected EACCES on one component): refuse.
+
+    Real EACCES cannot be produced here for either caller: the init resolves and scans as the
+    namespace root, whose capabilities cover the caller's own inodes, and it never enters a
+    directory without the "other" x (unreachable) or r+x (masked) bits."""
+    import core.worker_containment as wc
+    anc = _mkdir(open_base / "odd", 0o755)
+    tool = _mkdir(anc / "tool", 0o755)
+    _paused_init(tmp_path, monkeypatch, pin_fault="tool")
+    (tmp_path / "hook" / "release").touch()
+    with pytest.raises(wc.ContainmentUnavailable, match="injected pin failure"):
+        _run_probe(open_base, "aios-secret-x", [], [tool])

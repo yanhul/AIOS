@@ -34,9 +34,15 @@ worker identity             the command runs as a dedicated host UID/GID that ow
                             time (before or after the mounts) are covered. No helper or range
                             -> ContainmentUnavailable.
 filesystem                  private root: read-only binds of system/toolchain/PATH directories
-                            and an /etc allowlist; defence in depth: every entry in them that
-                            is not world-readable at start is also masked (empty read-only
-                            file/dir mounted over it), and a traversal error refuses the run;
+                            and an /etc allowlist. The sandbox init pins each path in its own
+                            mount namespace (O_PATH|O_NOFOLLOW per component; no symlink is
+                            followed, a symlink is reproduced as a link), skips it unless the
+                            worker could search every host ancestor ("other" x bit; an
+                            ancestor naming the worker id by owner/group/ACL refuses), scans
+                            it through that fd and bind-mounts that same object
+                            (/proc/self/fd/N), so replacing or redirecting a path component
+                            after pinning has no effect. Defence in depth: every entry not
+                            world-readable when pinned is masked; any scan error refuses;
                             synthetic passwd/group/hosts; a denylist (shadow, ssh, private
                             keys, machine-id, cloud/SCM credentials) is never bound and
                             refuses any path that would contain it
@@ -63,7 +69,6 @@ import hashlib
 import json
 import os
 import secrets
-import stat as st_mod
 import selectors
 import shutil
 import signal
@@ -440,76 +445,6 @@ def _host_scan(pidns: str | None, init_pid: int | None, worker_uid: int | None =
 MAX_MASKS = 4096
 
 
-def _list_dir(path: str) -> list[os.DirEntry]:
-    with os.scandir(path) as it:
-        return list(it)
-
-
-def _private_entries(roots: Sequence[str]) -> list[dict]:
-    """Entries under the read-only roots that are not world-readable (defence in depth).
-
-    The primary guarantee is the worker identity (see ``_worker_identity``): the kernel grants
-    the command only the "other" bits of every host inode at open() time, so a file created,
-    replaced or linked after this scan stays unreadable. This scan additionally masks what is
-    private *now*, so a mistake in the identity setup still does not expose it. A directory that
-    is not world-readable+searchable is masked whole and not entered; every traversal or stat
-    error refuses the run (nothing is skipped silently). Symlinks are not followed: their
-    targets are judged where they resolve inside the sandbox, by the kernel.
-    """
-    masks: list[dict] = []
-
-    def add(path: str, kind: str) -> None:
-        masks.append({"path": path, "kind": kind})
-        if len(masks) > MAX_MASKS:
-            raise ContainmentUnavailable(f"more than {MAX_MASKS} private entries under the read-only paths")
-
-    def fail(path: str, exc: OSError) -> None:
-        raise ContainmentUnavailable(f"read-only path scan failed at {path}: {exc}") from exc
-
-    for top in roots:
-        try:
-            st = os.lstat(top)
-        except FileNotFoundError:
-            continue  # not bound either (the init skips a missing path)
-        except OSError as exc:
-            fail(top, exc)
-        if st_mod.S_ISLNK(st.st_mode):
-            continue
-        if not st_mod.S_ISDIR(st.st_mode):
-            if not st.st_mode & 0o004:
-                add(top, "file")
-            continue
-        if (st.st_mode & 0o005) != 0o005:
-            add(top, "dir")
-            continue
-        stack = [top]
-        while stack:
-            base = stack.pop()
-            try:
-                entries = _list_dir(base)
-            except OSError as exc:
-                fail(base, exc)
-            for entry in entries:
-                path = os.path.join(base, entry.name)
-                try:
-                    mode = entry.stat(follow_symlinks=False).st_mode
-                except OSError as exc:
-                    fail(path, exc)
-                if st_mod.S_ISLNK(mode):
-                    continue
-                if st_mod.S_ISDIR(mode):
-                    if (mode & 0o005) != 0o005:
-                        add(path, "dir")
-                    else:
-                        stack.append(path)
-                elif not mode & 0o004:
-                    add(path, "file")
-    for m in masks:
-        if any(c in m["path"] for c in ("\n", "\x00")):
-            raise ContainmentUnavailable(f"cannot mask a path with control characters: {m['path']!r}")
-    return masks
-
-
 def _id_is_named(uid: int, gid: int) -> bool:
     import grp
     import pwd
@@ -739,7 +674,6 @@ def run_contained(
     # Filesystem policy first: it needs no kernel state and refuses before anything is created.
     skipped: list[str] = []
     readonly = _readonly_paths(command, env, extra_readonly_paths, skipped)
-    masks = _private_entries(readonly)
     ident = _worker_identity()
     tag = f"aios-worker-{os.getpid()}-{os.urandom(6).hex()}"
     cgroup = _Cgroup()
@@ -763,7 +697,8 @@ def run_contained(
     sync_r, sync_w = os.pipe()
     cfg = {
         "command": command, "cwd": workdir, "env": run_env, "root": root, "home": home,
-        "readonly_paths": readonly, "masks": masks, "allow_network": bool(allow_network),
+        "readonly_paths": readonly, "denied": _denied_paths(), "max_masks": MAX_MASKS,
+        "allow_network": bool(allow_network),
         "identity": {"uid": WORKER_NS_ID, "gid": WORKER_NS_ID},
         "idmap": {k: _id_lines(ident, k) for k in ("uid", "gid")},
         "stdout_fd": out_w, "stderr_fd": err_w, "status_fd": st_w, "sync_fd": sync_w,
@@ -793,7 +728,6 @@ def run_contained(
         },
         "readonly_paths": readonly,
         "denied_paths_skipped": skipped,
-        "private_entries_masked": len(masks),
         "etc": "allowlist+synthetic(passwd,group,hosts,nsswitch.conf)",
         "workspace": "tmpfs_snapshot_copy_discarded",
         "worker_identity": {"mode": ident["mode"], "worker_uid": ident["worker_uid"],
@@ -930,6 +864,11 @@ def _supervise(sup, out_r, err_r, st_r, limits, cancel_event, cgroup, root, repo
             except ValueError:
                 events.append({"event": "malformed"})
         report["events"] = events
+        ro = next((e for e in events if e.get("event") == "readonly"), None)
+        if ro is not None:
+            report["readonly"] = {k: ro.get(k, []) for k in ("bound", "links", "unreachable", "missing",
+                                                             "denied_skipped")}
+            report["private_entries_masked"] = ro.get("masks")
         report["supervisor_stderr"] = bytes(bufs["supervisor"]).decode("utf-8", "replace")[-2000:]
         report["elapsed_seconds"] = round(time.monotonic() - start, 3)
         _verify_cleanup(report, cgroup, root)
