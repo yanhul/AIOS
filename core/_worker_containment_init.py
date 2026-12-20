@@ -184,8 +184,13 @@ def _bind_readonly(root, host_path):
         _mkdirs(os.path.dirname(dest))
         if not os.path.exists(dest):
             open(dest, "w").close()
-    _mount(host_path, dest, None, MS_BIND | MS_REC)
-    _remount_readonly(dest)
+    # Mount at the resolved place inside the new root (a symlink in the new root, such as
+    # /lib -> usr/lib, must neither escape it nor hide the mount from the read-only pass).
+    real = os.path.realpath(dest)
+    if real != root and not real.startswith(root + "/"):
+        raise OSError(0, f"bind target escapes the sandbox root: {host_path} -> {real}")
+    _mount(host_path, real, None, MS_BIND | MS_REC)
+    _remount_readonly(real)
 
 
 def _build_root(cfg):
@@ -244,6 +249,13 @@ def _build_root(cfg):
     _umount_detach(".")
     os.chdir("/")
     _mount(None, "/", None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
+    # Defence in depth: every mount except the bounded writable set must now be read-only.
+    writable = {"/tmp", "/dev", "/dev/shm", "/proc", work} | {"/dev/" + d for d in DEVICES}
+    for mp in _mounts_under("/"):
+        if mp in writable or mp.startswith("/proc/"):
+            continue
+        if not os.statvfs(mp).f_flag & 1:
+            raise OSError(0, f"sandbox mount {mp} is writable")
 
 
 def _loopback_up():

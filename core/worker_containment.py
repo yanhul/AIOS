@@ -399,14 +399,20 @@ def _readonly_paths(command: Sequence[str], env: Mapping[str, str], extra: Seque
     if resolved:
         candidates.append(os.path.dirname(os.path.realpath(resolved)))
     candidates.extend(extra)
-    out: list[str] = []
+    forms: list[str] = []
     for p in candidates:
         if not os.path.isabs(p):
             continue
         p = os.path.normpath(p)
         for form in (p, os.path.realpath(p)):
-            if form != "/" and form not in out and not any(c in form for c in _UNSAFE_PATH_CHARS[3:]):
-                out.append(form)
+            if form != "/" and form not in forms and not any(c in form for c in _UNSAFE_PATH_CHARS[3:]):
+                forms.append(form)
+    # Parents first; drop paths already inside a bound (non-symlink) ancestor: the ancestor's
+    # recursive bind contains them, and binding them again would leave a shadowed mount entry.
+    out: list[str] = []
+    for form in sorted(forms, key=lambda x: (x.count("/"), x)):
+        if not any(form.startswith(kept + "/") and not os.path.islink(kept) for kept in out):
+            out.append(form)
     return out
 
 
