@@ -27,7 +27,7 @@ def run_one(runner: Path, workload_id: str, root: Path, receipt: Path) -> dict:
                "--cwd", str(root), "--problem", "AIOS v1 three-workload conformance",
                "--receipt-path", str(receipt), "--", interpreter, adapter]
     proc = subprocess.run(command, text=True, capture_output=True, check=False, timeout=900,
-                          env=child_process_environment())
+                          env=child_process_environment(caller="scripts.run_3_workload_conformance.runner"))
     if proc.returncode != 0:
         raise RuntimeError(f"{workload_id}: runner failed: {proc.stdout.strip()} {proc.stderr.strip()}")
     try:

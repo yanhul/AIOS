@@ -166,7 +166,7 @@ class KicadAdapter:
                 command, timeout=self.timeout_seconds,
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_output_bytes,
-                cwd=str(root),
+                cwd=str(root), caller="adapters.kicad.cli",
             )
         except subprocess.TimeoutExpired as exc:
             raise timeout_error("KiCad CLI timed out; effect outcome requires reconciliation", exc) from exc

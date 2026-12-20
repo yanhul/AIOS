@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from core.try_repair_provider import propose as try_provider_propose, TryRepairProviderError
-from core.process_env import child_process_environment
+from core.process_env import git_environment
 
 MAX_SOURCE_FILES = 40
 MAX_FILE_BYTES = 24_000
@@ -25,13 +25,13 @@ DENIED_NAMES = {".env", ".env.local", ".env.production", "credentials.json"}
 
 def git(*args: str) -> str:
     p = subprocess.run(["git", *args], text=True, capture_output=True, check=True,
-                        env=child_process_environment())
+                        env=git_environment(caller="scripts.ci_repair.git"))
     return p.stdout
 
 
 def show(sha: str, path: str) -> str:
     p = subprocess.run(["git", "show", f"{sha}:{path}"], text=True, capture_output=True, check=False,
-                        env=child_process_environment())
+                        env=git_environment(caller="scripts.ci_repair.git"))
     if p.returncode:
         return ""
     return p.stdout[:MAX_FILE_BYTES]
@@ -40,7 +40,7 @@ def show(sha: str, path: str) -> str:
 def show_complete(sha: str, path: str) -> str:
     """Read a complete tracked file; never silently pass a truncated snapshot to TRY."""
     p = subprocess.run(["git", "show", f"{sha}:{path}"], text=True, capture_output=True, check=False,
-                        env=child_process_environment())
+                        env=git_environment(caller="scripts.ci_repair.git"))
     if p.returncode:
         return ""
     return p.stdout

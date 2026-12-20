@@ -34,7 +34,7 @@ def run_independent_tests() -> tuple[bool, str]:
         [sys.executable, "-m", "pytest", "tests/test_absorption_executor.py",
          "tests/test_absorption_pipeline.py", "tests/test_absorption_verifier.py",
          "tests/test_absorption_repair.py", "-v"],
-        capture_output=True, text=True, timeout=120, env=child_process_environment(),
+        capture_output=True, text=True, timeout=120, env=child_process_environment(caller="research.absorption.pytest"),
     )
     output = (proc.stdout or "") + (proc.stderr or "")
     return proc.returncode == 0, hashlib.sha256(output.encode("utf-8")).hexdigest()

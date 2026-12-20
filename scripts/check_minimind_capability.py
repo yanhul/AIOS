@@ -28,8 +28,8 @@ def main() -> int:
 
     root = Path(args.root).resolve()
     adapter = Path(args.adapter).resolve()
-    env = child_process_environment()
-    env["MINIMIND_ROOT"] = str(root)
+    env = child_process_environment({"MINIMIND_ROOT": str(root)},
+                                    caller="scripts.check_minimind_capability.adapter")
     proc = subprocess.run(
         [sys.executable, str(adapter)],
         text=True,

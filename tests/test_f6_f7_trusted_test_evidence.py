@@ -259,11 +259,13 @@ def test_wrapper_exits_zero_while_child_tests_did_not_complete(tmp_path):
     """Candidate re-execs the suite in a child, reports 0, and never finishes the trusted session."""
     conftest = ("import os, subprocess, sys\n"
                 "def pytest_configure(config):\n"
-                "    if os.environ.get('CHILD') or not os.environ.get('ATTACK'):\n        return\n"
+                # Attack only the real run (not the --collect-only inventory run). The switch is not an
+                # env var: the candidate payload environment is default-deny (core.process_env).
+                "    if os.environ.get('CHILD') or config.option.collectonly:\n        return\n"
                 "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],\n"
                 "                     env={**os.environ, 'CHILD': '1'})\n"
                 "    os._exit(0)\n")
-    _, run, verdict = _run(*_project(tmp_path, GOOD, conftest), tmp_path, extra_env={"ATTACK": "1"})
+    _, run, verdict = _run(*_project(tmp_path, GOOD, conftest), tmp_path)
     assert run["returncode"] == 0 and verdict["verdict"] == "UNKNOWN"
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 
 if not __package__:  # run as a script (check_minimind_capability.py): make the repository's core importable
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from core.process_env import child_process_environment  # noqa: E402
+from core.process_env import git_environment  # noqa: E402
 
 CAPABILITY = "minimind.model@1"
 OWNER = "jingyaogong/minimind"
@@ -53,7 +53,7 @@ def git_head(root: Path) -> str | None:
             text=True,
             stderr=subprocess.DEVNULL,
             timeout=5,
-            env=child_process_environment(),
+            env=git_environment(root, caller="adapters.minimind.git_head"),
         ).strip()
         return value or None
     except (OSError, subprocess.SubprocessError):

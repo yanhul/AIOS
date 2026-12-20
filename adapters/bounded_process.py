@@ -100,7 +100,7 @@ def _ps_table() -> dict[int, tuple[str, int, int]] | None:
     try:
         out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat="], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, timeout=5, check=True,
-                             env=child_process_environment()).stdout
+                             env=child_process_environment(caller="adapters.bounded_process.ps_table")).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     table: dict[int, tuple[str, int, int]] = {}
@@ -386,6 +386,7 @@ def run_bounded(
     max_stderr_bytes: int,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
+    caller: str | None = None,
     cleanup_grace_seconds: float = DEFAULT_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess:
     if not command or any(not isinstance(part, str) or not part for part in command):
@@ -405,7 +406,7 @@ def run_bounded(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
-            env=child_process_environment(env),
+            env=child_process_environment(env, caller=caller),
             shell=False,
             **_popen_kwargs(),
         )

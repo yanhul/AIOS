@@ -218,12 +218,13 @@ def main() -> int:
             print(canonical_json(saved))
             return 0
 
-        env = child_process_environment()
-        env.update({"AIOS_POLICY_DIGEST": args.policy_digest, "AIOS_CONTRACT_ID": contract_identity(contract),
-                    "AIOS_EXECUTION_ID": args.execution_id, "AIOS_CAPABILITY": capability_ref,
-                    "AIOS_PROBLEM": args.problem})
-        existing_pythonpath = env.get("PYTHONPATH")
-        env["PYTHONPATH"] = str(cwd) + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
+        existing_pythonpath = os.environ.get("PYTHONPATH")
+        env = child_process_environment({
+            "AIOS_POLICY_DIGEST": args.policy_digest, "AIOS_CONTRACT_ID": contract_identity(contract),
+            "AIOS_EXECUTION_ID": args.execution_id, "AIOS_CAPABILITY": capability_ref,
+            "AIOS_PROBLEM": args.problem,
+            "PYTHONPATH": str(cwd) + (os.pathsep + existing_pythonpath if existing_pythonpath else ""),
+        }, caller="scripts.run_workload_adapter.workload")
         proc = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True,
                               timeout=args.timeout_seconds, check=False, shell=False)
         if proc.returncode != 0:

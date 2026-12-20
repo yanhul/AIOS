@@ -272,6 +272,9 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
     run_env["PYTHONPATH"] = os.pathsep.join([str(oracle_dir)] + [x for x in [env.get("PYTHONPATH")] if x])
     run_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     run_env.pop("PYTEST_ADDOPTS", None)
+    # Candidate payload environment goes through the default-deny policy (rejects unapproved or
+    # credential-shaped keys, forces Git hardening) before it is spelled into the env -i argv.
+    run_env = child_process_environment(run_env, caller="core.trusted_test_evidence.candidate_pytest")
     # -P: do not prepend the (candidate-controlled) cwd to sys.path, so a
     # candidate module cannot shadow the runner-owned oracle plugin.
     args = [python, "-P", "-m", "pytest", "-q", "-p", ORACLE_MODULE, "-p", "no:cacheprovider"]
@@ -282,7 +285,7 @@ def run_pytest_with_oracle(launch_prefix: Sequence[str], *, python: str, cwd, en
     command = list(launch_prefix) + ["env", "-i", *env_args, *args]
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True,
-                            env=child_process_environment())
+                            env=child_process_environment(caller="core.trusted_test_evidence.launcher"))
     timed_out = False
     try:
         out, err = proc.communicate(input=b"", timeout=timeout)

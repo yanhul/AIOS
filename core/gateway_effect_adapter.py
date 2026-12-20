@@ -204,7 +204,7 @@ class GatewayCLITransport:
                  "--governance", json.dumps(self.governance, sort_keys=True)],
                 input=json.dumps(payload, sort_keys=True) + "\n",
                 text=True, capture_output=True, check=False, timeout=30,
-                env=child_process_environment(),
+                env=child_process_environment(caller="core.gateway_effect_adapter.cli"),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GatewayTransportError(f"Gateway transport unavailable: {exc}") from exc
