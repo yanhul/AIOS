@@ -2208,14 +2208,10 @@ def _empty_group():
     pytest.skip("BLOCKED: no group without members exists here")
 
 
-def test_empty_group_with_a_setgid_binary_lets_an_untrusted_user_plant_a_fifo_and_refuses(open_base):
-    """The reviewer's R8-3 PoC as a regression test. A directory root:<empty group> 2775 sits in
-    a bound tree; uid 31005 (untrusted, not in the group) runs a setgid-<group> mkfifo. First the
-    precondition is shown outside the sandbox (the FIFO really is created, 31005:<group> 0666),
-    then the run itself: on 89a25b3 the directory was trusted, the worker ran and wrote into the
-    FIFO planted during the run; now the run refuses on that directory and nothing is written."""
+def _r83_setgid_setup(open_base):
+    """Directory root:<empty group> 2775 inside a bound tree, plus a setgid-<group> copy of
+    mkfifo that uid 31005 (untrusted, not in the group) can run."""
     import shutil as _sh
-    from core.worker_containment import ContainmentLimits, ContainmentUnavailable, run_contained
     if os.geteuid() != 0:
         pytest.skip("BLOCKED: a setgid binary of another group and a second user need host root")
     gid = _empty_group()
@@ -2244,49 +2240,128 @@ def test_empty_group_with_a_setgid_binary_lets_an_untrusted_user_plant_a_fifo_an
                 os._exit(127)
         return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
+    # precondition, outside any sandbox: the vector is real on this host
     pre = tools / "precondition.fifo"
     assert as_untrusted(pre) == 0, "setgid mkfifo as uid 31005 failed (nosuid mount?)"
     st = os.stat(pre)
     assert (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (31005, gid, 0o666), st
     pre.unlink()
+    return gid, tree, tools, as_untrusted
 
+
+def _r83_run_with_planter(open_base, tree, tools, as_untrusted):
+    """Run a worker that writes into tools/late.fifo while uid 31005 plants that FIFO after the
+    worker is visible on the host. Returns (result or exception, planter state, bytes received)."""
+    from core.worker_containment import ContainmentLimits, run_contained
     late = tools / "late.fifo"
     marker = "aios-r83-" + uuid.uuid4().hex
+    state = {"worker_seen": False, "planted": False, "plant_rc": None, "finished": False}
     got = []
     stop = threading.Event()
 
     def planter():
-        end = time.time() + 30
-        while time.time() < end and not stop.is_set() and not _host_pids_with(marker[:9] + marker[9:]):
-            time.sleep(0.02)
-        if stop.is_set() or as_untrusted(late) != 0:
-            return
-        fd = os.open(late, os.O_RDONLY | os.O_NONBLOCK)
-        while not stop.is_set():
-            try:
-                if data := os.read(fd, 64):
-                    got.append(data)
-            except BlockingIOError:
-                pass
-            time.sleep(0.05)
-        os.close(fd)
+        try:
+            while not stop.is_set():
+                if _host_pids_with(marker[:9] + marker[9:]):
+                    state["worker_seen"] = True
+                    break
+                time.sleep(0.02)
+            if not state["worker_seen"]:
+                return
+            state["plant_rc"] = as_untrusted(late)
+            state["planted"] = state["plant_rc"] == 0 and late.exists()
+            if not state["planted"]:
+                return
+            fd = os.open(late, os.O_RDONLY | os.O_NONBLOCK)
+            while not stop.is_set():
+                try:
+                    if data := os.read(fd, 64):
+                        got.append(data)
+                except BlockingIOError:
+                    pass
+                time.sleep(0.05)
+            os.close(fd)
+        finally:
+            state["finished"] = True
 
     code = (f"import os, time\np = {str(late)!r}\n"
             "for _ in range(200):\n    if os.path.exists(p): break\n    time.sleep(0.05)\n"
             "try:\n    fd = os.open(p, os.O_WRONLY | os.O_NONBLOCK); os.write(fd, b'FIFO-FROM-WORKER'); print('WROTE')\n"
-            "except OSError as e:\n    print(type(e).__name__)\n")
+            "except OSError as e:\n    print(type(e).__name__)\n"
+            "time.sleep(0.5)\n")
     t = threading.Thread(target=planter)
     t.start()
     try:
-        with pytest.raises(ContainmentUnavailable, match=f"read-only directory {tools} is group-writable for gid {gid}"):
-            res = run_contained([PY, "-c", code, marker], cwd=_mkdir(open_base / "wt", 0o755),
+        outcome = run_contained([PY, "-c", code, marker], cwd=_mkdir(open_base / "wt", 0o755),
                                 env={"PATH": "/usr/bin:/bin"}, limits=ContainmentLimits(wall_seconds=60),
                                 extra_readonly_paths=[str(tree)])
-            print("worker:", res.stdout.decode().strip(), "host received:", got)
+    except Exception as exc:  # noqa: BLE001 - returned to the caller, which asserts on it
+        outcome = exc
     finally:
+        time.sleep(0.3)
         stop.set()
-        t.join()
+        t.join(10)
+    return outcome, state, got, late
+
+
+def test_empty_group_setgid_harness_control_shows_the_attack_when_the_check_is_disabled(open_base, monkeypatch):
+    """Control for the R8-3 regression test below: with the group check forced to "trusted" (the
+    89a25b3 behaviour, patched in the test only), the same harness really completes the chain:
+    the worker starts, uid 31005 plants the FIFO through the setgid helper during the run, the
+    worker writes and the host reads it. So the refusal asserted below is what stops it."""
+    import core.worker_containment as wc
+    gid, tree, tools, as_untrusted = _r83_setgid_setup(open_base)
+    monkeypatch.setattr(wc._Mutability, "gid_trusted", lambda self, g: True)
+    outcome, state, got, late = _r83_run_with_planter(open_base, tree, tools, as_untrusted)
+    assert not isinstance(outcome, Exception), outcome
+    assert state == {"worker_seen": True, "planted": True, "plant_rc": 0, "finished": True}, state
+    st = os.stat(late)
+    assert (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (31005, gid, 0o666), st
+    assert outcome.stdout.decode().strip() == "WROTE" and got == [b"FIFO-FROM-WORKER"], (outcome.stdout, got)
+
+
+def test_empty_group_with_a_setgid_binary_lets_an_untrusted_user_plant_a_fifo_and_refuses(open_base):
+    """The reviewer's R8-3 PoC as a regression test, with the real policy: the run refuses on the
+    root:<empty group> 2775 directory. The planter's state shows why nothing was written: the
+    worker never became visible, so no FIFO was planted (on 89a25b3 the worker started and wrote)."""
+    from core.worker_containment import ContainmentUnavailable
+    gid, tree, tools, as_untrusted = _r83_setgid_setup(open_base)
+    outcome, state, got, late = _r83_run_with_planter(open_base, tree, tools, as_untrusted)
+    assert isinstance(outcome, ContainmentUnavailable), (outcome, state, got)
+    assert f"read-only directory {tools} is group-writable for gid {gid}" in str(outcome), outcome
+    assert state == {"worker_seen": False, "planted": False, "plant_rc": None, "finished": True}, state
     assert got == [] and not late.exists()
+
+
+@pytest.mark.parametrize("how", ["mode_empty_group", "acl_empty_group"])
+def test_group_refusal_happens_before_anything_is_created(open_base, monkeypatch, how):
+    """The R8-3 refusal is a host-side filesystem decision taken before the sandbox exists: no
+    cgroup, no scratch root, no process. Each of those is made to fail loudly if reached."""
+    import core.worker_containment as wc
+    gid = _empty_group()
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    sub = _mkdir(tree / "sub", 0o755)
+    if how == "mode_empty_group":
+        if os.geteuid() != 0:
+            pytest.skip("BLOCKED: an unprivileged caller cannot chgrp a directory to a group it is not in")
+        os.chown(sub, 0, gid)
+        sub.chmod(0o2775)
+    else:
+        _set_acl_entries(sub, [(0x08, 7, gid)])
+
+    def reached(what):
+        def fail(*_a, **_k):
+            raise AssertionError(f"{what} reached before the group refusal")
+        return fail
+
+    monkeypatch.setattr(wc, "_Cgroup", reached("cgroup setup"))
+    monkeypatch.setattr(wc.tempfile, "mkdtemp", reached("scratch root"))
+    monkeypatch.setattr(wc.os, "fork", reached("fork"))
+    monkeypatch.setattr(wc.subprocess, "Popen", reached("subprocess"), raising=False)
+    with pytest.raises(wc.ContainmentUnavailable, match=f"read-only directory {sub} "):
+        wc.run_contained([PY, "-c", "pass"], cwd=_mkdir(open_base / "wt", 0o755), env={"PATH": "/usr/bin:/bin"},
+                         limits=ContainmentLimits(wall_seconds=30), extra_readonly_paths=[str(tree)])
 
 
 def _fake_dir_stat(gid, mode=0o42775):
