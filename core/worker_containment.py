@@ -646,40 +646,24 @@ class _Mutability:
     overflow id). Trusted writers: host root and the calling UID, who start the worker anyway.
     Every directory the worker can list+search (o+rx) in every reachable read-only tree must be:
     owned by a trusted UID (an owner can always chmod); not writable by "other"; group-writable
-    (mode or ACL group-obj, under the ACL mask) only for a group whose members are all trusted;
+    (mode or ACL group-obj, under the ACL mask) only for gid 0 or the caller's own gid (R8-3);
     and carry no named ACL entry granting write to an untrusted user or group. Anything that
     cannot be established refuses. The init only descends into directories listed here (by
     dev/inode), so the object it binds is the object checked here."""
 
     def __init__(self) -> None:
-        import pwd
         self.trusted_uids = {0, os.geteuid()}
-        self.trusted_names = set()
-        for uid in self.trusted_uids:
-            try:
-                self.trusted_names.add(pwd.getpwuid(uid).pw_name)
-            except KeyError:
-                pass
-        self._gids: dict[int, bool] = {}
-        self._primary: dict[int, set[str]] | None = None
+        self.trusted_gids = {0, os.getegid()}
         self.checked: list[list[int]] = []
 
     def gid_trusted(self, gid: int) -> bool:
-        if gid not in self._gids:
-            import grp
-            import pwd
-            try:
-                members = set(grp.getgrgid(gid).gr_mem)
-            except KeyError:
-                self._gids[gid] = False  # membership unknown: not trusted
-                return False
-            if self._primary is None:
-                self._primary = {}
-                for entry in pwd.getpwall():
-                    self._primary.setdefault(entry.pw_gid, set()).add(entry.pw_name)
-            members |= self._primary.get(gid, set())
-            self._gids[gid] = members <= self.trusted_names
-        return self._gids[gid]
+        """R8-3: group write is trusted only for gid 0 and the caller's own (effective) gid.
+
+        Group membership cannot be established from the group database: a group with no
+        listed members can still be held through a setgid binary or newgrp/sg with a group
+        password, and NSS (e.g. sssd without enumeration) may not list members at all. So no
+        lookup is made, and every other gid, including an empty group, is untrusted."""
+        return gid in self.trusted_gids
 
     def check_dir(self, fd: int, st: os.stat_result, path: str) -> None:
         def refuse(why: str) -> None:
@@ -697,7 +681,7 @@ class _Mutability:
             raw = b""
         if not raw:
             if st.st_mode & 0o020 and not self.gid_trusted(st.st_gid):
-                refuse(f"is group-writable for gid {st.st_gid}, whose members are not all trusted")
+                refuse(f"is group-writable for gid {st.st_gid}, which is neither 0 nor the caller's gid")
             return
         if len(raw) < 4 or (len(raw) - 4) % 8:
             raise ContainmentUnavailable(f"malformed ACL on {path}")
@@ -713,7 +697,7 @@ class _Mutability:
             if tag == _ACL_GROUP and not self.gid_trusted(ident):
                 refuse(f"grants write to gid {ident} by ACL")
             if tag == _ACL_GROUP_OBJ and not self.gid_trusted(st.st_gid):
-                refuse(f"is group-writable (ACL) for gid {st.st_gid}, whose members are not all trusted")
+                refuse(f"is group-writable (ACL) for gid {st.st_gid}, which is neither 0 nor the caller's gid")
 
     def scan(self, readonly: Sequence[str]) -> list[list[int]]:
         o_pin = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC

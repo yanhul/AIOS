@@ -1871,21 +1871,20 @@ def test_directory_writable_by_another_principal_refuses(open_base, how):
         _run_probe(open_base, "aios-secret-x", [tree / "pub"], [tree])
 
 
-@pytest.mark.parametrize("how", ["group_writable_trusted_group", "acl_write_for_caller_only"])
+@pytest.mark.parametrize("how", ["group_writable_caller_gid", "acl_write_for_caller_only", "acl_group_write_for_caller_gid"])
 def test_directory_writable_only_by_trusted_principals_is_bound(open_base, how):
-    """Positive control: write access that only host root or the caller can exercise is fine."""
-    import grp
+    """Positive control: write access that only host root or the caller can exercise is fine.
+    Since R8-3 the caller's own gid is trusted as such, without consulting group membership."""
     tree = _mkdir(open_base / "tree", 0o755)
     _public(tree / "pub")
     sub = _mkdir(tree / "sub", 0o755)
-    if how == "group_writable_trusted_group":
-        gid = os.getgid()
-        names = {p.pw_name for p in __import__("pwd").getpwall() if p.pw_gid == gid} | set(grp.getgrgid(gid).gr_mem)
-        if not names <= {__import__("pwd").getpwuid(os.geteuid()).pw_name, "root"}:
-            pytest.skip(f"BLOCKED: the caller's group {gid} has other members here")
-        sub.chmod(0o775)
-    else:
+    if how == "group_writable_caller_gid":
+        os.chown(sub, -1, os.getegid())
+        sub.chmod(0o2775)
+    elif how == "acl_write_for_caller_only":
         _set_acl_entries(sub, [(0x02, 7, os.geteuid())])
+    else:
+        _set_acl_entries(sub, [(0x08, 7, os.getegid())])
     res, data = _run_probe(open_base, "unused-" + uuid.uuid4().hex, [tree / "pub"], [tree])
     assert data["reads"][str(tree / "pub")] == "other:public-v1\n", data
     assert str(tree) in res.report["readonly"]["bound"] and "/usr" in res.report["readonly"]["bound"]
@@ -2191,3 +2190,157 @@ def test_directory_appearing_between_the_host_check_and_the_init_scan_refuses(op
     monkeypatch.setattr(wc._Mutability, "scan", scan_then_add)
     with pytest.raises(wc.ContainmentUnavailable, match="was not checked for mutability"):
         _run_probe(open_base, "aios-secret-x", [tree / "pub"], [tree])
+
+
+# ------------------------------------------------------------------------------- R8-3
+#
+# A group with no listed members is not a group nobody holds: a setgid binary (or newgrp/sg
+# with a group password) hands its gid to anyone, and NSS may not list members at all. Group
+# write is trusted only for gid 0 and the caller's own gid; no group database lookup is made.
+
+def _empty_group():
+    import grp
+    import pwd
+    primary = {p.pw_gid for p in pwd.getpwall()}
+    for g in grp.getgrall():
+        if not g.gr_mem and g.gr_gid not in primary | {0, os.getegid()} and g.gr_gid < 60000:
+            return g.gr_gid
+    pytest.skip("BLOCKED: no group without members exists here")
+
+
+def test_empty_group_with_a_setgid_binary_lets_an_untrusted_user_plant_a_fifo_and_refuses(open_base):
+    """The reviewer's R8-3 PoC as a regression test. A directory root:<empty group> 2775 sits in
+    a bound tree; uid 31005 (untrusted, not in the group) runs a setgid-<group> mkfifo. First the
+    precondition is shown outside the sandbox (the FIFO really is created, 31005:<group> 0666),
+    then the run itself: on 89a25b3 the directory was trusted, the worker ran and wrote into the
+    FIFO planted during the run; now the run refuses on that directory and nothing is written."""
+    import shutil as _sh
+    from core.worker_containment import ContainmentLimits, ContainmentUnavailable, run_contained
+    if os.geteuid() != 0:
+        pytest.skip("BLOCKED: a setgid binary of another group and a second user need host root")
+    gid = _empty_group()
+    mkfifo = _sh.which("mkfifo")
+    if not mkfifo:
+        pytest.skip("BLOCKED: mkfifo not installed")
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    tools = _mkdir(tree / "tools", 0o755)
+    os.chown(tools, 0, gid)
+    tools.chmod(0o2775)
+    helper = _mkdir(open_base / "bin", 0o755) / "r8-mkfifo"
+    _sh.copy(mkfifo, helper)
+    os.chown(helper, 0, gid)
+    helper.chmod(0o2755)
+
+    def as_untrusted(target):
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.setgroups([])
+                os.setgid(31006)
+                os.setuid(31005)
+                os.execv(str(helper), [str(helper), "-m", "0666", str(target)])
+            finally:
+                os._exit(127)
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+    pre = tools / "precondition.fifo"
+    assert as_untrusted(pre) == 0, "setgid mkfifo as uid 31005 failed (nosuid mount?)"
+    st = os.stat(pre)
+    assert (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (31005, gid, 0o666), st
+    pre.unlink()
+
+    late = tools / "late.fifo"
+    marker = "aios-r83-" + uuid.uuid4().hex
+    got = []
+    stop = threading.Event()
+
+    def planter():
+        end = time.time() + 30
+        while time.time() < end and not stop.is_set() and not _host_pids_with(marker[:9] + marker[9:]):
+            time.sleep(0.02)
+        if stop.is_set() or as_untrusted(late) != 0:
+            return
+        fd = os.open(late, os.O_RDONLY | os.O_NONBLOCK)
+        while not stop.is_set():
+            try:
+                if data := os.read(fd, 64):
+                    got.append(data)
+            except BlockingIOError:
+                pass
+            time.sleep(0.05)
+        os.close(fd)
+
+    code = (f"import os, time\np = {str(late)!r}\n"
+            "for _ in range(200):\n    if os.path.exists(p): break\n    time.sleep(0.05)\n"
+            "try:\n    fd = os.open(p, os.O_WRONLY | os.O_NONBLOCK); os.write(fd, b'FIFO-FROM-WORKER'); print('WROTE')\n"
+            "except OSError as e:\n    print(type(e).__name__)\n")
+    t = threading.Thread(target=planter)
+    t.start()
+    try:
+        with pytest.raises(ContainmentUnavailable, match=f"read-only directory {tools} is group-writable for gid {gid}"):
+            res = run_contained([PY, "-c", code, marker], cwd=_mkdir(open_base / "wt", 0o755),
+                                env={"PATH": "/usr/bin:/bin"}, limits=ContainmentLimits(wall_seconds=60),
+                                extra_readonly_paths=[str(tree)])
+            print("worker:", res.stdout.decode().strip(), "host received:", got)
+    finally:
+        stop.set()
+        t.join()
+    assert got == [] and not late.exists()
+
+
+def _fake_dir_stat(gid, mode=0o42775):
+    return os.stat_result((mode, 1, 1, 2, os.geteuid(), gid, 4096, 0, 0, 0))
+
+
+def test_group_trust_does_not_depend_on_the_group_database(tmp_path, monkeypatch):
+    """NSS that cannot enumerate (sssd without enumeration, LDAP down) must not change the
+    answer: the policy makes no group or passwd lookup at all. Every lookup raises here."""
+    import grp
+    import pwd
+    import core.worker_containment as wc
+
+    def boom(*_a, **_k):
+        raise AssertionError("group/passwd database consulted")
+
+    for mod, names in ((grp, ("getgrgid", "getgrnam", "getgrall")), (pwd, ("getpwuid", "getpwnam", "getpwall"))):
+        for name in names:
+            monkeypatch.setattr(mod, name, boom)
+    m = wc._Mutability()
+    assert m.gid_trusted(0) and m.gid_trusted(os.getegid())
+    for gid in (31006, 50, 65534):
+        if gid not in (0, os.getegid()):
+            assert not m.gid_trusted(gid), gid
+    d = tmp_path / "d"
+    d.mkdir()
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        m.check_dir(fd, _fake_dir_stat(os.getegid()), str(d))  # caller's gid: allowed
+        with pytest.raises(wc.ContainmentUnavailable, match="group-writable for gid 31006"):
+            m.check_dir(fd, _fake_dir_stat(31006), str(d))
+    finally:
+        os.close(fd)
+
+
+def test_group_without_members_is_not_trusted(tmp_path):
+    """An empty group (members per the group database: none) is untrusted, for mode bits and for
+    ACL entries. Runs unprivileged: the mode case uses the real directory with a fake stat."""
+    import core.worker_containment as wc
+    gid = _empty_group()
+    m = wc._Mutability()
+    assert not m.gid_trusted(gid)
+    d = tmp_path / "d"
+    d.mkdir()
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(wc.ContainmentUnavailable, match=f"group-writable for gid {gid}"):
+            m.check_dir(fd, _fake_dir_stat(gid), str(d))
+    finally:
+        os.close(fd)
+    _set_acl_entries(d, [(0x08, 7, gid)])
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(wc.ContainmentUnavailable, match=f"grants write to gid {gid} by ACL"):
+            m.check_dir(fd, os.fstat(fd), str(d))
+    finally:
+        os.close(fd)
