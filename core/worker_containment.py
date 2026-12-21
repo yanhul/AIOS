@@ -818,8 +818,8 @@ def run_contained(
     # Filesystem policy first: it needs no kernel state and refuses before anything is created.
     skipped: list[str] = []
     readonly = _readonly_paths(command, env, extra_readonly_paths, skipped)
+    ident = _worker_identity()  # no owner-free identity: refuse before scanning anything
     checked_dirs = _Mutability().scan(readonly)
-    ident = _worker_identity()
     tag = f"aios-worker-{os.getpid()}-{os.urandom(6).hex()}"
     cgroup = _Cgroup()
     try:
