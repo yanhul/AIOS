@@ -1578,27 +1578,18 @@ def _special_probe(base, items, extra):
     return res, json.loads(res.stdout.decode().strip().splitlines()[-1])
 
 
-def test_special_files_in_a_readonly_tree_are_masked(open_base):
-    """R6-1: a world-writable host socket, a FIFO with a host reader and (host root) a device
-    node in a bound tree. The worker must not connect, write or see a device; the public file
-    next to them stays readable."""
+def test_device_nodes_in_a_readonly_tree_are_masked(open_base):
+    """R6-1: a device node in a bound tree is masked (and the read-only remount is nodev); the
+    public file next to it stays readable. Sockets and FIFOs refuse instead (R8-1, below)."""
+    if os.geteuid() != 0:
+        pytest.skip("BLOCKED: an unprivileged caller cannot create device nodes")
     tree = _mkdir(open_base / "tree", 0o755)
     _public(tree / "pub")
-    items = [("file", tree / "pub")]
-    with _HostListener() as host:
-        items.append(("sock", host.unix(tree / "sock")))
-        items.append(("fifo", host.fifo(tree / "fifo")))
-        if os.geteuid() == 0:
-            os.mknod(tree / "zero", 0o666 | 0o020000, os.makedev(1, 5))  # like /dev/zero
-            items.append(("dev", tree / "zero"))
-        res, out = _special_probe(open_base, items, [tree])
-    assert bytes(host.received) == b"", f"the worker reached a host endpoint: {bytes(host.received)!r}"
+    os.mknod(tree / "zero", 0o666 | 0o020000, os.makedev(1, 5))  # like /dev/zero
+    res, out = _special_probe(open_base, [("file", tree / "pub"), ("dev", tree / "zero")], [tree])
     assert out[str(tree / "pub")]["io"] == b"public-v1\n".hex(), out
-    for kind, path in items[1:]:
-        r = out[str(path)]
-        assert r["type"] == "reg" and r["size"] == 0, f"{kind} not masked: {r}"
-        assert r["io"] not in ("CONNECTED", "WROTE") and not str(r["io"]).startswith("0000"), r
-    print("host uid", os.geteuid(), out, "masked", res.report["private_entries_masked"])
+    r = out[str(tree / "zero")]
+    assert r["type"] == "reg" and r["size"] == 0 and not str(r["io"]).startswith("0000"), r
 
 
 @pytest.mark.parametrize("kind", ["sock", "fifo"])
@@ -1652,8 +1643,7 @@ def test_socket_created_during_the_run_needs_world_write(open_base):
                 f"p = {str(late)!r}\n"
                 "end = time.time() + 30\n"
                 "while not os.path.lexists(p) and time.time() < end:\n    time.sleep(0.05)\n"
-                "s = socket.socket(socket.AF_UNIX)\n"
-                "try:\n    s.connect(p); s.sendall(b'PING'); print('CONNECTED')\n"
+                "try:\n    s = socket.socket(socket.AF_UNIX); s.connect(p); s.sendall(b'PING'); print('CONNECTED')\n"
                 "except OSError as e:\n    print(type(e).__name__)\n")
         from core.worker_containment import ContainmentLimits, run_contained
         work = _mkdir(open_base / "wt", 0o755)
@@ -1803,6 +1793,401 @@ def test_worktree_entries_the_setup_identity_should_not_hand_over_refuse(tmp_pat
         res = run_contained([PY, "-c", code], cwd=work, env={"PATH": "/usr/bin:/bin"},
                             limits=ContainmentLimits(wall_seconds=60))
     except ContainmentUnavailable as exc:
-        assert ("hardlink" in str(exc)) if how == "hardlink" else ("not owned by the worktree owner" in str(exc)), exc
+        expect = ("hardlink",) if how == "hardlink" else ("not owned by the worktree owner", "not mapped into the sandbox")
+        assert any(e in str(exc) for e in expect), exc
         return
     pytest.fail(f"no refusal; worker read: {res.stdout.decode()!r} (secret {'LEAKED' if marker.encode() in res.stdout else 'not seen'})")
+
+
+# ------------------------------------------------------------------------------- round 8
+import importlib.util  # noqa: E402
+#
+# R8-1: a mask over a socket does not survive the host recreating it (the kernel drops a mount
+# whose dentry is unlinked), and any writer of a bound directory can add a socket during the
+# run. Sockets and FIFOs in a read-only tree now refuse, and every directory the worker can see
+# into must be writable only by host root or the caller (checked in the host namespace).
+# R8-2: unmapped host ids show as the overflow id inside the sandbox, so ownership equality in
+# the worktree copy could match two different host owners.
+
+R81_ENDPOINTS = [("sock", 0o777), ("sock", 0o770), ("fifo", 0o666)]
+
+
+@pytest.mark.parametrize("kind,mode", R81_ENDPOINTS)
+def test_existing_socket_or_fifo_in_a_readonly_tree_refuses(open_base, kind, mode):
+    """The reviewer's E2: a socket present at scan time used to be masked, and the host could
+    unlink and recreate it during the run. Now it refuses before the worker exists."""
+    import core.worker_containment as wc
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    with _HostListener() as host:
+        (host.unix if kind == "sock" else host.fifo)(_mkdir(tree / "run", 0o755) / f"svc.{kind}", mode)
+        with pytest.raises(wc.ContainmentUnavailable, match="socket or FIFO in a read-only tree"):
+            _special_probe(open_base, [(kind, tree / "run" / f"svc.{kind}")], [tree])
+    assert bytes(host.received) == b""
+
+
+def _untrusted_dir(open_base, how):
+    """A read-only tree with one nested directory another principal could write."""
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    bad = _mkdir(_mkdir(tree / "a", 0o755) / "b", 0o755)
+    if how == "other_writable":
+        bad.chmod(0o777)
+    elif how == "other_writable_sticky":
+        bad.chmod(0o1777)
+    elif how == "group_writable_unknown_group":
+        os.chown(bad, -1, 31006)  # no group entry: membership cannot be established
+        bad.chmod(0o775)
+    elif how == "untrusted_owner":
+        os.chown(bad, 31005, -1)
+    elif how == "acl_named_user":
+        _set_acl_entries(bad, [(0x02, 7, 31005)])
+    elif how == "acl_named_group":
+        _set_acl_entries(bad, [(0x08, 7, 31006)])
+    return tree, bad
+
+
+def _set_acl_entries(path: Path, named) -> None:
+    entries = [(0x01, 7, 0xFFFFFFFF), *[e for e in named if e[0] == 0x02], (0x04, 5, 0xFFFFFFFF),
+               *[e for e in named if e[0] == 0x08], (0x10, 7, 0xFFFFFFFF), (0x20, 5, 0xFFFFFFFF)]
+    raw = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+    try:
+        os.setxattr(path, "system.posix_acl_access", raw)
+    except OSError as exc:
+        pytest.skip(f"BLOCKED: POSIX ACLs unavailable here ({exc})")
+
+
+R81_UNTRUSTED = ["other_writable", "other_writable_sticky", "group_writable_unknown_group", "untrusted_owner",
+                 "acl_named_user", "acl_named_group"]
+
+
+@pytest.mark.parametrize("how", R81_UNTRUSTED)
+def test_directory_writable_by_another_principal_refuses(open_base, how):
+    import core.worker_containment as wc
+    if how in ("group_writable_unknown_group", "untrusted_owner") and os.geteuid() != 0:
+        pytest.skip("BLOCKED: an unprivileged caller cannot hand a directory to another user or group")
+    tree, bad = _untrusted_dir(open_base, how)
+    with pytest.raises(wc.ContainmentUnavailable, match="another principal could change it"):
+        _run_probe(open_base, "aios-secret-x", [tree / "pub"], [tree])
+
+
+@pytest.mark.parametrize("how", ["group_writable_trusted_group", "acl_write_for_caller_only"])
+def test_directory_writable_only_by_trusted_principals_is_bound(open_base, how):
+    """Positive control: write access that only host root or the caller can exercise is fine."""
+    import grp
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    sub = _mkdir(tree / "sub", 0o755)
+    if how == "group_writable_trusted_group":
+        gid = os.getgid()
+        names = {p.pw_name for p in __import__("pwd").getpwall() if p.pw_gid == gid} | set(grp.getgrgid(gid).gr_mem)
+        if not names <= {__import__("pwd").getpwuid(os.geteuid()).pw_name, "root"}:
+            pytest.skip(f"BLOCKED: the caller's group {gid} has other members here")
+        sub.chmod(0o775)
+    else:
+        _set_acl_entries(sub, [(0x02, 7, os.geteuid())])
+    res, data = _run_probe(open_base, "unused-" + uuid.uuid4().hex, [tree / "pub"], [tree])
+    assert data["reads"][str(tree / "pub")] == "other:public-v1\n", data
+    assert str(tree) in res.report["readonly"]["bound"] and "/usr" in res.report["readonly"]["bound"]
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o770])
+def test_untrusted_principal_cannot_plant_a_socket_after_ready(open_base, mode):
+    """The run-time half of R8-1: after the worker is running, another principal tries to
+    create (or recreate) a socket in a bound directory. It cannot: the directory passed the
+    mutability check, so only root or the caller can write it. The worker then tries to
+    connect and send."""
+    if os.geteuid() != 0:
+        pytest.skip("BLOCKED: acting as another principal needs host root")
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    target = tree / "late.sock"
+    marker = "aios-run-" + uuid.uuid4().hex
+    outcome = {}
+
+    def other_principal():
+        end = time.time() + 30
+        while time.time() < end and not _host_pids_with(marker[:9] + marker[9:]):
+            time.sleep(0.05)
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(r)
+            try:
+                os.setgroups([])
+                os.setgid(31006)
+                os.setuid(31005)
+                s = _socket.socket(_socket.AF_UNIX)
+                s.bind(str(target))
+                os.chmod(target, mode)
+                s.listen(1)
+                os.write(w, b"BOUND")
+                s.settimeout(10)
+                try:
+                    conn, _ = s.accept()
+                    os.write(w, b" GOT:" + conn.recv(64))
+                except OSError:
+                    pass
+            except OSError as exc:
+                os.write(w, type(exc).__name__.encode())
+            os._exit(0)
+        os.close(w)
+        data = b""
+        while chunk := os.read(r, 256):
+            data += chunk
+        os.waitpid(pid, 0)
+        outcome["other"] = data.decode()
+
+    t = threading.Thread(target=other_principal)
+    t.start()
+    code = ("import os, socket, time\n"
+            f"p = {str(target)!r}\n"
+            "time.sleep(1.5)\n"
+            "try:\n    s = socket.socket(socket.AF_UNIX); s.settimeout(2)\n"
+            "    s.connect(p); s.sendall(b'PING-FROM-WORKER'); print('CONNECTED')\n"
+            "except OSError as e:\n    print(type(e).__name__)\n")
+    from core.worker_containment import ContainmentLimits, run_contained
+    work = _mkdir(open_base / "wt", 0o755)
+    res = run_contained([PY, "-c", code, marker], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                        limits=ContainmentLimits(wall_seconds=60), extra_readonly_paths=[str(tree)])
+    t.join()
+    assert res.returncode == 0, res.stderr.decode()[-2000:]
+    assert outcome.get("other") == "PermissionError", outcome
+    assert res.stdout.decode().strip() in ("FileNotFoundError", "PermissionError"), res.stdout
+
+
+# --- R8-2: overflow ids in the worktree snapshot
+
+def _r82_worktree(tmp_path, case):
+    """Worktrees whose ownership the sandbox can only see through the overflow id."""
+    marker = "aios-secret-" + uuid.uuid4().hex
+    work = tmp_path / "wt"
+    work.mkdir()
+    (work / "ok.txt").write_text("fine\n")
+    secret = work / "secret"
+    if case == "alice_worktree_bob_root_0640":  # the reviewer's PoC
+        _write_secret(secret, marker, 0o640)
+        os.chown(secret, 31002, 0)
+        os.chown(work / "ok.txt", 31001, 31001)
+        os.chown(work, 31001, 31001)
+    elif case == "unmapped_uid_on_file":
+        _write_secret(secret, marker, 0o644)
+        os.chown(secret, 31002, 0)
+    elif case == "unmapped_gid_on_file":
+        _write_secret(secret, marker, 0o640)
+        os.chown(secret, 0, 31003)
+    elif case == "overflow_owner_on_worktree_root":  # entries stay mapped (root); only the top is not
+        _write_secret(secret, marker, 0o600)
+        os.chown(work, 31001, 31001)
+    elif case == "overflow_owner_on_nested_dir":
+        nested = work / "nested"
+        nested.mkdir()
+        _write_secret(nested / "secret", marker, 0o644)
+        os.chown(nested, 31002, 0)
+        secret = nested / "secret"
+    return work, secret, marker
+
+
+R82_CASES = ["alice_worktree_bob_root_0640", "unmapped_uid_on_file", "unmapped_gid_on_file",
+             "overflow_owner_on_worktree_root", "overflow_owner_on_nested_dir"]
+
+
+@pytest.mark.parametrize("case", R82_CASES)
+def test_overflow_ids_in_the_worktree_refuse_before_anything_runs(tmp_path, case):
+    """Host root calling, ids 31001-31003 unmapped in the sandbox. The snapshot must refuse
+    before copying content; the worker command never starts; no snapshot remains."""
+    import glob
+    from core.worker_containment import ContainmentError, ContainmentLimits, ContainmentUnavailable, run_contained
+    if os.geteuid() != 0:
+        pytest.skip("BLOCKED: an unprivileged caller cannot create files owned by unmapped ids")
+    work, secret, marker = _r82_worktree(tmp_path, case)
+    rel = os.path.relpath(secret, work)
+    run_marker = "aios-r82-" + uuid.uuid4().hex
+    seen = []
+    stop = threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            if _host_pids_with(run_marker[:9] + run_marker[9:]):
+                seen.append(True)
+            time.sleep(0.02)
+
+    before = set(glob.glob("/tmp/aios-worker-test-home-*"))
+    t = threading.Thread(target=watch)
+    t.start()
+    code = (f"import time\ntry:\n    print(open({rel!r}).read())\nexcept OSError as e:\n    print(type(e).__name__)\n"
+            "time.sleep(1)\n")
+    try:
+        with pytest.raises(ContainmentUnavailable) as info:
+            run_contained([PY, "-c", code, run_marker], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                          limits=ContainmentLimits(wall_seconds=60))
+    finally:
+        stop.set()
+        t.join()
+    assert not isinstance(info.value, ContainmentError)
+    assert "not mapped into the sandbox" in str(info.value), info.value
+    assert not seen, "the worker command started"
+    assert set(glob.glob("/tmp/aios-worker-test-home-*")) == before, "a snapshot root was left behind"
+
+
+def test_same_owner_worktree_copies_and_stays_readable(tmp_path):
+    """Positive control for R8-2 with the namespace maps in the report: every entry is owned by
+    the caller (mapped to the setup id), so the snapshot is made and readable."""
+    from core.worker_containment import ContainmentLimits, run_contained
+    work = tmp_path / "wt"
+    (work / "nested").mkdir(parents=True)
+    (work / "nested" / "data.txt").write_text("same-owner\n")
+    (work / "nested" / "data.txt").chmod(0o600)
+    res = run_contained([PY, "-c", "print(open('nested/data.txt').read().strip())"], cwd=work,
+                        env={"PATH": "/usr/bin:/bin"}, limits=ContainmentLimits(wall_seconds=60))
+    assert res.returncode == 0 and res.stdout.decode().strip() == "same-owner", res.stderr.decode()[-1500:]
+    ident = res.report["worker_identity"]
+    assert ident["uid_map"][0] == [0, os.geteuid(), 1] and ident["gid_map"][0] == [0, os.getegid(), 1], ident
+
+
+_R81_WORKER = r"""
+import json, os, socket, stat, sys, time
+path, pub = sys.argv[1], sys.argv[2]
+for _ in range(200):
+    try:
+        if stat.S_ISSOCK(os.stat(path).st_mode):
+            break
+    except OSError:
+        pass
+    time.sleep(0.05)
+out = {"seen_socket": stat.S_ISSOCK(os.stat(path).st_mode) if os.path.exists(path) else False}
+def attempt(name, fn):
+    try:
+        out[name] = fn()
+    except OSError as e:
+        out[name] = type(e).__name__
+def stream():
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2); s.connect(path)
+    s.sendall(b"STREAM-FROM-WORKER"); return "CONNECTED:" + s.recv(16).decode()
+def dgram():
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.sendto(b"DGRAM-FROM-WORKER", path); return "SENT"
+def pair_dgram():
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); a.sendto(b"PAIRD-FROM-WORKER", path); return "SENT"
+def pair_stream_sendto():
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM); a.sendto(b"PAIRS-FROM-WORKER", path); return "SENT"
+def pair_stream_connect():
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM); a.connect(path); return "CONNECTED"
+def pair_ok():
+    a, b = socket.socketpair(); a.sendall(b"x"); return b.recv(1).decode()
+for name, fn in [("stream", stream), ("dgram", dgram), ("pair_dgram", pair_dgram),
+                 ("pair_stream_sendto", pair_stream_sendto), ("pair_stream_connect", pair_stream_connect),
+                 ("pair_stream_local", pair_ok)]:
+    attempt(name, fn)
+out["pub"] = open(pub).read()
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o770])
+@pytest.mark.parametrize("start", ["regular_file_replaced", "absent"])
+def test_socket_created_or_recreated_by_the_host_after_ready_is_unreachable(open_base, mode, start):
+    """R8-1, the part a scan cannot cover: the host (a trusted principal, so the mutability
+    check allows it) unlinks a public file and binds a socket at the same path, or binds a new
+    one, after the worker is running. The worker tries stream connect, datagram sendto and
+    socketpair tricks; the host listener must receive nothing. socketpair(STREAM) still works."""
+    from core.worker_containment import ContainmentLimits, run_contained
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    target = tree / "svc.sock"
+    if start == "regular_file_replaced":
+        _public(target)
+    marker = "aios-r81-" + uuid.uuid4().hex
+    got = []
+    ready = threading.Event()
+    stop = threading.Event()
+
+    def host():
+        end = time.time() + 30
+        while time.time() < end and not _host_pids_with(marker[:9] + marker[9:]):
+            time.sleep(0.02)
+        if target.exists():
+            target.unlink()
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(target))
+        os.chmod(target, mode)
+        srv.listen(4)
+        srv.settimeout(0.1)
+        ready.set()
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+                conn.settimeout(1)
+                got.append(conn.recv(64))
+                conn.sendall(b"HOST")
+            except (TimeoutError, _socket.timeout, OSError):
+                pass
+        srv.close()
+
+    t = threading.Thread(target=host)
+    t.start()
+    try:
+        work = _mkdir(open_base / "wt", 0o755)
+        res = run_contained([PY, "-c", _R81_WORKER, str(target), str(tree / "pub"), marker], cwd=work,
+                            env={"PATH": "/usr/bin:/bin"}, limits=ContainmentLimits(wall_seconds=60),
+                            extra_readonly_paths=[str(tree)])
+    finally:
+        stop.set()
+        t.join()
+    assert ready.is_set(), "host never saw the worker running"
+    assert res.returncode == 0, res.stderr.decode()[-2000:]
+    out = json.loads(res.stdout.decode().strip().splitlines()[-1])
+    assert out["seen_socket"] is True, out  # the worker does see the new socket through the bind
+    for name in ("stream", "dgram", "pair_dgram"):
+        assert out[name] == "PermissionError", out
+    assert out["pair_stream_sendto"] != "SENT" and out["pair_stream_connect"] != "CONNECTED", out
+    assert out["pair_stream_local"] == "x", out
+    assert out["pub"] == "public-v1\n", out
+    assert got == [], got
+
+
+def test_worker_runs_under_the_af_unix_seccomp_filter(tmp_path):
+    """The filter is in force in the worker (Seccomp: 2), refuses socket(AF_UNIX) and io_uring,
+    and leaves AF_INET (loopback in the private net namespace) alone."""
+    from core.worker_containment import ContainmentLimits, run_contained
+    code = ("import ctypes, json, socket\nout = {}\n"
+            "out['status'] = [l.split()[1] for l in open('/proc/self/status') if l.startswith('Seccomp:')]\n"
+            "try:\n    socket.socket(socket.AF_UNIX); out['unix'] = 'ok'\nexcept OSError as e:\n    out['unix'] = type(e).__name__\n"
+            "socket.socket(socket.AF_INET).close(); out['inet'] = 'ok'\n"
+            "libc = ctypes.CDLL(None, use_errno=True); p = ctypes.create_string_buffer(120)\n"
+            "out['io_uring'] = [libc.syscall(425, 4, p), ctypes.get_errno()]\n"
+            "print(json.dumps(out))\n")
+    res = run_contained([PY, "-c", code], cwd=tmp_path, env={"PATH": "/usr/bin:/bin"},
+                        limits=ContainmentLimits(wall_seconds=60))
+    assert res.returncode == 0, res.stderr.decode()[-1500:]
+    out = json.loads(res.stdout.decode().strip())
+    assert out == {"status": ["2"], "unix": "PermissionError", "inet": "ok", "io_uring": [-1, 1]}, out
+
+
+def test_seccomp_filter_program_refuses_unknown_architectures():
+    """Fail closed: no filter for an architecture we have not encoded means no worker."""
+    spec = importlib.util.spec_from_file_location("_wci_r8", Path(__file__).resolve().parents[1] / "core" / "_worker_containment_init.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with pytest.raises(RuntimeError, match="refusing to run the worker"):
+        mod._unix_socket_filter("mips")
+    raw, n = mod._unix_socket_filter("x86_64")
+    assert len(raw) == 8 * n and n > 10
+
+
+def test_directory_appearing_between_the_host_check_and_the_init_scan_refuses(open_base, monkeypatch):
+    """The mutability check runs in the host namespace before the sandbox exists; the init then
+    walks the same trees. A directory that appears in between (here world-writable) was never
+    checked, so the init refuses it by device/inode instead of binding it."""
+    import core.worker_containment as wc
+    tree = _mkdir(open_base / "tree", 0o755)
+    _public(tree / "pub")
+    real = wc._Mutability.scan
+
+    def scan_then_add(self, readonly):
+        checked = real(self, readonly)
+        _mkdir(tree / "late", 0o777)
+        return checked
+
+    monkeypatch.setattr(wc._Mutability, "scan", scan_then_add)
+    with pytest.raises(wc.ContainmentUnavailable, match="was not checked for mutability"):
+        _run_probe(open_base, "aios-secret-x", [tree / "pub"], [tree])

@@ -148,6 +148,88 @@ def _drop_capabilities():
     _prctl(PR_SET_NO_NEW_PRIVS, 1)
 
 
+# --- R8-1: the worker may not create an unconnected AF_UNIX socket
+#
+# A pathname socket that the host binds inside a bound read-only tree while the worker runs is
+# visible through the bind mount, and nothing about the mount stops a connect(). The mutability
+# check (host side) keeps other principals from planting one, but host root and the caller can
+# still create sockets there at any time. So the worker gets a seccomp filter: socket(AF_UNIX)
+# is refused, socketpair(AF_UNIX) is allowed only for SOCK_STREAM (already connected; connect()
+# and sendto() with an address then fail with EISCONN), and io_uring (which can create and
+# connect sockets without passing through these syscalls) is refused. Non-native syscall ABIs
+# (32-bit compat, x32) are refused outright. An unknown architecture refuses the run.
+PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 22, 2
+_SECCOMP_ARCH = {  # machine -> (AUDIT_ARCH, socket, socketpair, io_uring_setup/enter/register, x32 bit)
+    "x86_64": (0xC000003E, 41, 53, (425, 426, 427), 0x40000000),
+    "aarch64": (0xC00000B7, 198, 199, (425, 426, 427), None),
+    "arm64": (0xC00000B7, 198, 199, (425, 426, 427), None),
+    "riscv64": (0xC00000F3, 198, 199, (425, 426, 427), None),
+}
+_RET_ALLOW, _RET_EPERM = 0x7FFF0000, 0x00050000 | errno.EPERM
+_LD_ABS, _JEQ, _JGE, _AND, _RET = 0x20, 0x15, 0x35, 0x54, 0x06
+AF_UNIX_NR, SOCK_STREAM_NR, SOCK_TYPE_MASK = 1, 1, 0xF
+
+
+def _unix_socket_filter(machine):
+    if machine not in _SECCOMP_ARCH or sys.byteorder != "little":
+        raise RuntimeError(f"no AF_UNIX seccomp filter for {machine}/{sys.byteorder}: refusing to run the worker")
+    arch, nr_socket, nr_pair, nr_uring, x32 = _SECCOMP_ARCH[machine]
+    prog = []  # entries: (code, jt-label, jf-label, k) with labels resolved below
+
+    def op(code, k=0, jt=None, jf=None, label=None):
+        prog.append([label, code, jt, jf, k])
+
+    op(_LD_ABS, 4)                                   # seccomp_data.arch
+    op(_JEQ, arch, None, "deny")
+    op(_LD_ABS, 0)                                   # seccomp_data.nr
+    if x32 is not None:
+        op(_JGE, x32, "deny", None)
+    op(_JEQ, nr_socket, "sock", None)
+    op(_JEQ, nr_pair, "pair", None)
+    for nr in nr_uring:
+        op(_JEQ, nr, "deny", None)
+    op(_RET, _RET_ALLOW)
+    op(_LD_ABS, 16, label="sock")                    # args[0] low word: domain
+    op(_JEQ, AF_UNIX_NR, "deny", None)
+    op(_RET, _RET_ALLOW)
+    op(_LD_ABS, 16, label="pair")
+    op(_JEQ, AF_UNIX_NR, None, "allow")
+    op(_LD_ABS, 24)                                  # args[1] low word: type | flags
+    op(_AND, SOCK_TYPE_MASK)
+    op(_JEQ, SOCK_STREAM_NR, "allow", "deny")
+    op(_RET, _RET_ALLOW, label="allow")
+    op(_RET, _RET_EPERM, label="deny")
+    where = {e[0]: i for i, e in enumerate(prog) if e[0]}
+    out = b""
+    for i, (_label, code, jt, jf, k) in enumerate(prog):
+        rel = [0 if t is None else where[t] - i - 1 for t in (jt, jf)]
+        if any(not 0 <= r <= 255 for r in rel):
+            raise RuntimeError("seccomp jump out of range")
+        out += struct.pack("<HBBI", code, rel[0], rel[1], k)
+    return out, len(prog)
+
+
+def _install_unix_socket_filter():
+    raw, count = _unix_socket_filter(platform.machine())
+    buf = ctypes.create_string_buffer(raw, len(raw))
+
+    class _Prog(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+    fprog = _Prog(count, ctypes.addressof(buf))
+    _errcheck(_libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(fprog), 0, 0), "seccomp filter")
+    with open("/proc/self/status") as fh:
+        mode = [line.split()[1] for line in fh if line.startswith("Seccomp:")]
+    if mode != ["2"]:
+        raise RuntimeError(f"seccomp filter not in force: {mode}")
+    try:
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
+    except PermissionError:
+        pass
+    else:
+        raise RuntimeError("AF_UNIX socket still creatable after the seccomp filter")
+
+
 def _apply_rlimits(limits):
     table = {
         "cpu_seconds": resource.RLIMIT_CPU,
@@ -289,6 +371,13 @@ def _pin(path, worker):
 
 
 _SPECIAL = (st_mod.S_ISSOCK, st_mod.S_ISFIFO, st_mod.S_ISCHR, st_mod.S_ISBLK)
+_ENDPOINT = (st_mod.S_ISSOCK, st_mod.S_ISFIFO)
+
+
+def _is_endpoint(mode):
+    """A socket or FIFO: a mask over one does not survive the host recreating it (the kernel
+    drops a mount whose dentry is unlinked), so one in a read-only tree refuses (R8-1)."""
+    return any(test(mode) for test in _ENDPOINT)
 
 
 def _is_special(mode):
@@ -315,6 +404,8 @@ def _scan_private(fd, st, root, rel, masks, limit, worker, depth=0):
     if depth > _MAX_DEPTH:
         raise OSError(0, f"read-only tree nested too deeply at {base}")
     check_owner(st, base)
+    if _is_endpoint(st.st_mode):
+        raise OSError(0, f"socket or FIFO in a read-only tree: {base}")
     if not st_mod.S_ISDIR(st.st_mode):
         if _is_special(st.st_mode) or not st.st_mode & 0o004:
             add("file", st, rel)
@@ -324,6 +415,8 @@ def _scan_private(fd, st, root, rel, masks, limit, worker, depth=0):
         return
     if _acl_names(fd, worker):  # a default ACL would hand future files to the worker
         raise OSError(0, f"{base} names the worker identity (ACL)")
+    if (st.st_dev, st.st_ino) not in _CHECKED_DIRS:  # R8-1: the parent's mutability check
+        raise OSError(0, f"read-only directory {base} was not checked for mutability")
     dfd = os.open(".", _O_DIRFD, dir_fd=fd)
     try:
         if (os.fstat(dfd).st_dev, os.fstat(dfd).st_ino) != (st.st_dev, st.st_ino):
@@ -347,6 +440,8 @@ def _scan_private(fd, st, root, rel, masks, limit, worker, depth=0):
                     os.close(cfd)
             elif st_mod.S_ISDIR(est.st_mode):
                 add("dir", est, rel + [name])
+            elif _is_endpoint(est.st_mode):
+                raise OSError(0, f"socket or FIFO in a read-only tree: {path}")
             elif _is_special(est.st_mode) or not est.st_mode & 0o004:
                 add("file", est, rel + [name])
     finally:
@@ -439,9 +534,23 @@ def _denied_inside(fd, walked, denied):
     return found
 
 
+_CHECKED_DIRS = set()
+
+
+def _overflow_ids():
+    """The kernel's overflow uid/gid: what an unmapped host id looks like in this namespace."""
+    ids = []
+    for kind in ("uid", "gid"):
+        with open(f"/proc/sys/kernel/overflow{kind}") as fh:
+            ids.append(int(fh.read().strip()))
+    return tuple(ids)
+
+
 def _pin_readonly(cfg):
     """Pin, check and scan every read-only path. Returns (plan, masks, summary)."""
     worker = int(cfg["identity"]["uid"])
+    _CHECKED_DIRS.clear()
+    _CHECKED_DIRS.update((int(d), int(i)) for d, i in cfg["checked_dirs"])
     denied = cfg["denied"]
     plan, masks = [], []
     summary = {"bound": [], "links": [], "unreachable": [], "missing": [], "denied_skipped": []}
@@ -516,7 +625,7 @@ _O_SRC = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 _MAX_DEPTH = 256
 
 
-def _copy_worktree(src, dst, owner):
+def _copy_worktree(src, dst, owner, overflow):
     """Copy ``src`` to ``dst`` through directory fds only: no path is re-resolved, no symlink is
     followed (copied as a link, resolved later inside the sandbox), anything but a regular file,
     directory or symlink refuses. Modes keep their rwx bits (owner gets rw/rwx), setuid/setgid
@@ -524,7 +633,9 @@ def _copy_worktree(src, dst, owner):
     top = os.open(src, _O_SRC | os.O_DIRECTORY)
     try:
         st = os.fstat(top)
-        _copy_dir(top, dst, owner, 0, st.st_uid)
+        if st.st_uid == overflow[0] or st.st_gid == overflow[1]:
+            raise OSError(0, "the worktree's owner or group is not mapped into the sandbox (overflow id)")
+        _copy_dir(top, dst, owner, 0, st.st_uid, overflow)
         os.chown(dst, owner, owner)
         os.chmod(dst, (st.st_mode & 0o777) | 0o700)
     finally:
@@ -536,11 +647,13 @@ def _same_state(a, b):
         (b.st_dev, b.st_ino, b.st_size, b.st_mtime_ns, b.st_ctime_ns)
 
 
-def _copy_dir(dfd, dst, owner, depth, tree_uid):
+def _copy_dir(dfd, dst, owner, depth, tree_uid, overflow):
     """R5-5: every entry must belong to the worktree's owner and no regular file may have a
     second name (a hardlink would pull in another file's content with the setup identity's
     access). R5-4: a file whose size or timestamps change while it is copied, or whose source
-    no longer matches the copy afterwards, refuses (no torn copy)."""
+    no longer matches the copy afterwards, refuses (no torn copy). R8-2: ids are compared in this
+    namespace, where every unmapped host id shows as the overflow id, so an entry (or the
+    worktree) owned by an overflow uid or gid refuses before any content is read."""
     if depth > _MAX_DEPTH:
         raise OSError(0, "worktree nested too deeply")
     with os.scandir(dfd) as it:
@@ -548,6 +661,8 @@ def _copy_dir(dfd, dst, owner, depth, tree_uid):
     for name in names:
         target = f"{dst}/{name}"
         st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        if st.st_uid == overflow[0] or st.st_gid == overflow[1]:
+            raise OSError(0, f"worktree entry {name!r} has an owner or group not mapped into the sandbox")
         if st.st_uid != tree_uid:
             raise OSError(0, f"worktree entry {name!r} is not owned by the worktree owner")
         if st_mod.S_ISLNK(st.st_mode):
@@ -565,7 +680,7 @@ def _copy_dir(dfd, dst, owner, depth, tree_uid):
                 raise OSError(0, f"worktree file {name!r} has {cur.st_nlink} names (hardlink)")
             if st_mod.S_ISDIR(cur.st_mode):
                 os.mkdir(target, 0o700)
-                _copy_dir(fd, target, owner, depth + 1, tree_uid)
+                _copy_dir(fd, target, owner, depth + 1, tree_uid, overflow)
                 os.chown(target, owner, owner)
                 os.chmod(target, (cur.st_mode & 0o777) | 0o700)
             else:
@@ -602,6 +717,10 @@ def _copy_dir(dfd, dst, owner, depth, tree_uid):
 def _build_root(cfg, status):
     lim = cfg["limits"]
     root = cfg["root"]
+    overflow = _overflow_ids()
+    if set(overflow) & {0, int(cfg["identity"]["uid"]), int(cfg["identity"]["gid"])}:
+        raise OSError(0, f"overflow ids {overflow} collide with mapped ids: mapped and unmapped "
+                         "owners cannot be told apart")
     plan, masks, summary = _pin_readonly(cfg)
     status.emit(event="readonly", masks=len(masks), **summary)
     _after_pin(cfg, plan, masks)
@@ -669,7 +788,7 @@ def _build_root(cfg, status):
     _mount("tmpfs", root + work, "tmpfs", MS_NOSUID | MS_NODEV,
            f"size={int(lim['workspace_write_bytes'])},nr_inodes={int(lim['workspace_write_inodes'])},mode=0700")
     try:
-        _copy_worktree(work, root + work, worker)
+        _copy_worktree(work, root + work, worker, overflow)
     except OSError as exc:
         raise OSError(exc.errno or 0, f"worktree snapshot failed: {exc}") from None
     # switch root and drop the host tree entirely
@@ -731,6 +850,7 @@ def _init_main(cfg, status):
             _drop_capabilities()
             _become_worker(int(cfg["identity"]["uid"]))
             os.chdir(cfg["cwd"])
+            _install_unix_socket_filter()
         except BaseException as exc:  # noqa: BLE001 - identity/limits not established: never exec
             try:
                 os.write(ident_w, f"{type(exc).__name__}: {exc}".encode()[:2000])

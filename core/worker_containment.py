@@ -66,9 +66,12 @@ process's own cgroups when writable (host root). The module never changes host c
 from __future__ import annotations
 
 import hashlib
+import errno
 import json
 import os
 import secrets
+import stat as st_mod
+import struct
 import selectors
 import shutil
 import signal
@@ -629,6 +632,147 @@ def _readonly_paths(command: Sequence[str], env: Mapping[str, str], extra: Seque
     return out
 
 
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = 1, 2, 4, 8, 16, 32
+MAX_CHECKED_DIRS = 200_000
+
+
+class _Mutability:
+    """R8-1: who could change a read-only tree while the worker runs.
+
+    A bound tree is a live view, so whoever can create, remove or rename entries in a directory
+    the worker can see into can, during the run, put a socket there or remove a mask (the
+    kernel drops a mount whose dentry is unlinked). This check runs in the host namespace, where
+    owners and ACL ids are real host ids (inside the sandbox an unmapped id collapses to the
+    overflow id). Trusted writers: host root and the calling UID, who start the worker anyway.
+    Every directory the worker can list+search (o+rx) in every reachable read-only tree must be:
+    owned by a trusted UID (an owner can always chmod); not writable by "other"; group-writable
+    (mode or ACL group-obj, under the ACL mask) only for a group whose members are all trusted;
+    and carry no named ACL entry granting write to an untrusted user or group. Anything that
+    cannot be established refuses. The init only descends into directories listed here (by
+    dev/inode), so the object it binds is the object checked here."""
+
+    def __init__(self) -> None:
+        import pwd
+        self.trusted_uids = {0, os.geteuid()}
+        self.trusted_names = set()
+        for uid in self.trusted_uids:
+            try:
+                self.trusted_names.add(pwd.getpwuid(uid).pw_name)
+            except KeyError:
+                pass
+        self._gids: dict[int, bool] = {}
+        self._primary: dict[int, set[str]] | None = None
+        self.checked: list[list[int]] = []
+
+    def gid_trusted(self, gid: int) -> bool:
+        if gid not in self._gids:
+            import grp
+            import pwd
+            try:
+                members = set(grp.getgrgid(gid).gr_mem)
+            except KeyError:
+                self._gids[gid] = False  # membership unknown: not trusted
+                return False
+            if self._primary is None:
+                self._primary = {}
+                for entry in pwd.getpwall():
+                    self._primary.setdefault(entry.pw_gid, set()).add(entry.pw_name)
+            members |= self._primary.get(gid, set())
+            self._gids[gid] = members <= self.trusted_names
+        return self._gids[gid]
+
+    def check_dir(self, fd: int, st: os.stat_result, path: str) -> None:
+        def refuse(why: str) -> None:
+            raise ContainmentUnavailable(f"read-only directory {path} {why}; another principal could "
+                                         "change it while the worker runs")
+        if st.st_uid not in self.trusted_uids:
+            refuse(f"is owned by uid {st.st_uid}")
+        if st.st_mode & 0o002:
+            refuse("is writable by others")
+        try:
+            raw = os.getxattr(f"/proc/self/fd/{fd}", "system.posix_acl_access")
+        except OSError as exc:
+            if exc.errno not in (errno.ENODATA, errno.EOPNOTSUPP, errno.ENOTSUP):
+                raise ContainmentUnavailable(f"cannot read the ACL of {path}: {exc}") from exc
+            raw = b""
+        if not raw:
+            if st.st_mode & 0o020 and not self.gid_trusted(st.st_gid):
+                refuse(f"is group-writable for gid {st.st_gid}, whose members are not all trusted")
+            return
+        if len(raw) < 4 or (len(raw) - 4) % 8:
+            raise ContainmentUnavailable(f"malformed ACL on {path}")
+        entries = [struct.unpack_from("<HHI", raw, off) for off in range(4, len(raw), 8)]
+        mask = next((perm for tag, perm, _ in entries if tag == _ACL_MASK), 7)
+        for tag, perm, ident in entries:
+            if tag == _ACL_OTHER and perm & 2:
+                refuse("is writable by others (ACL)")
+            if not perm & mask & 2:
+                continue
+            if tag == _ACL_USER and ident not in self.trusted_uids:
+                refuse(f"grants write to uid {ident} by ACL")
+            if tag == _ACL_GROUP and not self.gid_trusted(ident):
+                refuse(f"grants write to gid {ident} by ACL")
+            if tag == _ACL_GROUP_OBJ and not self.gid_trusted(st.st_gid):
+                refuse(f"is group-writable (ACL) for gid {st.st_gid}, whose members are not all trusted")
+
+    def scan(self, readonly: Sequence[str]) -> list[list[int]]:
+        o_pin = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+        for path in readonly:
+            comps = [c for c in path.split("/") if c]
+            fd = os.open("/", o_pin | os.O_DIRECTORY)
+            try:
+                st = os.fstat(fd)
+                reachable = True
+                for comp in comps:  # same walk as the init: no symlink, ancestors o+x
+                    if not st_mod.S_ISDIR(st.st_mode) or not st.st_mode & 0o001:
+                        reachable = False
+                        break
+                    try:
+                        nfd = os.open(comp, o_pin, dir_fd=fd)
+                    except (FileNotFoundError, NotADirectoryError):
+                        reachable = False
+                        break
+                    os.close(fd)
+                    fd, st = nfd, os.fstat(nfd)
+                    if st_mod.S_ISLNK(st.st_mode):
+                        reachable = False
+                        break
+                if reachable and st_mod.S_ISDIR(st.st_mode) and (st.st_mode & 0o005) == 0o005:
+                    self._walk(fd, st, "/" + "/".join(comps), 0)
+            except OSError as exc:
+                raise ContainmentUnavailable(f"mutability check failed at {path}: {exc}") from exc
+            finally:
+                os.close(fd)
+        return self.checked
+
+    def _walk(self, fd: int, st: os.stat_result, path: str, depth: int) -> None:
+        if depth > 256:
+            raise ContainmentUnavailable(f"read-only tree nested too deeply at {path}")
+        self.check_dir(fd, st, path)
+        self.checked.append([st.st_dev, st.st_ino])
+        if len(self.checked) > MAX_CHECKED_DIRS:
+            raise ContainmentUnavailable(f"more than {MAX_CHECKED_DIRS} directories under the read-only paths")
+        dfd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            if (os.fstat(dfd).st_dev, os.fstat(dfd).st_ino) != (st.st_dev, st.st_ino):
+                raise ContainmentUnavailable(f"read-only directory changed while checking: {path}")
+            with os.scandir(dfd) as it:
+                names = [e.name for e in it]
+            for name in names:
+                est = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if st_mod.S_ISDIR(est.st_mode) and (est.st_mode & 0o005) == 0o005:
+                    cfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=dfd)
+                    try:
+                        cst = os.fstat(cfd)
+                        if (cst.st_dev, cst.st_ino) != (est.st_dev, est.st_ino):
+                            raise ContainmentUnavailable(f"read-only directory changed while checking: {path}/{name}")
+                        self._walk(cfd, cst, f"{path}/{name}", depth + 1)
+                    finally:
+                        os.close(cfd)
+        finally:
+            os.close(dfd)
+
+
 def probe() -> dict:
     """Report whether the containment can be established here (runs a trivial command)."""
     try:
@@ -674,6 +818,7 @@ def run_contained(
     # Filesystem policy first: it needs no kernel state and refuses before anything is created.
     skipped: list[str] = []
     readonly = _readonly_paths(command, env, extra_readonly_paths, skipped)
+    checked_dirs = _Mutability().scan(readonly)
     ident = _worker_identity()
     tag = f"aios-worker-{os.getpid()}-{os.urandom(6).hex()}"
     cgroup = _Cgroup()
@@ -698,6 +843,7 @@ def run_contained(
     cfg = {
         "command": command, "cwd": workdir, "env": run_env, "root": root, "home": home,
         "readonly_paths": readonly, "denied": _denied_paths(), "max_masks": MAX_MASKS,
+        "checked_dirs": checked_dirs,
         "allow_network": bool(allow_network),
         "identity": {"uid": WORKER_NS_ID, "gid": WORKER_NS_ID},
         "idmap": {k: _id_lines(ident, k) for k in ("uid", "gid")},
