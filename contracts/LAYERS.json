@@ -27,7 +27,8 @@
       "core.try_operation_receipt",
       "core.verification",
       "core.anchor",
-      "core.recovery_bundle"
+      "core.recovery_bundle",
+      "core.issuer_lifecycle"
     ],
     "5": [
       "core.mutation",
