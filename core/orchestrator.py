@@ -282,7 +282,7 @@ class _VersionedStore:
             # D8b-C write-ahead: anchor the next state's digest (and its L6
             # decision) BEFORE the local write, confirm it after.
             decision = self._terminal_lookup(state) if self._terminal_lookup else None
-            self._anchor.prepare(self._version + 1, state, decision)
+            self._anchor.prepare(self._inner, self._version + 1, state, decision)
         try:
             result = self._inner.save_if(state, self._version)
             if result is False:  # store reports a lost CAS by return value

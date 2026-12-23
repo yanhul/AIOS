@@ -84,7 +84,12 @@ def start_anchor_service(directory, *, auto_enroll, socket_adopt=False):
         argv.append("--auto-enroll")
     if socket_adopt:
         argv.append("--allow-socket-adopt")
-    proc = _subprocess.Popen(argv, cwd=str(root), stdout=_subprocess.PIPE, stderr=_subprocess.PIPE, text=True)
+    import os as _os
+    env = dict(_os.environ)
+    if auto_enroll or socket_adopt:
+        env["AIOS_ANCHOR_SERVICE_TEST_ONLY"] = "1"
+    proc = _subprocess.Popen(argv, cwd=str(root), stdout=_subprocess.PIPE, stderr=_subprocess.PIPE, text=True,
+                             env=env)
     if proc.stdout.readline().strip() != "ready":
         proc.kill()
         raise RuntimeError("anchor service failed to start: " + proc.stderr.read())
@@ -134,7 +139,7 @@ def adopt_local_state(anchor, inner):
     from core.anchor import digest
     from core.effect_authority import read_terminal_decision
     state, version = inner.load_versioned()
-    wal_id, generation = anchor._wal_identity(inner)
+    wal = anchor.wal_identity(inner) or {"wal_id": None, "generation": None, "head": None, "sequence": 0}
     decision = None
     aios_dir = anchor.aios_dir
     if aios_dir is not None and isinstance(state, dict) and state.get("status") in ("PASS", "BLOCKED", "INCONCLUSIVE"):
@@ -144,7 +149,8 @@ def adopt_local_state(anchor, inner):
             decision = None
         if decision is not None and decision.get("status") != state.get("status"):
             decision = None
-    point = {"version": version, "digest": digest(state), "wal_id": wal_id, "generation": generation,
+    point = {"version": version, "digest": digest(state), "wal_id": wal["wal_id"],
+             "generation": wal["generation"], "wal_head": wal["head"], "wal_sequence": wal["sequence"],
              "terminal_status": decision["status"] if decision else None,
              "terminal_decision_digest": digest(dict(decision)) if decision else None}
     anchor._call("adopt", committed=point)

@@ -235,6 +235,7 @@ class WalReplay:
     dropped_tail_records: int
     wal_id: str | None = None
     head: str = WAL_GENESIS
+    generation: int | None = None  # read from the v2 records, never synthesized
 
 
 class DurableTransitionLog:
@@ -452,6 +453,7 @@ class DurableTransitionLog:
         dropped = 0
         head = WAL_GENESIS
         wal_id = None
+        generation = None
         with os.fdopen(_open_checked(self.path, os.O_RDONLY), "rb") as fh:
             lines = fh.readlines()
 
@@ -502,6 +504,10 @@ class DurableTransitionLog:
                     raise DurableWalIntegrityError(f"WAL identity changed at line {line}")
                 if type(body["generation"]) is not int or body["generation"] != WAL_GENERATION:
                     raise DurableWalIntegrityError(f"WAL generation invalid at line {line}")
+                if generation is None:
+                    generation = body["generation"]
+                elif body["generation"] != generation:
+                    raise DurableWalIntegrityError(f"WAL generation changed at line {line}")
             elif version == self.LEGACY_VERSION and type(version) is int:
                 if wal_id is not None:
                     raise DurableWalIntegrityError(f"legacy WAL record after v2 chain at line {line}")
@@ -527,7 +533,7 @@ class DurableTransitionLog:
 
         if self.expected_wal_id is not None and records and wal_id is None:
             raise DurableWalIntegrityError("WAL has no v2 identity but one is expected")
-        return WalReplay(tuple(records), dropped, wal_id, head)
+        return WalReplay(tuple(records), dropped, wal_id, head, generation)
 
 
 __all__ = [

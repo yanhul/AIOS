@@ -263,7 +263,7 @@ def test_v1_downgrade_of_the_same_states_is_detected(tmp_path):
     world, store = _passed(tmp_path)
     _write(store, _rechain(_rows(store), version=1))
     assert store.load_versioned()[1] > 0  # still a readable legacy WAL
-    _blocked_by_anchor(world, store, "replaced or downgraded WAL")
+    _blocked_by_anchor(world, store, "downgraded WAL")
 
 
 def test_chain_aware_forged_append_is_an_unanchored_write(tmp_path):
@@ -381,7 +381,7 @@ def test_concurrent_runtimes_cannot_both_advance_the_anchor(tmp_path):
     a.record = {**a.record, "committed": {**a.record["committed"], "terminal_status": None,
                                           "terminal_decision_digest": None}}
     with pytest.raises(AnchorRefused, match="terminal"):
-        a.prepare(a.record["committed"]["version"] + 1, {"x": 1}, None)
+        a.prepare(store, a.record["committed"]["version"] + 1, {"x": 1}, None)
 
 
 def test_counter_cas_refuses_a_stale_writer(tmp_path):
@@ -393,9 +393,9 @@ def test_counter_cas_refuses_a_stale_writer(tmp_path):
     a._call("begin")
     b = GovernedAnchor(client, store_id, execution_id)
     b.record = dict(a.record)
-    a.prepare(1, {"n": 1}, None)
+    a.prepare(None, 1, {"n": 1}, None)
     with pytest.raises(AnchorRefused, match="counter mismatch|already pending"):
-        b.prepare(1, {"n": 2}, None)
+        b.prepare(None, 1, {"n": 2}, None)
 
 
 # --- residual limitations (documented, not remediated) -------------------------
@@ -416,15 +416,15 @@ def test_residual_a_same_uid_attacker_can_drive_the_anchor_forward(tmp_path):
         anchor.record = client.call("read", store_id=anchor.store_id, execution_id=anchor.execution_id)["record"]
         assert anchor.record["committed"]["terminal_status"] == "INCONCLUSIVE"
         with pytest.raises(AnchorRefused):  # terminal executions cannot be advanced
-            anchor.prepare(version + 1, dict(state, note="forged"), None)
+            anchor.prepare(store2, version + 1, dict(state, note="forged"), None)
     finally:
         os.environ[ANCHOR_NAMESPACE_ENV] = os.environ[ANCHOR_NAMESPACE_ENV][:-2]
     client = AnchorClient.from_environment()
     store_id = ea.load_store_identity(world["aios"])
     fresh = GovernedAnchor(client, store_id, "EX-" + "a" * 64)
     fresh._call("begin")
-    fresh.prepare(1, {"forged": True}, None)        # anyone with socket access can do this
-    fresh.confirm(store, 1)
+    fresh.prepare(None, 1, {"forged": True}, None)  # anyone with socket access can do this
+    fresh.confirm(None, 1)
     assert fresh.record["committed"]["digest"] == digest({"forged": True})
 
 
@@ -449,7 +449,8 @@ def test_residual_anchor_under_the_same_uid_can_be_rolled_back_by_editing_its_st
     data = json.loads(snapshot_anchor)
     rec = data["namespaces"][os.environ[ANCHOR_NAMESPACE_ENV]]["executions"][_execution(world)]
     rec["committed"] = {"version": 1, "digest": digest(rows[0]["payload"]["state"]), "wal_id": rows[0]["wal_id"],
-                        "generation": 1, "terminal_status": None, "terminal_decision_digest": None}
+                        "generation": 1, "wal_head": rows[0]["checksum"], "wal_sequence": 1,
+                        "terminal_status": None, "terminal_decision_digest": None}
     rec["pending"] = None
     state_file.write_bytes(json.dumps(data).encode())
     result = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))
