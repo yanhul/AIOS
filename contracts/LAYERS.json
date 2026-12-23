@@ -26,7 +26,8 @@
       "core.trusted_test_evidence",
       "core.try_operation_receipt",
       "core.verification",
-      "core.anchor"
+      "core.anchor",
+      "core.recovery_bundle"
     ],
     "5": [
       "core.mutation",

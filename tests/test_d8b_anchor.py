@@ -302,16 +302,16 @@ def test_crash_after_prepare_before_local_write_is_rolled_forward_safely(tmp_pat
         "read", store_id=ea.load_store_identity(world["aios"]), execution_id=_execution(world))["record"]
     assert pending["pending"] is not None and pending["pending"]["version"] == store.load_versioned()[1] + 1
     assert pending["pending"]["terminal_status"] == "PASS"
-    result = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))
-    # D8b v4.2: a terminal pending point is never aborted (that would let the
-    # runtime erase a veto). Without the local write the run is held BLOCKED by
-    # the anchor layer; no false PASS, the pending terminal stays in place.
-    assert result["status"] == "BLOCKED" and result["block_reason"].startswith(orch.ANCHOR_REASON), result
-    assert "terminal pending" in result["block_reason"], result
+    adapter = Adapter()
+    result = governed(world, adapter, WalStateStore(str(store.snapshot_path)))
+    # D8b v4.2 (A): a terminal pending point is never aborted; the restart
+    # completes exactly the anchored write from the durable recovery bundle Q.
+    assert result["status"] == "PASS" and adapter.calls == 0, result
     record = AnchorClient.from_environment().call(
         "read", store_id=ea.load_store_identity(world["aios"]), execution_id=_execution(world))["record"]
-    assert record["pending"] is not None and record["pending"]["terminal_status"] == "PASS"
-    assert record["committed"]["version"] == store.load_versioned()[1]
+    assert record["pending"] is None and record["committed"]["terminal_status"] == "PASS"
+    from core.recovery_bundle import bundle_path
+    assert not os.path.exists(bundle_path(world["aios"], _execution(world)))  # Q spent
 
 
 def test_crash_after_local_write_before_confirm_is_confirmed_on_resume(tmp_path, monkeypatch):

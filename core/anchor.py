@@ -428,11 +428,10 @@ class GovernedAnchor:
                 self._check_wal(wal, committed, extra=0)
                 if pending["terminal_status"] is not None:
                     # D8b v4.2: a terminal pending point is never aborted (veto
-                    # erasure). Completion needs the recovery bundle.
-                    raise AnchorStuck(
-                        "a terminal pending point exists but the local write is missing; "
-                        "the execution is held fail-closed until it is completed or recovered by an operator")
-                self.abort()                          # crash before it (non-terminal only)
+                    # erasure). Roll forward from Q, or AnchorStuck.
+                    self._recover_terminal(inner, terminal_decision)
+                else:
+                    self.abort()                      # crash before it (non-terminal only)
             else:
                 raise AnchorContinuityError(
                     f"local state version {version} matches neither the anchored version "
@@ -489,6 +488,13 @@ class GovernedAnchor:
                    "target_generation": wal_record["generation"] if wal_record else None,
                    "target_wal_head": wal_record["checksum"] if wal_record else None,
                    "target_wal_sequence": wal_record["sequence"] if wal_record else 0}
+        if terminal_decision is not None and wal_record is not None and self.aios_dir is not None:
+            # D8b v4.2 (A): the recovery bundle Q is durable BEFORE the anchor
+            # holds a terminal pending point that can never be aborted.
+            from . import recovery_bundle as rb
+            rb.write_bundle(self.aios_dir, rb.build_bundle(
+                store_id=self.store_id, execution_id=self.execution_id, source_point=committed, pending=pending,
+                wal_record=wal_record, decision=terminal_decision, decision_digest=terminal_decision_digest))
         self._call("prepare", expected_counter=self.record["counter"], pending=pending,
                    wal_record=dict(wal_record) if wal_record else None)
 
@@ -502,6 +508,36 @@ class GovernedAnchor:
         self._call("confirm", expected_counter=self.record["counter"], version=version,
                    wal_id=wal["wal_id"], generation=wal["generation"],
                    wal_head=wal["head"], wal_sequence=wal["sequence"])
+        if pending["terminal_status"] is not None and self.aios_dir is not None:
+            from . import recovery_bundle as rb
+            rb.delete_bundle(self.aios_dir, self.execution_id)  # Q is spent once confirmed
+
+    def _recover_terminal(self, inner: Any, terminal_decision: Mapping[str, Any] | None) -> None:
+        """K2: the anchor holds a terminal pending point, the local write is
+        missing. Complete exactly that write from Q, or raise AnchorStuck."""
+        from . import recovery_bundle as rb
+        from .durable_wal import DurableTransitionLog
+        committed = self.record["committed"]
+        operator = ("operator path: keep the anchor pending point, inspect "
+                    f"{rb.bundle_path(self.aios_dir or '<aios_dir>', self.execution_id)}, restore the exact "
+                    "bundle or reconcile out of band; never abort or re-decide")
+        try:
+            if self.aios_dir is None or getattr(inner, "wal", None) is None:
+                raise rb.RecoveryBundleError("no WAL-backed store or authority directory to recover into")
+            bundle = rb.load_bundle(self.aios_dir, self.execution_id)
+            rb.verify_bundle(bundle, store_id=self.store_id, execution_id=self.execution_id, record=self.record,
+                             decision_on_disk=terminal_decision,
+                             record_checksum=DurableTransitionLog.record_checksum,
+                             state_digest=lambda s: digest(s), decision_digest=lambda d: digest(dict(d)))
+            inner.commit_prepared(bundle["wal_record"], committed["version"])
+        except Exception as exc:  # noqa: BLE001 - every failure is fail-closed STUCK
+            raise AnchorStuck(
+                "a terminal pending point exists but the local write is missing and cannot be recovered "
+                f"({type(exc).__name__}: {exc}); held fail-closed; {operator}") from None
+        wal = self.wal_identity(inner)
+        self._check_wal(wal, committed, extra=1)
+        self._check_target(wal, self.record["pending"])
+        self.confirm(inner, self.record["pending"]["version"])
 
     def abort(self) -> bool:
         """Abort a non-terminal pending point. A terminal pending point is never
