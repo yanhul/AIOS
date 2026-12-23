@@ -218,7 +218,29 @@ _EXECUTION_ID = re.compile(r"EX-[0-9a-f]{64}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _TERMINAL_FIELDS = ("record_type", "store_id", "execution_id", "contract_id", "permit_id", "actor", "status",
                     "step", "effect_ids", "history_digest", "terminal_evidence_digest", "caller_verification",
-                    "decided_at")
+                    "terminal_cause", "decision_core_digest", "decided_at")
+# D8b v4.2 (E1): why the execution ended is part of the immutable L6 decision.
+# PASS has exactly one cause; a non-PASS decision can never claim it.
+TERMINAL_CAUSES = frozenset({"VERIFIED_PASS", "VERIFIER_REJECTED", "EXECUTION_FAILURE", "BUDGET_EXHAUSTED",
+                             "AUTHORITY_BLOCK", "POLICY_TERMINAL"})
+_DECISION_CORE_DOMAIN = b"AIOS-DECISION-CORE\x00v1\x00"
+
+
+def decision_core_digest(record):
+    """Digest of the decision core: every field except decided_at and the
+    digest itself (an attestation, when M2 exists, signs this value)."""
+    core = {k: record[k] for k in _TERMINAL_FIELDS if k not in ("decided_at", "decision_core_digest")}
+    return hashlib.sha256(_DECISION_CORE_DOMAIN + canonical_json(core).encode("utf-8")).hexdigest()
+
+
+def _validate_terminal_cause(value, status):
+    if (not isinstance(value, dict) or set(value) != {"kind", "detail_digest"}
+            or not isinstance(value["kind"], str) or value["kind"] not in TERMINAL_CAUSES
+            or not isinstance(value["detail_digest"], str) or not _HEX64.fullmatch(value["detail_digest"])):
+        raise TransitionError("terminal cause is malformed")
+    if (status == "PASS") != (value["kind"] == "VERIFIED_PASS"):
+        raise TransitionError("terminal cause does not match the terminal status")
+    return dict(value)
 
 
 class TerminalDecisionConflict(TransitionError):
@@ -288,6 +310,12 @@ def _validate_terminal_record(record, execution_id):
     if type(record["decided_at"]) is not float or not _is_finite_number(record["decided_at"]):
         raise TransitionError("terminal decision record is malformed: decided_at")
     _validate_caller_verification(record["caller_verification"], record["status"])
+    try:
+        _validate_terminal_cause(record["terminal_cause"], record["status"])
+    except TransitionError as exc:
+        raise TransitionError(f"terminal decision record is malformed: {exc}") from None
+    if record["decision_core_digest"] != decision_core_digest(record):
+        raise TransitionError("terminal decision record is malformed: decision_core_digest")
 
 
 def _validate_caller_verification(value, status):
@@ -308,7 +336,8 @@ def _same_decision(a, b):
 
 
 def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, actor, status, step,
-                             effect_ids, history_digest, terminal_evidence_digest, caller_verification):
+                             effect_ids, history_digest, terminal_evidence_digest, caller_verification,
+                             terminal_cause):
     """Record the governed terminal decision once (idempotent for an identical decision)."""
     _validate_strings(("contract_id", contract_id), ("permit_id", permit_id), ("actor", actor))
     rel = _terminal_rel(execution_id)
@@ -321,6 +350,8 @@ def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, 
             raise TransitionError(f"{label} is malformed")
     caller_verification = _validate_caller_verification(
         dict(caller_verification) if isinstance(caller_verification, Mapping) else caller_verification, status)
+    terminal_cause = _validate_terminal_cause(
+        dict(terminal_cause) if isinstance(terminal_cause, Mapping) else terminal_cause, status)
     if not isinstance(effect_ids, (list, tuple)) or len(effect_ids) != step:
         raise TransitionError("terminal decision must name exactly one effect per completed step")
     if list(effect_ids) != [_id(contract_id, f"{execution_id}:step:{k}", actor) for k in range(step)]:
@@ -350,7 +381,9 @@ def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, 
               "contract_id": contract_id, "permit_id": permit_id, "actor": actor, "status": status, "step": step,
               "effect_ids": list(effect_ids), "history_digest": history_digest,
               "terminal_evidence_digest": terminal_evidence_digest,
-              "caller_verification": caller_verification, "decided_at": _trusted_now()}
+              "caller_verification": caller_verification, "terminal_cause": terminal_cause}
+    record["decision_core_digest"] = decision_core_digest(record)
+    record["decided_at"] = _trusted_now()
     existing = read_terminal_decision(aios_dir, execution_id)
     if existing is not None:
         if _same_decision(existing, record):

@@ -210,6 +210,33 @@ def caller_verification_evidence(state: Mapping[str, Any]) -> dict[str, Any]:
                                         else None})}
 
 
+def terminal_cause(state: Mapping[str, Any], max_steps: int) -> dict[str, str]:
+    """D8b v4.2 (E1): the cause of a terminal L3 state, recorded in L6.
+
+    Deterministic over the state: PASS is only ever VERIFIED_PASS (L6 also
+    requires the caller verifier's explicit acceptance); an authority repair
+    obligation, an explicit verifier rejection, a block reason and budget
+    exhaustion are told apart; anything else is the terminal evaluator's own
+    choice (POLICY_TERMINAL). ``detail_digest`` binds the block reason text."""
+    status = state.get("status")
+    evidence = state.get("terminal_evidence")
+    verification = evidence.get("verification") if isinstance(evidence, Mapping) else None
+    if status == "PASS":
+        kind = "VERIFIED_PASS"
+    elif isinstance(state.get("repair_obligation"), Mapping):
+        kind = "AUTHORITY_BLOCK"
+    elif isinstance(verification, Mapping) and verification.get("verified") is False:
+        kind = "VERIFIER_REJECTED"
+    elif state.get("block_reason"):
+        kind = "EXECUTION_FAILURE"
+    elif isinstance(state.get("step"), int) and state.get("step") >= max_steps:
+        kind = "BUDGET_EXHAUSTED"
+    else:
+        kind = "POLICY_TERMINAL"
+    return {"kind": kind, "detail_digest": _sha256({"v": 1, "kind": kind, "status": status,
+                                                    "block_reason": state.get("block_reason")})}
+
+
 def _completed_effect_ids(contract_id: str, actor: str, step: int) -> list[str]:
     return [derive_operation_identity(contract_id, actor, k)["effect_id"] for k in range(step)]
 
@@ -490,7 +517,8 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
             permit_id=executor.permit_id, actor=executor.actor, status=status, step=step,
             effect_ids=_completed_effect_ids(executor.contract_id, executor.actor, step),
             history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state),
-            caller_verification=caller_verification_evidence(state))
+            caller_verification=caller_verification_evidence(state),
+            terminal_cause=terminal_cause(state, bound_policy.max_steps))
 
     def unpersisted_block(reason: str, state: Mapping[str, Any] | None) -> Mapping[str, Any]:
         result = deepcopy(dict(state)) if state else {
@@ -644,4 +672,4 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
 
 __all__ = ["ANCHOR_REASON", "GovernedRuntimeExecutor", "GovernedStateMismatch", "L6_BACKING_REASON", "run_governed_execution",
            "terminal_evidence_digest", "terminal_history_digest", "caller_verification_evidence", "verify_governed_l6_backing",
-           "verify_terminal_decision"]
+           "verify_terminal_decision", "terminal_cause"]

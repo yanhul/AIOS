@@ -78,7 +78,8 @@ def test_l6_refuses_pass_for_an_execution_already_decided(tmp_path):
             actor=world["actor"], status="PASS", step=1,
             effect_ids=[derive_operation_identity(world["contract_id"], world["actor"], 0)["effect_id"]],
             history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state),
-            caller_verification=caller_verification_evidence(state))
+            caller_verification=caller_verification_evidence(state),
+            terminal_cause={"kind": "VERIFIED_PASS", "detail_digest": "9" * 64})
 
 
 def _direct_pass(world, step, effect_ids):
@@ -86,7 +87,8 @@ def _direct_pass(world, step, effect_ids):
         world["aios"], execution_id=derive_execution_id(world["contract_id"], world["actor"]),
         contract_id=world["contract_id"], permit_id=world["permit_id"], actor=world["actor"], status="PASS",
         step=step, effect_ids=effect_ids, history_digest="0" * 64, terminal_evidence_digest="1" * 64,
-        caller_verification={"verified": True, "evidence_digest": "2" * 64})
+        caller_verification={"verified": True, "evidence_digest": "2" * 64},
+        terminal_cause={"kind": "VERIFIED_PASS", "detail_digest": "9" * 64})
 
 
 def test_l6_refuses_pass_without_observed_success(tmp_path):
@@ -139,7 +141,7 @@ def test_identical_decision_is_idempotent(tmp_path):
     d = _decision(world)
     again = ea.record_terminal_decision(world["aios"], **{k: d[k] for k in (
         "execution_id", "contract_id", "permit_id", "actor", "status", "step", "effect_ids", "history_digest",
-        "terminal_evidence_digest", "caller_verification")})
+        "terminal_evidence_digest", "caller_verification", "terminal_cause")})
     assert again == d
 
 
@@ -212,7 +214,11 @@ def test_residual_same_uid_forgery_of_l6_decision_and_l3_is_accepted(tmp_path):
     record = json.loads(Path(path).read_text())
     record.update({"status": "PASS", "history_digest": terminal_history_digest(forged),
                    "terminal_evidence_digest": terminal_evidence_digest(forged),
-                   "caller_verification": caller_verification_evidence(forged)})
+                   "caller_verification": caller_verification_evidence(forged),
+                   "terminal_cause": {"kind": "VERIFIED_PASS", "detail_digest": "9" * 64}})
+    # v4.2: decision_core_digest is an unkeyed digest, not writer authentication:
+    # the same-UID attacker simply recomputes it.
+    record["decision_core_digest"] = ea.decision_core_digest(record)
     Path(path).write_text(canonical_json(record))
     _cas_write(store, forged)
     # This module runs with anchor ADOPTION: the attacker also re-baselines the
@@ -401,7 +407,9 @@ def _record(world, status, digest="c" * 64):
         world["aios"], execution_id=derive_execution_id(world["contract_id"], world["actor"]),
         contract_id=world["contract_id"], permit_id=world["permit_id"], actor=world["actor"],
         status=status, step=0, effect_ids=[], history_digest=digest, terminal_evidence_digest="d" * 64,
-        caller_verification={"verified": False, "evidence_digest": "e" * 64})
+        caller_verification={"verified": False, "evidence_digest": "e" * 64},
+        terminal_cause={"kind": "VERIFIED_PASS" if status == "PASS" else "POLICY_TERMINAL",
+                        "detail_digest": "9" * 64})
 
 
 def test_concurrent_identical_decisions_both_succeed_with_one_record(tmp_path):

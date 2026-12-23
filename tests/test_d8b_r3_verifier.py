@@ -68,7 +68,8 @@ def test_effects_observed_success_alone_do_not_imply_acceptance(tmp_path):
             world["aios"], execution_id=_ex(world), contract_id=world["contract_id"], permit_id=world["permit_id"],
             actor=world["actor"], status="PASS", step=1, effect_ids=[effect["effect_id"]],
             history_digest=terminal_history_digest(forged), terminal_evidence_digest=terminal_evidence_digest(forged),
-            caller_verification={"verified": False, "evidence_digest": "0" * 64})
+            caller_verification={"verified": False, "evidence_digest": "0" * 64},
+            terminal_cause={"kind": "VERIFIED_PASS", "detail_digest": "9" * 64})
 
 
 def test_forged_l3_pass_alone_is_rejected(tmp_path):
