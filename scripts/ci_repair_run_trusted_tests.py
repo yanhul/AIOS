@@ -14,14 +14,14 @@ import os
 from pathlib import Path
 import stat
 import subprocess
-from core.process_env import child_process_environment
+from core.process_env import child_process_environment, git_environment
 import sys
 import tarfile
 import tempfile
 
 from core import trusted_test_evidence as tte
 from core.repair_reconcile import patch_digest, compute_test_evidence_digest
-from core.process_env import child_process_environment
+from core.process_env import child_process_environment, git_environment
 
 
 def _trusted_test_env(*, test_root: Path, home: Path, tmp: Path,
@@ -107,18 +107,7 @@ def main() -> int:
         # Export only the trusted base tree, not a Git worktree. The test process
         # therefore has no .git pointer into the secret-bearing apply checkout.
         archive_path = temp_root / "base.tar"
-        git_env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(home),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_TERMINAL_PROMPT": "0",
-        }
-        base_tree = subprocess.run(["git", "rev-parse", f"{base}^{{tree}}"], cwd=repo_root, env=git_env,
-                                   text=True, capture_output=True, check=True).stdout.strip()
-        with archive_path.open("wb") as archive_file:
-            subprocess.run(["git", "archive", "--format=tar", base], cwd=repo_root,
-                           env=git_env, stdout=archive_file, check=True)
+        base_tree = _export_base_tree(repo_root, base, archive_path)
         for target_root in (base_root, test_root):
             with tarfile.open(archive_path, "r:") as archive:
                 archive.extractall(target_root, filter="data")
@@ -152,7 +141,7 @@ def main() -> int:
             os.chmod(tmp, 0o711)
             subprocess.run(["sudo", "-n", "chown", "-R", "65534:65534", str(base_root), str(test_root),
                             str(home), str(tmp)], check=True, capture_output=True, text=True,
-                            env=child_process_environment())
+                            env=child_process_environment(caller="scripts.ci_repair_run_trusted_tests.sudo_chown"))
         try:
             base_env = _trusted_test_env(test_root=base_root, home=home, tmp=tmp,
                                          run_id=run_id, repository=repository)
@@ -178,7 +167,7 @@ def main() -> int:
                 subprocess.run(["sudo", "-n", "chown", "-R", owner, str(base_root),
                                 str(test_root), str(home), str(tmp)],
                                check=True, capture_output=True, text=True,
-                               env=child_process_environment())
+                               env=child_process_environment(caller="scripts.ci_repair_run_trusted_tests.sudo_chown"))
 
     isolation = {
         "environment": "ALLOWLIST_ONLY",
@@ -228,6 +217,17 @@ def main() -> int:
                       "junit_present": run.get("junit_xml") is not None,
                       "patch_digest": expected_patch, "isolation": result["isolation"]}))
     return 0
+
+
+def _export_base_tree(repo_root, base: str, archive_path: Path) -> str:
+    """Archive the trusted base commit (no worktree, no .git) through the hardened Git boundary."""
+    git_env = git_environment(repo_root, caller="scripts.ci_repair_run_trusted_tests.git")
+    base_tree = subprocess.run(["git", "rev-parse", f"{base}^{{tree}}"], cwd=repo_root, env=git_env,
+                               text=True, capture_output=True, check=True).stdout.strip()
+    with archive_path.open("wb") as archive_file:
+        subprocess.run(["git", "archive", "--format=tar", base], cwd=repo_root,
+                       env=git_env, stdout=archive_file, check=True)
+    return base_tree
 
 
 def _launch_prefix(require_os_sandbox: bool, env: dict[str, str]) -> list[str]:

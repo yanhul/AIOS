@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from core.process_env import child_process_environment
+from core.process_env import child_process_environment, git_environment
 from typing import Mapping, Protocol, Sequence
 
 
@@ -125,7 +125,8 @@ class AgentRepairWorker:
 
     def _git(self, *args: str) -> str:
         proc = subprocess.run(("git", *args), cwd=self.root, text=True, capture_output=True,
-                              timeout=self.timeout_seconds, check=False, env=child_process_environment())
+                              timeout=self.timeout_seconds, check=False,
+                              env=git_environment(self.root, caller="core.agent_repair_worker.git"))
         if proc.returncode:
             raise RepairWorkerError(f"git command failed ({proc.returncode}): {proc.stderr.strip()}")
         return proc.stdout.strip()
@@ -243,7 +244,9 @@ class AgentRepairWorker:
         # Environment allowlist: do not copy runner, authority, provider, SCM or
         # deployment credentials into repository-controlled test subprocesses.
         with tempfile.TemporaryDirectory(prefix="aios-worker-test-home-") as home:
-            test_env = {
+            # Default-deny policy: toolchain locations are inherited by policy; Git hardening and
+            # credential exclusion are applied by core.process_env (no caller can override them).
+            test_env = child_process_environment({
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "HOME": home,
                 "TMPDIR": home,
@@ -253,13 +256,7 @@ class AgentRepairWorker:
                 "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
                 "CI": "true",
                 "PYTHONDONTWRITEBYTECODE": "1",
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_TERMINAL_PROMPT": "0",
-            }
-            for name in ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "GRADLE_HOME"):
-                if os.environ.get(name):
-                    test_env[name] = os.environ[name]
+            }, caller="core.agent_repair_worker.tests")
             results = []
             for i, command in enumerate(selected):
                 proc = subprocess.run(command, cwd=self.root, text=True, capture_output=True,

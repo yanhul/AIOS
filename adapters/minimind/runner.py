@@ -44,6 +44,7 @@ from adapters.bounded_process import (
     timeout_error,
 )
 from core.effect_authority import PROVIDER_KEYRING_ENV, RETRY_KEYRING_ENV
+from core.process_env import child_process_environment
 from core.provider_authority import PROVIDER_SIGNING_KEYS_ENV
 from core.provider_ed25519 import ED25519_KEYRING_ENV
 from core.runtime import ProviderReceipt
@@ -123,7 +124,8 @@ class MiniMindAdapter:
             raise PermissionError(
                 f"AIOS parent environment exposes the {self.name!r} provider signing key; "
                 "workload receipts would be forgeable by the parent (fail closed)")
-        return {k: v for k, v in source.items() if k not in WITHHELD_ENV}
+        # Default-deny: the workload gets the untrusted profile only, never the parent environment.
+        return child_process_environment(caller="adapters.minimind.workload")
 
     def execute(self, *, contract: dict, effect: dict, attempt_id: str) -> ProviderReceipt:
         if not self.name.strip():
@@ -154,6 +156,7 @@ class MiniMindAdapter:
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_output_bytes,
                 env=env,
+                caller="adapters.minimind.workload",
             )
         except subprocess.TimeoutExpired as exc:
             raise timeout_error("MiniMind workload timed out", exc) from exc

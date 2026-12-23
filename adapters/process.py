@@ -51,6 +51,7 @@ class SubprocessAdapter:
                 timeout=self.timeout_seconds,
                 max_stdout_bytes=self.max_output_bytes,
                 max_stderr_bytes=self.max_stderr_bytes,
+                caller="adapters.process.provider",
             )
         except subprocess.TimeoutExpired as exc:
             raise timeout_error("provider timed out", exc) from exc

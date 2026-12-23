@@ -20,7 +20,7 @@ def _digest(v):
 
 def _tests():
     p = subprocess.run([sys.executable, "-m", "pytest", *TESTS, "-q"],
-                        capture_output=True, text=True, timeout=180, env=child_process_environment())
+                        capture_output=True, text=True, timeout=180, env=child_process_environment(caller="research.absorption.pytest"))
     return p.returncode == 0, _digest((p.stdout or "") + (p.stderr or ""))
 
 def _output_path():

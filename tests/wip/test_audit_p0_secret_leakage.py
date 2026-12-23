@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import re
 import os
 import subprocess
 import sys
@@ -40,7 +41,10 @@ FAKE = {name: "wip-audit-fake-" + name.lower() + "-0123456789abcdef" for name in
 # Child probe: dump the environment it actually received, then behave well.
 PROBE_SRC = """
 import json, os, sys
-dump = next((arg for arg in sys.argv[1:] if arg.endswith("env_dump.json")), os.environ.get("AIOS_TEST_ENV_DUMP"))
+# The dump path must not depend on inheriting a parent variable (children get a default-deny
+# environment), so fall back to the file next to this probe.
+dump = next((arg for arg in sys.argv[1:] if arg.endswith("env_dump.json")), os.environ.get("AIOS_TEST_ENV_DUMP")) \
+    or os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_dump.json")
 if dump:
     with open(dump, "w", encoding="utf-8") as fh:
         json.dump(dict(os.environ), fh)
@@ -121,17 +125,22 @@ def test_run_bounded_inherits_secrets(sandbox):
 def test_run_bounded_scrubs_explicit_environment(sandbox):
     from adapters.bounded_process import run_bounded
 
+    from core.process_env import UnapprovedEnvironmentError
+
     explicit = dict(os.environ)
     explicit.update(FAKE)
-    run_bounded(
-        [sys.executable, sandbox["probe"]],
-        input=b"{}",
-        timeout=30,
-        max_stdout_bytes=65536,
-        max_stderr_bytes=65536,
-        env=explicit,
-    )
-    _assert_no_secrets(_read_dump(sandbox), "run_bounded(explicit env)")
+    # Default-deny: an explicit environment carrying unapproved/credential keys is refused before
+    # any child starts (it is no longer silently filtered).
+    with pytest.raises(UnapprovedEnvironmentError):
+        run_bounded(
+            [sys.executable, sandbox["probe"]],
+            input=b"{}",
+            timeout=30,
+            max_stdout_bytes=65536,
+            max_stderr_bytes=65536,
+            env=explicit,
+        )
+    assert not Path(sandbox["dump"]).exists(), "child started despite the rejected environment"
 
 
 def test_site1_subprocess_adapter(sandbox):
@@ -231,10 +240,11 @@ def test_site8_repair_worker_whitelist(sandbox):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("relative,marker", [
-    ("scripts/run_workload_adapter.py", "env = child_process_environment()"),
-    ("scripts/run_3_workload_conformance.py", "env=child_process_environment()"),
-    ("scripts/check_minimind_capability.py", "env = child_process_environment()"),
-    ("core/agent_repair_worker.py", "env=child_process_environment()"),
+    # Default-deny policy: each site names its registered caller (core.process_env.CALLERS).
+    ("scripts/run_workload_adapter.py", 'caller="scripts.run_workload_adapter.workload"'),
+    ("scripts/run_3_workload_conformance.py", 'caller="scripts.run_3_workload_conformance.runner"'),
+    ("scripts/check_minimind_capability.py", 'caller="scripts.check_minimind_capability.adapter"'),
+    ("core/agent_repair_worker.py", 'caller="core.agent_repair_worker.tests"'),
     ("adapters/pcb_eda/adapter.py", "run_bounded("),
 ])
 def test_remaining_spawn_sites_use_scrubbed_boundary(relative, marker):
@@ -265,8 +275,9 @@ def test_internal_subprocesses_use_scrubbed_environment(relative, spawn_count):
     source = (REPO_ROOT / relative).read_text(encoding="utf-8")
     calls = source.count("subprocess.run(") + source.count("subprocess.check_output(")
     assert calls == spawn_count, f"{relative} spawn inventory changed: expected {spawn_count}, found {calls}"
-    assert "from core.process_env import child_process_environment" in source
-    assert source.count("env=child_process_environment()") == spawn_count, (
+    assert "from core.process_env import" in source
+    policed = len(re.findall(r"env=(?:child_process_environment\([^)]*caller=|git_environment\()", source))
+    assert policed == spawn_count, (
         f"{relative} has a subprocess that does not scrub authority/evidence secrets"
     )
 
@@ -292,12 +303,12 @@ def test_kicad_cli_child_environment_is_scrubbed(sandbox):
         Path(sandbox["tmp"]) / "fake-kicad-cli",
         """import json, os, pathlib, sys
 args = sys.argv[1:]
-dump = os.environ["AIOS_TEST_ENV_DUMP"]
+dump = __DUMP__
 pathlib.Path(dump).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
 report = pathlib.Path(args[args.index("--output") + 1])
 report.write_text("No violations\\n", encoding="utf-8")
 print("fake kicad cli completed")
-""",
+""".replace("__DUMP__", repr(sandbox["dump"])),
     )
     adapter = KicadAdapter(
         executable=str(cli), workspace_root=str(sandbox["tmp"]),
@@ -323,7 +334,7 @@ def test_pcb_eda_kit_child_environment_is_scrubbed(sandbox):
         entrypoint,
         """import json, os, pathlib, sys
 args = sys.argv[1:]
-dump = os.environ["AIOS_TEST_ENV_DUMP"]
+dump = __DUMP__
 pathlib.Path(dump).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
 output = pathlib.Path(args[args.index("--output") + 1])
 (output / "phase_receipt.json").write_text(json.dumps({
@@ -338,7 +349,7 @@ output = pathlib.Path(args[args.index("--output") + 1])
     "required_unknown_findings": []
   }
 }), encoding="utf-8")
-""",
+""".replace("__DUMP__", repr(sandbox["dump"])),
     )
     input_dir = Path(sandbox["tmp"]) / "pcb-input"
     output_dir = Path(sandbox["tmp"]) / "pcb-output"

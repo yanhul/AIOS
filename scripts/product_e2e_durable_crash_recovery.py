@@ -120,7 +120,7 @@ def main() -> int:
             [sys.executable, __file__, "--child-root", str(root), "--marker", str(marker)],
             text=True,
             capture_output=True,
-            env=child_process_environment(),
+            env=child_process_environment(caller="scripts.product_e2e.child"),
         )
         if proc.returncode != 42:
             raise RuntimeError(f"crash fixture did not die at the intended boundary: rc={proc.returncode}")
