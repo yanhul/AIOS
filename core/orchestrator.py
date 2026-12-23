@@ -198,6 +198,18 @@ def terminal_evidence_digest(state: Mapping[str, Any]) -> str:
                     "terminal_evidence": state.get("terminal_evidence")})
 
 
+def caller_verification_evidence(state: Mapping[str, Any]) -> dict[str, Any]:
+    """D8b r3 P0-3: the caller verifier's outcome for a terminal L3 state, as
+    the L6 decision records it. ``verified`` is True only for an explicit
+    boolean acceptance in the terminal evidence; anything else is False."""
+    evidence = state.get("terminal_evidence")
+    verification = evidence.get("verification") if isinstance(evidence, Mapping) else None
+    verified = isinstance(verification, Mapping) and verification.get("verified") is True
+    return {"verified": verified,
+            "evidence_digest": _sha256({"v": 1, "verification": verification if isinstance(verification, Mapping)
+                                        else None})}
+
+
 def _completed_effect_ids(contract_id: str, actor: str, step: int) -> list[str]:
     return [derive_operation_identity(contract_id, actor, k)["effect_id"] for k in range(step)]
 
@@ -223,18 +235,24 @@ def verify_terminal_decision(aios_dir: str, contract_id: str, actor: str, permit
             raise GovernedStateMismatch(
                 f"L6 already recorded terminal {decision['status']} for this execution; L3 is not terminal")
         return
-    if status != "PASS":
-        return
+    # D8b r3: every terminal L3 state (not only PASS) must equal the L6 decision,
+    # including the caller verifier's outcome; recovery re-evaluates the same
+    # predicates the live path used, so INCONCLUSIVE/BLOCKED can never be
+    # promoted by editing L3.
     if decision is None:
-        raise GovernedStateMismatch("L3 PASS has no L6 terminal decision")
+        raise GovernedStateMismatch(f"L3 {status} has no L6 terminal decision")
     step = state.get("step")
-    expected = {"status": "PASS", "step": step, "contract_id": contract_id, "permit_id": permit_id, "actor": actor,
-                "effect_ids": _completed_effect_ids(contract_id, actor, step),
+    expected = {"status": status, "step": step, "contract_id": contract_id, "permit_id": permit_id, "actor": actor,
+                "effect_ids": _completed_effect_ids(contract_id, actor, step) if isinstance(step, int)
+                and not isinstance(step, bool) else None,
                 "history_digest": terminal_history_digest(state),
-                "terminal_evidence_digest": terminal_evidence_digest(state)}
+                "terminal_evidence_digest": terminal_evidence_digest(state),
+                "caller_verification": caller_verification_evidence(state)}
     for key, value in expected.items():
         if decision.get(key) != value:
-            raise GovernedStateMismatch(f"L3 PASS does not match the L6 terminal decision ({key})")
+            raise GovernedStateMismatch(f"L3 {status} does not match the L6 terminal decision ({key})")
+    if status == "PASS" and decision["caller_verification"].get("verified") is not True:
+        raise GovernedStateMismatch("L6 PASS decision lacks caller verification acceptance")
 
 
 class _VersionedStore:
@@ -456,7 +474,8 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
             executor.aios_dir, execution_id=execution_id, contract_id=executor.contract_id,
             permit_id=executor.permit_id, actor=executor.actor, status=status, step=step,
             effect_ids=_completed_effect_ids(executor.contract_id, executor.actor, step),
-            history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state))
+            history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state),
+            caller_verification=caller_verification_evidence(state))
 
     def unpersisted_block(reason: str, state: Mapping[str, Any] | None) -> Mapping[str, Any]:
         result = deepcopy(dict(state)) if state else {
@@ -589,8 +608,9 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
                 state["block_reason"] = f"invalid durable state: {type(exc).__name__}: {exc}"
                 state["persisted"] = False
                 return state
-        if loaded is not None and any(field in state for field in _IDENTITY_FIELDS) and \
-                state.get("status", "RUNNING") in ("PASS", "RUNNING"):
+        if loaded is not None and any(field in state for field in _IDENTITY_FIELDS) and (
+                state.get("status", "RUNNING") in ("PASS", "RUNNING")
+                or state.get("status") in governing_terminal_states):
             # Resume: a persisted PASS or progress claim must be reconstructible
             # from L6 before any governed consumer acts on it (D8 P1/P3/P4).
             try:
@@ -608,5 +628,5 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
     return result
 
 __all__ = ["ANCHOR_REASON", "GovernedRuntimeExecutor", "GovernedStateMismatch", "L6_BACKING_REASON", "run_governed_execution",
-           "terminal_evidence_digest", "terminal_history_digest", "verify_governed_l6_backing",
+           "terminal_evidence_digest", "terminal_history_digest", "caller_verification_evidence", "verify_governed_l6_backing",
            "verify_terminal_decision"]

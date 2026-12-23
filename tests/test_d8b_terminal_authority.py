@@ -16,8 +16,8 @@ import pytest
 import core.effect_authority as ea
 from core.mutation import canonical_json
 from core.orchestrator import (
-    L6_BACKING_REASON, derive_execution_id, derive_operation_identity, terminal_evidence_digest,
-    terminal_history_digest,
+    L6_BACKING_REASON, caller_verification_evidence, derive_execution_id, derive_operation_identity,
+    terminal_evidence_digest, terminal_history_digest,
 )
 from core.wal_state_store import WalStateStore
 from tests.test_ws_a_authority_state import Adapter, governed, make_world
@@ -77,14 +77,16 @@ def test_l6_refuses_pass_for_an_execution_already_decided(tmp_path):
             world["aios"], execution_id=ex, contract_id=world["contract_id"], permit_id=world["permit_id"],
             actor=world["actor"], status="PASS", step=1,
             effect_ids=[derive_operation_identity(world["contract_id"], world["actor"], 0)["effect_id"]],
-            history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state))
+            history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state),
+            caller_verification=caller_verification_evidence(state))
 
 
 def _direct_pass(world, step, effect_ids):
     return ea.record_terminal_decision(
         world["aios"], execution_id=derive_execution_id(world["contract_id"], world["actor"]),
         contract_id=world["contract_id"], permit_id=world["permit_id"], actor=world["actor"], status="PASS",
-        step=step, effect_ids=effect_ids, history_digest="0" * 64, terminal_evidence_digest="1" * 64)
+        step=step, effect_ids=effect_ids, history_digest="0" * 64, terminal_evidence_digest="1" * 64,
+        caller_verification={"verified": True, "evidence_digest": "2" * 64})
 
 
 def test_l6_refuses_pass_without_observed_success(tmp_path):
@@ -137,7 +139,7 @@ def test_identical_decision_is_idempotent(tmp_path):
     d = _decision(world)
     again = ea.record_terminal_decision(world["aios"], **{k: d[k] for k in (
         "execution_id", "contract_id", "permit_id", "actor", "status", "step", "effect_ids", "history_digest",
-        "terminal_evidence_digest")})
+        "terminal_evidence_digest", "caller_verification")})
     assert again == d
 
 
@@ -206,10 +208,32 @@ def test_residual_same_uid_forgery_of_l6_decision_and_l3_is_accepted(tmp_path):
     path = os.path.join(world["aios"], ea._terminal_rel(derive_execution_id(world["contract_id"], world["actor"])))
     record = json.loads(Path(path).read_text())
     record.update({"status": "PASS", "history_digest": terminal_history_digest(forged),
+                   "terminal_evidence_digest": terminal_evidence_digest(forged),
+                   "caller_verification": caller_verification_evidence(forged)})
+    Path(path).write_text(canonical_json(record))
+    _cas_write(store, forged)
+    # This module runs with anchor ADOPTION: the attacker also re-baselines the
+    # anchor (operator power / same-UID anchor). Without that, the anchor blocks
+    # it (tests/test_d8b_r3_verifier.py).
+    assert governed(world, Adapter(), WalStateStore(str(tmp_path / "s.json")))["status"] == "PASS"
+
+
+def test_forged_l6_pass_that_keeps_the_recorded_veto_is_refused(tmp_path):
+    """The caller verifier's veto is part of the L6 record: flipping only the
+    status (and digests) leaves ``verified: False`` and the read refuses it."""
+    world, store = _vetoed(tmp_path)
+    forged = _forge_pass(_last_state(store), {"verified": True, "evidence": "forged-approval"})
+    path = os.path.join(world["aios"], ea._terminal_rel(derive_execution_id(world["contract_id"], world["actor"])))
+    record = json.loads(Path(path).read_text())
+    assert record["caller_verification"]["verified"] is False
+    record.update({"status": "PASS", "history_digest": terminal_history_digest(forged),
                    "terminal_evidence_digest": terminal_evidence_digest(forged)})
     Path(path).write_text(canonical_json(record))
     _cas_write(store, forged)
-    assert governed(world, Adapter(), WalStateStore(str(tmp_path / "s.json")))["status"] == "PASS"
+    adapter = Adapter()
+    result = governed(world, adapter, WalStateStore(str(tmp_path / "s.json")))
+    assert result["status"] == "BLOCKED" and "did not accept" in result["block_reason"], result
+    assert adapter.calls == 0
 
 
 # --- D8b-A round 2: no terminal L3 without a durable, validated L6 decision ---
@@ -373,7 +397,8 @@ def _record(world, status, digest="c" * 64):
     return ea.record_terminal_decision(
         world["aios"], execution_id=derive_execution_id(world["contract_id"], world["actor"]),
         contract_id=world["contract_id"], permit_id=world["permit_id"], actor=world["actor"],
-        status=status, step=0, effect_ids=[], history_digest=digest, terminal_evidence_digest="d" * 64)
+        status=status, step=0, effect_ids=[], history_digest=digest, terminal_evidence_digest="d" * 64,
+        caller_verification={"verified": False, "evidence_digest": "e" * 64})
 
 
 def test_concurrent_identical_decisions_both_succeed_with_one_record(tmp_path):

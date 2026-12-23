@@ -217,7 +217,8 @@ _TERMINAL_STATUSES = frozenset({"PASS", "BLOCKED", "INCONCLUSIVE"})
 _EXECUTION_ID = re.compile(r"EX-[0-9a-f]{64}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _TERMINAL_FIELDS = ("record_type", "store_id", "execution_id", "contract_id", "permit_id", "actor", "status",
-                    "step", "effect_ids", "history_digest", "terminal_evidence_digest", "decided_at")
+                    "step", "effect_ids", "history_digest", "terminal_evidence_digest", "caller_verification",
+                    "decided_at")
 
 
 class TerminalDecisionConflict(TransitionError):
@@ -286,6 +287,19 @@ def _validate_terminal_record(record, execution_id):
             raise TransitionError(f"terminal decision record is malformed: {key}")
     if type(record["decided_at"]) is not float or not _is_finite_number(record["decided_at"]):
         raise TransitionError("terminal decision record is malformed: decided_at")
+    _validate_caller_verification(record["caller_verification"], record["status"])
+
+
+def _validate_caller_verification(value, status):
+    """D8b r3 P0-3: the caller verifier's outcome is first-class L6 evidence.
+    PASS requires an explicit acceptance; OBSERVED_SUCCESS alone never implies it."""
+    if (not isinstance(value, dict) or set(value) != {"verified", "evidence_digest"}
+            or type(value["verified"]) is not bool or not isinstance(value["evidence_digest"], str)
+            or not _HEX64.fullmatch(value["evidence_digest"])):
+        raise TransitionError("caller verification evidence is malformed")
+    if status == "PASS" and value["verified"] is not True:
+        raise TransitionError("PASS refused: the caller verifier did not accept")
+    return value
 
 
 def _same_decision(a, b):
@@ -294,7 +308,7 @@ def _same_decision(a, b):
 
 
 def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, actor, status, step,
-                             effect_ids, history_digest, terminal_evidence_digest):
+                             effect_ids, history_digest, terminal_evidence_digest, caller_verification):
     """Record the governed terminal decision once (idempotent for an identical decision)."""
     _validate_strings(("contract_id", contract_id), ("permit_id", permit_id), ("actor", actor))
     rel = _terminal_rel(execution_id)
@@ -305,6 +319,8 @@ def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, 
     for label, value in (("history_digest", history_digest), ("terminal_evidence_digest", terminal_evidence_digest)):
         if not isinstance(value, str) or not _HEX64.fullmatch(value):
             raise TransitionError(f"{label} is malformed")
+    caller_verification = _validate_caller_verification(
+        dict(caller_verification) if isinstance(caller_verification, Mapping) else caller_verification, status)
     if not isinstance(effect_ids, (list, tuple)) or len(effect_ids) != step:
         raise TransitionError("terminal decision must name exactly one effect per completed step")
     if list(effect_ids) != [_id(contract_id, f"{execution_id}:step:{k}", actor) for k in range(step)]:
@@ -333,7 +349,8 @@ def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, 
     record = {"record_type": TERMINAL_DECISION_TYPE, "store_id": store_id, "execution_id": execution_id,
               "contract_id": contract_id, "permit_id": permit_id, "actor": actor, "status": status, "step": step,
               "effect_ids": list(effect_ids), "history_digest": history_digest,
-              "terminal_evidence_digest": terminal_evidence_digest, "decided_at": _trusted_now()}
+              "terminal_evidence_digest": terminal_evidence_digest,
+              "caller_verification": caller_verification, "decided_at": _trusted_now()}
     existing = read_terminal_decision(aios_dir, execution_id)
     if existing is not None:
         if _same_decision(existing, record):
