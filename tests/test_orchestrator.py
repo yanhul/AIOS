@@ -56,6 +56,15 @@ def _fake_l6(monkeypatch, calls=None):
     monkeypatch.setattr("core.orchestrator.create_effect", create_effect)
     monkeypatch.setattr("core.orchestrator.execute", tracking_execute)
     monkeypatch.setattr("core.orchestrator.read_validated_effect", lambda aios_dir, effect_id: executed.get(effect_id))
+    decisions = {}
+
+    def record_terminal_decision(aios_dir, *, execution_id, **fields):
+        decisions.setdefault(execution_id, {"execution_id": execution_id, **fields})
+        return decisions[execution_id]
+
+    # D8b-A: the fake L6 also keeps the governed terminal decisions.
+    monkeypatch.setattr("core.orchestrator.record_terminal_decision", record_terminal_decision)
+    monkeypatch.setattr("core.orchestrator.read_terminal_decision", lambda aios_dir, execution_id: decisions.get(execution_id))
 
 
 def make_policy(**overrides):

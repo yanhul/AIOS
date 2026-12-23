@@ -194,6 +194,121 @@ def read_validated_effect(aios_dir, effect_id):
     return record
 
 
+# --- D8b-A: governed terminal decisions are L6 records ----------------------
+#
+# The terminal outcome of a governed execution (PASS / BLOCKED / INCONCLUSIVE)
+# is recorded once, in the L5 authority store, through this L6 API, BEFORE the
+# L3 state that claims it is persisted. A PASS decision is accepted only if L6
+# itself finds, for every step k < step, a validated store-bound effect of this
+# execution (logical_operation_id "<execution_id>:step:<k>") in
+# OBSERVED_SUCCESS, and no effect at k == step. A decision is immutable: once
+# INCONCLUSIVE or BLOCKED is recorded, no PASS can be recorded for the same
+# execution, so editing L3 alone can no longer turn a vetoed run into PASS.
+# L3 binds to the decision through history and terminal-evidence digests that
+# the governed reader recomputes on every resume.
+#
+# Limit (stated): records live in the same L5 tree as every other authority
+# record; a writer with the store's UID can edit those files too (design
+# challenge C-2, writer-side authenticity BLOCKED, see D8b-B).
+
+TERMINAL_DECISION_DIR = "terminal_decisions"
+TERMINAL_DECISION_TYPE = "GOVERNED_TERMINAL_DECISION"
+_TERMINAL_STATUSES = frozenset({"PASS", "BLOCKED", "INCONCLUSIVE"})
+_EXECUTION_ID = re.compile(r"EX-[0-9a-f]{64}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_TERMINAL_FIELDS = ("record_type", "store_id", "execution_id", "contract_id", "permit_id", "actor", "status",
+                    "step", "effect_ids", "history_digest", "terminal_evidence_digest", "decided_at")
+
+
+class TerminalDecisionConflict(TransitionError):
+    """A different terminal decision is already recorded for this execution."""
+
+
+def _terminal_rel(execution_id):
+    if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
+        raise TransitionError("execution_id is malformed")
+    return os.path.join(TERMINAL_DECISION_DIR, execution_id + ".json")
+
+
+def _same_decision(a, b):
+    return {k: a.get(k) for k in _TERMINAL_FIELDS if k != "decided_at"} == \
+        {k: b.get(k) for k in _TERMINAL_FIELDS if k != "decided_at"}
+
+
+def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, actor, status, step,
+                             effect_ids, history_digest, terminal_evidence_digest):
+    """Record the governed terminal decision once (idempotent for an identical decision)."""
+    _validate_strings(("contract_id", contract_id), ("permit_id", permit_id), ("actor", actor))
+    rel = _terminal_rel(execution_id)
+    if status not in _TERMINAL_STATUSES:
+        raise TransitionError(f"terminal status {status!r} is not recordable")
+    if not isinstance(step, int) or isinstance(step, bool) or step < 0:
+        raise TransitionError("terminal step is invalid")
+    for label, value in (("history_digest", history_digest), ("terminal_evidence_digest", terminal_evidence_digest)):
+        if not isinstance(value, str) or not _HEX64.fullmatch(value):
+            raise TransitionError(f"{label} is malformed")
+    if not isinstance(effect_ids, (list, tuple)) or len(effect_ids) != step:
+        raise TransitionError("terminal decision must name exactly one effect per completed step")
+    _authorized_contract(aios_dir, contract_id, permit_id, actor, "external_effect")
+    recover_pending(aios_dir)
+    try:
+        store_id = load_store_identity(aios_dir)
+    except StoreIdentityError as exc:
+        raise TransitionError(str(exc)) from exc
+    checks = []
+    if status == "PASS":
+        for k, effect_id in enumerate(effect_ids):
+            effect = read_validated_effect(aios_dir, effect_id)
+            if effect is None:
+                raise TransitionError(f"PASS refused: step {k} has no L6 effect")
+            if (effect.get("contract_id"), effect.get("permit_id"), effect.get("actor")) != (contract_id, permit_id, actor):
+                raise TransitionError(f"PASS refused: step {k} effect is bound to another execution")
+            if effect.get("logical_operation_id") != f"{execution_id}:step:{k}":
+                raise TransitionError(f"PASS refused: step {k} effect is not this execution's step {k}")
+            if effect.get("state") != "OBSERVED_SUCCESS":
+                raise TransitionError(f"PASS refused: step {k} effect is {effect.get('state')}")
+            checks.append(_expect_unchanged(_effect_rel(effect_id), effect))
+        pending = _id(contract_id, f"{execution_id}:step:{step}", actor)
+        checks.append(_expect_absent(_effect_rel(pending), "PASS refused: an L6 effect exists at the terminal step"))
+    record = {"record_type": TERMINAL_DECISION_TYPE, "store_id": store_id, "execution_id": execution_id,
+              "contract_id": contract_id, "permit_id": permit_id, "actor": actor, "status": status, "step": step,
+              "effect_ids": list(effect_ids), "history_digest": history_digest,
+              "terminal_evidence_digest": terminal_evidence_digest, "decided_at": _trusted_now()}
+    existing = read_terminal_decision(aios_dir, execution_id)
+    if existing is not None:
+        if _same_decision(existing, record):
+            return existing
+        raise TerminalDecisionConflict(
+            f"terminal decision {existing['status']} is already recorded for this execution; refusing {status}")
+    commit_batch(aios_dir, [(rel, record)], precondition=_all_of(
+        _expect_absent(rel, "a terminal decision was recorded concurrently"), *checks))
+    return record
+
+
+def read_terminal_decision(aios_dir, execution_id):
+    """The recorded terminal decision of ``execution_id`` (validated), or None."""
+    rel = _terminal_rel(execution_id)
+    recover_pending(aios_dir)
+    path = os.path.join(aios_dir, rel)
+    if not os.path.lexists(path):
+        return None
+    try:
+        record = _load(path)
+    except (OSError, ValueError) as exc:
+        raise TransitionError(f"terminal decision is unreadable: {exc}") from exc
+    if (not isinstance(record, dict) or set(record) != set(_TERMINAL_FIELDS)
+            or record["record_type"] != TERMINAL_DECISION_TYPE or record["execution_id"] != execution_id
+            or record["status"] not in _TERMINAL_STATUSES):
+        raise TransitionError("terminal decision record is malformed")
+    try:
+        actual = load_store_identity(aios_dir)
+    except StoreIdentityError as exc:
+        raise TransitionError(str(exc)) from exc
+    if record["store_id"] != actual:
+        raise TransitionError("terminal decision belongs to a different authority store")
+    return record
+
+
 def _require_store_binding(aios_dir, effect):
     """The effect must belong to THIS store (cross-store replay defence)."""
     store_id = effect.get("store_id")
@@ -1314,4 +1429,6 @@ __all__ = ["STATES", "create_effect", "transition", "dispatch", "retry_dispatch"
            "RetryIssuerKeyring", "ProviderKeyring", "ProviderAuthenticationError", "provider_receipt_body",
            "provider_receipt_signature", "PROVIDER_RECEIPT_SCOPE", "RETRY_AUTH_DIR", "RETRY_APPROVE_SCOPE", "RETRY_KEYRING_ENV",
            "bind_try_operation_request", "gateway_retry_dispatch", "validate_persisted_effect",
-           "read_validated_effect", "revoke_retry_authorization", "RETRY_REVOCATION_DIR"]
+           "read_validated_effect", "revoke_retry_authorization", "RETRY_REVOCATION_DIR",
+           "record_terminal_decision", "read_terminal_decision", "TerminalDecisionConflict",
+           "TERMINAL_DECISION_DIR"]

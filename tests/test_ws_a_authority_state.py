@@ -335,7 +335,8 @@ def test_live_pass_with_unauthenticated_receipt_is_blocked(tmp_path):
     store = WalStateStore(str(tmp_path / "state.json"))
     result = governed(world, Adapter(sign=False), store, verifier=lambda r, s: {"verified": True, "evidence": "x"})
     assert result["status"] == "BLOCKED"
-    assert "not OBSERVED_SUCCESS" in result["block_reason"]
+    # D8b-A: L6 itself refuses the PASS decision before L3 can persist it.
+    assert "PASS refused: step 0 effect is UNKNOWN" in result["block_reason"] or "not OBSERVED_SUCCESS" in result["block_reason"]
     assert store.load()["status"] == "BLOCKED"
 
 
@@ -378,7 +379,7 @@ def test_running_residue_at_state_step_is_left_to_reconciliation(tmp_path):
     evaluator = lambda v, s: "PASS" if s["step"] >= 2 else None
     first = Adapter()
 
-    class CrashAfterFirstStep(Exception):
+    class CrashAfterFirstStep(BaseException):  # escapes the loop like process death: nothing persisted
         pass
 
     def verifier(result, state):
@@ -386,8 +387,8 @@ def test_running_residue_at_state_step_is_left_to_reconciliation(tmp_path):
             raise CrashAfterFirstStep()
         return {"verified": result["state"] == "OBSERVED_SUCCESS", "evidence": result.get("evidence")}
 
-    result = governed(world, first, store, max_steps=2, evaluator=evaluator, verifier=verifier)
-    assert result["status"] == "BLOCKED"  # the injected failure is fail closed
+    with pytest.raises(CrashAfterFirstStep):
+        governed(world, first, store, max_steps=2, evaluator=evaluator, verifier=verifier)
     # Rebuild the RUNNING snapshot at step 1 (history[0] committed, step 1 residue in L6).
     records = [json.loads(line) for line in Path(store.wal_path).read_text().splitlines()]
     running = next(r["payload"]["state"] for r in reversed(records)

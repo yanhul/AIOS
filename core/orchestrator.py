@@ -8,7 +8,14 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
 from .authority import authorize, load_contract
 from .durable_loop import Executor, LoopPolicy, StateStore, run_durable_loop
-from .effect_authority import TransitionError, create_effect, read_validated_effect
+from .effect_authority import (
+    TerminalDecisionConflict,
+    TransitionError,
+    create_effect,
+    read_terminal_decision,
+    read_validated_effect,
+    record_terminal_decision,
+)
 from .mutation import canonical_json
 from .runtime import ProviderAdapter, execute
 
@@ -165,6 +172,67 @@ def verify_governed_l6_backing(aios_dir: str, contract_id: str, actor: str, perm
             raise GovernedStateMismatch(f"L6 effect exists for step {k} beyond the durable step {step}")
 
 
+# --- D8b-A: L3 <-> L6 terminal decision binding ------------------------------
+
+def terminal_history_digest(state: Mapping[str, Any]) -> str:
+    """Digest of what the caller verifier decided at each completed step, bound
+    to the step's L6 effect/attempt. Recomputed from L3 on every resume."""
+    entries = []
+    for entry in state.get("history", []) or []:
+        action = entry.get("action") if isinstance(entry, Mapping) else None
+        entries.append({
+            "step": entry.get("step") if isinstance(entry, Mapping) else None,
+            "verification": entry.get("verification") if isinstance(entry, Mapping) else None,
+            "effect_id": action.get("effect_id") if isinstance(action, Mapping) else None,
+            "attempt_id": action.get("attempt_id") if isinstance(action, Mapping) else None,
+        })
+    return _sha256({"v": 1, "history": entries})
+
+
+def terminal_evidence_digest(state: Mapping[str, Any]) -> str:
+    return _sha256({"v": 1, "status": state.get("status"), "step": state.get("step"),
+                    "terminal_evidence": state.get("terminal_evidence")})
+
+
+def _completed_effect_ids(contract_id: str, actor: str, step: int) -> list[str]:
+    return [derive_operation_identity(contract_id, actor, k)["effect_id"] for k in range(step)]
+
+
+def verify_terminal_decision(aios_dir: str, contract_id: str, actor: str, permit_id: str,
+                             state: Mapping[str, Any]) -> None:
+    """Raise ``GovernedStateMismatch`` unless L3 agrees with the L6 terminal decision.
+
+    * PASS requires an L6 PASS decision for this execution whose step, effects,
+      history digest and terminal-evidence digest equal those recomputed from L3;
+    * RUNNING is refused once any terminal decision exists (L6 wins; L3 lags or
+      was rolled back);
+    * other terminal states are never upgraded and are not checked here.
+    """
+    execution_id = derive_execution_id(contract_id, actor)
+    try:
+        decision = read_terminal_decision(aios_dir, execution_id)
+    except (TransitionError, PermissionError, ValueError, OSError) as exc:
+        raise GovernedStateMismatch(f"L6 terminal decision failed validation: {exc}") from exc
+    status = state.get("status", "RUNNING")
+    if status == "RUNNING":
+        if decision is not None:
+            raise GovernedStateMismatch(
+                f"L6 already recorded terminal {decision['status']} for this execution; L3 is not terminal")
+        return
+    if status != "PASS":
+        return
+    if decision is None:
+        raise GovernedStateMismatch("L3 PASS has no L6 terminal decision")
+    step = state.get("step")
+    expected = {"status": "PASS", "step": step, "contract_id": contract_id, "permit_id": permit_id, "actor": actor,
+                "effect_ids": _completed_effect_ids(contract_id, actor, step),
+                "history_digest": terminal_history_digest(state),
+                "terminal_evidence_digest": terminal_evidence_digest(state)}
+    for key, value in expected.items():
+        if decision.get(key) != value:
+            raise GovernedStateMismatch(f"L3 PASS does not match the L6 terminal decision ({key})")
+
+
 class _VersionedStore:
     """Governed CAS adapter (WS-A, H-02/I-VR(i)).
 
@@ -173,8 +241,9 @@ class _VersionedStore:
     silently overwritten. Stores without both CAS methods are rejected.
     """
 
-    def __init__(self, inner: StateStore):
+    def __init__(self, inner: StateStore, before_save: Callable[[Mapping[str, Any]], None] | None = None):
         self._inner = inner
+        self._before_save = before_save
         load_versioned = getattr(inner, "load_versioned", None)
         save_if = getattr(inner, "save_if", None)
         if not callable(load_versioned) or not callable(save_if):
@@ -199,6 +268,8 @@ class _VersionedStore:
         if self._version is None:
             _state, version = self._inner.load_versioned()
             self._version = self._check_version(version, "version")
+        if self._before_save is not None:
+            self._before_save(state)  # D8b-A: L6 terminal decision precedes the L3 claim
         result = self._inner.save_if(state, self._version)
         if result is False:  # store reports a lost CAS by return value
             raise GovernedStateConflict(
@@ -339,7 +410,31 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         require_execution_receipt=False,
     )
     identity = {"execution_id": execution_id, "identity_version": IDENTITY_VERSION, "actor": executor.actor}
-    store = _VersionedStore(store)
+    def record_terminal(state: Mapping[str, Any]) -> None:
+        """D8b-A: before L3 persists a terminal state of THIS execution, L6
+        records the decision. PASS is refused unless L6 accepts it; a non-PASS
+        L3 state over a different existing decision is allowed (never upgrades)."""
+        status = state.get("status")
+        if status not in governing_terminal_states:
+            return
+        if (state.get("execution_id") != execution_id or state.get("identity_version") != IDENTITY_VERSION
+                or state.get("contract_id") != executor.contract_id or state.get("permit_id") != executor.permit_id):
+            return  # not this governed execution (legacy / binding-mismatch handling)
+        step = state.get("step", 0)
+        try:
+            record_terminal_decision(
+                executor.aios_dir, execution_id=execution_id, contract_id=executor.contract_id,
+                permit_id=executor.permit_id, actor=executor.actor, status=status, step=step,
+                effect_ids=_completed_effect_ids(executor.contract_id, executor.actor, step),
+                history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state))
+        except TerminalDecisionConflict:
+            if status == "PASS":
+                raise
+        except TransitionError:
+            if status == "PASS":
+                raise
+
+    store = _VersionedStore(store, before_save=record_terminal)
 
     def block_unbacked(state: dict[str, Any], exc: Exception) -> Mapping[str, Any]:
         previous_status = state.get("status")
@@ -362,6 +457,8 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
     def check_backing(state: Mapping[str, Any]) -> None:
         verify_governed_l6_backing(executor.aios_dir, executor.contract_id, executor.actor,
                                    executor.permit_id, state, bound_policy.max_steps)
+        verify_terminal_decision(executor.aios_dir, executor.contract_id, executor.actor,
+                                 executor.permit_id, state)
 
     loaded = store.load()
     if loaded is None:
@@ -414,4 +511,5 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
     return result
 
 __all__ = ["GovernedRuntimeExecutor", "GovernedStateMismatch", "L6_BACKING_REASON", "run_governed_execution",
-           "verify_governed_l6_backing"]
+           "terminal_evidence_digest", "terminal_history_digest", "verify_governed_l6_backing",
+           "verify_terminal_decision"]
