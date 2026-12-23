@@ -131,6 +131,27 @@ _V2_FIELDS = frozenset({"version", "sequence", "transition", "payload",
                         "wal_id", "generation", "prev", "checksum"})
 
 
+class _StrictJsonError(ValueError):
+    """A syntactically complete record uses a forbidden encoding."""
+
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise _StrictJsonError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def _no_constant(name):
+    raise _StrictJsonError(f"non-finite number {name}")
+
+
+def _strict_loads(raw: bytes):
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constant)
+
+
 @dataclass(frozen=True)
 class WalReplay:
     records: tuple[Mapping[str, Any], ...]
@@ -161,6 +182,7 @@ class DurableTransitionLog:
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=True,
+                allow_nan=False,
             )
             + "\n"
         ).encode("utf-8")
@@ -354,7 +376,9 @@ class DurableTransitionLog:
                 )
 
             try:
-                record = json.loads(raw.decode("utf-8"))
+                record = _strict_loads(raw)
+            except _StrictJsonError as exc:
+                raise DurableWalIntegrityError(f"WAL record encoding refused at line {index + 1}: {exc}")
             except (UnicodeDecodeError, json.JSONDecodeError):
                 if index == len(lines) - 1 and not raw.endswith(b"\n"):
                     dropped += 1
@@ -398,7 +422,9 @@ class DurableTransitionLog:
                 raise DurableWalIntegrityError(f"WAL checksum mismatch at line {line}")
             else:
                 raise DurableWalIntegrityError(f"unsupported WAL version at line {line}")
-            if body.get("sequence") != len(records) + 1:
+            if raw.rstrip(b"\n") + b"\n" != self._canonical(record):
+                raise DurableWalIntegrityError(f"WAL record is not canonically encoded at line {line}")
+            if type(body.get("sequence")) is not int or body["sequence"] != len(records) + 1:
                 raise DurableWalIntegrityError(f"WAL sequence mismatch at line {line}")
             if (
                 not isinstance(body.get("transition"), str)

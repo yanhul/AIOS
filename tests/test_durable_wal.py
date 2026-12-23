@@ -150,6 +150,7 @@ def test_wal_truncation_fsyncs_parent_directory(tmp_path, monkeypatch):
 # --- D8b-B: chained, domain-separated v2 records ------------------------------
 
 import hashlib as _hashlib
+import json
 import json as _json
 
 from core.durable_wal import WAL_DOMAIN, WAL_GENESIS
@@ -291,3 +292,79 @@ def test_residual_tail_truncation_is_an_undetected_rollback(tmp_path):
     wal, path = _wal(tmp_path)
     _write(path, _rows(path)[:1])
     assert len(wal.replay().records) == 1
+
+
+# --- D8b-B round 2: strict parser -------------------------------------------
+
+def _raw_lines(path):
+    return path.read_bytes().splitlines(keepends=True)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("sequence", True), ("sequence", 3.0), ("generation", 1.0), ("generation", True),
+    ("version", 2.0), ("version", True),
+])
+def test_resealed_non_integer_types_are_refused(tmp_path, field, value):
+    wal, path = _wal(tmp_path)
+    rows = _rows(path)
+    rows[-1] = _reseal({**rows[-1], field: value})
+    _write(path, rows)
+    with pytest.raises(DurableWalIntegrityError):
+        wal.replay()
+
+
+def test_duplicate_json_keys_are_refused(tmp_path):
+    wal, path = _wal(tmp_path)
+    lines = _raw_lines(path)
+    lines[1] = lines[1].replace(b'{"checksum"', b'{"sequence":2,"checksum"', 1)
+    path.write_bytes(b"".join(lines))
+    with pytest.raises(DurableWalIntegrityError, match="duplicate key"):
+        wal.replay()
+
+
+@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
+def test_non_finite_numbers_are_refused_when_parsing(tmp_path, constant):
+    wal, path = _wal(tmp_path)
+    lines = _raw_lines(path)
+    lines[-1] = lines[-1].replace(b'"payload":{"i":2}', b'"payload":{"i":' + constant + b"}")
+    path.write_bytes(b"".join(lines))
+    with pytest.raises(DurableWalIntegrityError, match="non-finite"):
+        wal.replay()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_numbers_are_refused_when_appending(tmp_path, value):
+    wal = DurableTransitionLog(str(tmp_path / "journal.wal"))
+    with pytest.raises(ValueError):
+        wal.append(transition="T", payload={"x": value})
+    assert wal.replay().records == ()
+
+
+@pytest.mark.parametrize("rewrite", [
+    lambda raw: raw.replace(b'":', b'": ', 1),                    # whitespace
+    lambda raw: raw.replace(b'"T"', b'"\\u0054"', 1),             # escaped but equal string
+    lambda raw: b"{" + raw[raw.index(b'"payload"'):-2] + b"," + raw[1:raw.index(b'"payload"') - 1] + b"}\n",
+])
+def test_non_canonical_encodings_of_a_valid_record_are_refused(tmp_path, rewrite):
+    wal, path = _wal(tmp_path)
+    lines = _raw_lines(path)
+    lines[-1] = rewrite(lines[-1])
+    assert json.loads(lines[-1]) == _rows(path)[-1]  # same object, different bytes
+    path.write_bytes(b"".join(lines))
+    with pytest.raises(DurableWalIntegrityError, match="canonical"):
+        wal.replay()
+
+
+def test_complete_final_record_missing_only_its_newline_is_kept(tmp_path):
+    wal, path = _wal(tmp_path)
+    path.write_bytes(path.read_bytes()[:-1])
+    assert len(wal.replay().records) == 3
+
+
+def test_complete_but_invalid_final_record_is_an_integrity_error_not_a_torn_tail(tmp_path):
+    wal, path = _wal(tmp_path)
+    rows = _rows(path)
+    rows[-1] = {**rows[-1], "payload": {"i": 99}}  # complete JSON, checksum now wrong
+    path.write_bytes(b"".join(_canon(r) for r in rows)[:-1])  # and unterminated
+    with pytest.raises(DurableWalIntegrityError, match="checksum"):
+        wal.replay()
