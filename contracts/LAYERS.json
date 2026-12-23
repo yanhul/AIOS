@@ -28,7 +28,9 @@
       "core.verification",
       "core.anchor",
       "core.recovery_bundle",
-      "core.issuer_lifecycle"
+      "core.issuer_lifecycle",
+      "core.m2_attestation",
+      "core.procedure_v"
     ],
     "5": [
       "core.mutation",
