@@ -370,6 +370,11 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
 
     execution_id = derive_execution_id(executor.contract_id, executor.actor)
 
+    def verify_identity(state: Mapping[str, Any]) -> None:
+        if state.get("identity_version") != IDENTITY_VERSION: raise ValueError("persisted execution identity version is missing or unsupported")
+        if state.get("actor") != executor.actor: raise ValueError("persisted execution identity actor does not match execution context")
+        if state.get("execution_id") != execution_id: raise ValueError("persisted execution identity does not match execution context")
+
     def validate_resume(state: Mapping[str, Any]) -> None:
         if state.get("contract_id") != executor.contract_id: raise ValueError("persisted contract binding does not match execution context")
         if state.get("permit_id") != executor.permit_id: raise ValueError("persisted permit binding does not match execution context")
@@ -411,28 +416,27 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
     )
     identity = {"execution_id": execution_id, "identity_version": IDENTITY_VERSION, "actor": executor.actor}
     def record_terminal(state: Mapping[str, Any]) -> None:
-        """D8b-A: before L3 persists a terminal state of THIS execution, L6
-        records the decision. PASS is refused unless L6 accepts it; a non-PASS
-        L3 state over a different existing decision is allowed (never upgrades)."""
+        """D8b-A: no L3 terminal state is persisted unless THIS execution's L6
+        decision for it is durably recorded and reads back validated. Every
+        failure or conflict propagates and aborts the L3 write (fail closed),
+        whatever the terminal status."""
         status = state.get("status")
         if status not in governing_terminal_states:
             return
-        if (state.get("execution_id") != execution_id or state.get("identity_version") != IDENTITY_VERSION
-                or state.get("contract_id") != executor.contract_id or state.get("permit_id") != executor.permit_id):
-            return  # not this governed execution (legacy / binding-mismatch handling)
+        if state.get("contract_id") != executor.contract_id or state.get("permit_id") != executor.permit_id:
+            raise TransitionError("refusing to persist a terminal L3 state that is not bound to this execution")
+        legacy = not any(field in state for field in _IDENTITY_FIELDS)
+        if not legacy and (state.get("execution_id") != execution_id
+                           or state.get("identity_version") != IDENTITY_VERSION or state.get("actor") != executor.actor):
+            raise TransitionError("refusing to persist a terminal L3 state that is not bound to this execution")
+        # A legacy state (no identity fields) under this contract and permit is
+        # this execution: its identity is derived from (contract_id, actor).
         step = state.get("step", 0)
-        try:
-            record_terminal_decision(
-                executor.aios_dir, execution_id=execution_id, contract_id=executor.contract_id,
-                permit_id=executor.permit_id, actor=executor.actor, status=status, step=step,
-                effect_ids=_completed_effect_ids(executor.contract_id, executor.actor, step),
-                history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state))
-        except TerminalDecisionConflict:
-            if status == "PASS":
-                raise
-        except TransitionError:
-            if status == "PASS":
-                raise
+        record_terminal_decision(
+            executor.aios_dir, execution_id=execution_id, contract_id=executor.contract_id,
+            permit_id=executor.permit_id, actor=executor.actor, status=status, step=step,
+            effect_ids=_completed_effect_ids(executor.contract_id, executor.actor, step),
+            history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state))
 
     store = _VersionedStore(store, before_save=record_terminal)
 
@@ -451,7 +455,18 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
             "status": bound_policy.failure_state,
             "verification": {"reason": state["block_reason"]},
         }
-        store.save(state)
+        return persist_blocked(state)
+
+    def persist_blocked(state: dict[str, Any]) -> Mapping[str, Any]:
+        """Persist a BLOCKED L3 state only through its L6 decision. If L6
+        refuses (another decision exists, or the write fails), L3 is left as it
+        is and the BLOCKED result is returned unpersisted; nothing is swallowed:
+        the refusal is part of the returned block_reason."""
+        try:
+            store.save(state)
+        except (TransitionError, GovernedStateConflict) as exc:
+            state["block_reason"] = f"{state['block_reason']} [not persisted: {exc}]"
+            state["persisted"] = False
         return state
 
     def check_backing(state: Mapping[str, Any]) -> None:
@@ -462,6 +477,19 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
 
     loaded = store.load()
     if loaded is None:
+        try:
+            prior = read_terminal_decision(executor.aios_dir, execution_id)
+        except TransitionError as exc:
+            prior, unreadable = None, exc
+        else:
+            unreadable = None
+        if prior is not None or unreadable is not None:
+            # D8b-A/C: L6 already decided this execution (or cannot be read)
+            # but L3 is empty: that is state loss, never a fresh start.
+            why = f"L6 terminal decision {prior['status']} exists" if prior else f"L6 unreadable: {unreadable}"
+            return {"contract_id": executor.contract_id, "permit_id": executor.permit_id, **identity,
+                    "status": bound_policy.failure_state, "persisted": False,
+                    "block_reason": f"{L6_BACKING_REASON}: L3 state is missing but {why}; refusing to restart"}
         store.save({"contract_id": executor.contract_id, "permit_id": executor.permit_id,
                     "policy_digest": bound_policy.policy_digest, **identity})
     else:
@@ -469,7 +497,7 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         if state.get("contract_id") != executor.contract_id or state.get("permit_id") != executor.permit_id:
             state["status"] = bound_policy.failure_state
             state["block_reason"] = "persisted execution binding does not match current authority context"
-            store.save(state)
+            state["persisted"] = False  # D8b-A: not this execution's state; no L6 decision, so no L3 write
             return state
         if not any(field in state for field in _IDENTITY_FIELDS):
             # D3: legacy state without execution identity.
@@ -491,9 +519,20 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
                     "status": bound_policy.failure_state,
                     "verification": {"reason": state["block_reason"]},
                 }
-                store.save(state)
+                return persist_blocked(state)  # D8b-A: through this execution's L6 decision
+        else:
+            # D8b-A: an identity that does not verify is refused here, before
+            # the loop, so the BLOCKED answer is never persisted as a terminal
+            # L3 state without this execution's L6 decision.
+            try:
+                verify_identity(state)
+            except ValueError as exc:
+                state["status"] = bound_policy.failure_state
+                state["block_reason"] = f"invalid durable state: {type(exc).__name__}: {exc}"
+                state["persisted"] = False
                 return state
-        elif state.get("status", "RUNNING") in ("PASS", "RUNNING"):
+        if loaded is not None and any(field in state for field in _IDENTITY_FIELDS) and \
+                state.get("status", "RUNNING") in ("PASS", "RUNNING"):
             # Resume: a persisted PASS or progress claim must be reconstructible
             # from L6 before any governed consumer acts on it (D8 P1/P3/P4).
             try:

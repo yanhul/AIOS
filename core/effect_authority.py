@@ -230,6 +230,64 @@ def _terminal_rel(execution_id):
     return os.path.join(TERMINAL_DECISION_DIR, execution_id + ".json")
 
 
+_EFFECT_ID = re.compile(r"EF-[0-9a-f]{64}")
+
+
+def _reject_duplicate_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        out[key] = value
+    return out
+
+
+def _reject_constant(name):
+    raise ValueError(f"non-finite JSON number {name}")
+
+
+def _load_strict(path):
+    """Load JSON refusing symlinks, duplicate keys and NaN/Infinity."""
+    if os.path.islink(path):
+        raise ValueError("record must not be a symlink")
+    with open(path, "r", encoding="utf-8") as fh:
+        return json.load(fh, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant)
+
+
+def _is_int(value):
+    return type(value) is int
+
+
+def _validate_terminal_record(record, execution_id):
+    """D8b-A: exact schema, types, identities and derived evidence references."""
+    if not isinstance(record, dict) or set(record) != set(_TERMINAL_FIELDS):
+        raise TransitionError("terminal decision record is malformed: fields")
+    if record["record_type"] != TERMINAL_DECISION_TYPE or record["execution_id"] != execution_id:
+        raise TransitionError("terminal decision record is malformed: type or execution")
+    if not isinstance(record["store_id"], str) or not STORE_ID_RE.fullmatch(record["store_id"]):
+        raise TransitionError("terminal decision record is malformed: store_id")
+    for key in ("contract_id", "permit_id", "actor"):
+        if not isinstance(record[key], str) or not record[key].strip():
+            raise TransitionError(f"terminal decision record is malformed: {key}")
+    if not isinstance(record["status"], str) or record["status"] not in _TERMINAL_STATUSES:
+        raise TransitionError("terminal decision record is malformed: status")
+    step = record["step"]
+    if not _is_int(step) or step < 0:
+        raise TransitionError("terminal decision record is malformed: step")
+    effect_ids = record["effect_ids"]
+    if (not isinstance(effect_ids, list) or len(effect_ids) != step
+            or not all(isinstance(e, str) and _EFFECT_ID.fullmatch(e) for e in effect_ids)):
+        raise TransitionError("terminal decision record is malformed: effect_ids")
+    expected = [_id(record["contract_id"], f"{execution_id}:step:{k}", record["actor"]) for k in range(step)]
+    if effect_ids != expected:
+        raise TransitionError("terminal decision record names effects of another execution")
+    for key in ("history_digest", "terminal_evidence_digest"):
+        if not isinstance(record[key], str) or not _HEX64.fullmatch(record[key]):
+            raise TransitionError(f"terminal decision record is malformed: {key}")
+    if type(record["decided_at"]) is not float or not _is_finite_number(record["decided_at"]):
+        raise TransitionError("terminal decision record is malformed: decided_at")
+
+
 def _same_decision(a, b):
     return {k: a.get(k) for k in _TERMINAL_FIELDS if k != "decided_at"} == \
         {k: b.get(k) for k in _TERMINAL_FIELDS if k != "decided_at"}
@@ -242,17 +300,19 @@ def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, 
     rel = _terminal_rel(execution_id)
     if status not in _TERMINAL_STATUSES:
         raise TransitionError(f"terminal status {status!r} is not recordable")
-    if not isinstance(step, int) or isinstance(step, bool) or step < 0:
+    if not _is_int(step) or step < 0:
         raise TransitionError("terminal step is invalid")
     for label, value in (("history_digest", history_digest), ("terminal_evidence_digest", terminal_evidence_digest)):
         if not isinstance(value, str) or not _HEX64.fullmatch(value):
             raise TransitionError(f"{label} is malformed")
     if not isinstance(effect_ids, (list, tuple)) or len(effect_ids) != step:
         raise TransitionError("terminal decision must name exactly one effect per completed step")
+    if list(effect_ids) != [_id(contract_id, f"{execution_id}:step:{k}", actor) for k in range(step)]:
+        raise TransitionError("terminal decision must name this execution's derived step effects")
     _authorized_contract(aios_dir, contract_id, permit_id, actor, "external_effect")
     recover_pending(aios_dir)
     try:
-        store_id = load_store_identity(aios_dir)
+        store_id = load_store_identity(aios_dir, create=True)
     except StoreIdentityError as exc:
         raise TransitionError(str(exc)) from exc
     checks = []
@@ -280,9 +340,22 @@ def record_terminal_decision(aios_dir, *, execution_id, contract_id, permit_id, 
             return existing
         raise TerminalDecisionConflict(
             f"terminal decision {existing['status']} is already recorded for this execution; refusing {status}")
-    commit_batch(aios_dir, [(rel, record)], precondition=_all_of(
-        _expect_absent(rel, "a terminal decision was recorded concurrently"), *checks))
-    return record
+    try:
+        commit_batch(aios_dir, [(rel, record)], precondition=_all_of(
+            _expect_absent(rel, "a terminal decision was recorded concurrently"), *checks))
+    except TransitionError:
+        # Lost a race (or a precondition failed): the record on disk decides.
+        winner = read_terminal_decision(aios_dir, execution_id)
+        if winner is None:
+            raise
+        if _same_decision(winner, record):
+            return winner
+        raise TerminalDecisionConflict(
+            f"terminal decision {winner['status']} was recorded concurrently; refusing {status}") from None
+    written = read_terminal_decision(aios_dir, execution_id)
+    if written is None or not _same_decision(written, record):
+        raise TransitionError("terminal decision did not read back as written")
+    return written
 
 
 def read_terminal_decision(aios_dir, execution_id):
@@ -293,13 +366,10 @@ def read_terminal_decision(aios_dir, execution_id):
     if not os.path.lexists(path):
         return None
     try:
-        record = _load(path)
+        record = _load_strict(path)
     except (OSError, ValueError) as exc:
         raise TransitionError(f"terminal decision is unreadable: {exc}") from exc
-    if (not isinstance(record, dict) or set(record) != set(_TERMINAL_FIELDS)
-            or record["record_type"] != TERMINAL_DECISION_TYPE or record["execution_id"] != execution_id
-            or record["status"] not in _TERMINAL_STATUSES):
-        raise TransitionError("terminal decision record is malformed")
+    _validate_terminal_record(record, execution_id)
     try:
         actual = load_store_identity(aios_dir)
     except StoreIdentityError as exc:

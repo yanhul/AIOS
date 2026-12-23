@@ -114,7 +114,7 @@ def test_l6_refuses_pass_naming_another_executions_effect(tmp_path):
     world = make_world(tmp_path / "aios")
     other = ea.create_effect(world["aios"], world["contract_id"], "not-this-execution", world["actor"],
                              world["permit_id"], "external_effect")
-    with pytest.raises(ea.TransitionError, match="not this execution's step 0"):
+    with pytest.raises(ea.TransitionError, match="not this execution's step 0|this execution's derived step effects"):
         _direct_pass(world, 1, [other["effect_id"]])
 
 
@@ -210,3 +210,209 @@ def test_residual_same_uid_forgery_of_l6_decision_and_l3_is_accepted(tmp_path):
     Path(path).write_text(canonical_json(record))
     _cas_write(store, forged)
     assert governed(world, Adapter(), WalStateStore(str(tmp_path / "s.json")))["status"] == "PASS"
+
+
+# --- D8b-A round 2: no terminal L3 without a durable, validated L6 decision ---
+
+class _FailingAdapter(Adapter):
+    def execute(self, *, contract, effect, attempt_id):
+        self.calls += 1
+        raise RuntimeError("provider down")
+
+
+def _run_to(status, world, store):
+    if status == "PASS":
+        return governed(world, Adapter(), store)
+    if status == "INCONCLUSIVE":
+        return governed(world, Adapter(), store, verifier=lambda r, s: {"verified": False, "evidence": "no"})
+    # BLOCKED: a legacy (identity-less) state that is not fresh must be reconciled.
+    if store.load_versioned()[1] == 0:
+        store.save_if({"contract_id": world["contract_id"], "permit_id": world["permit_id"],
+                       "policy_digest": world["contract"]["policy_digest"], "step": 1, "status": "RUNNING",
+                       "history": [{"step": 1, "observation": None, "decision": {}, "action": {},
+                                    "verification": {"verified": False}}]}, 0)
+    return governed(world, _FailingAdapter(), store)
+
+
+@pytest.mark.parametrize("status", ["PASS", "INCONCLUSIVE", "BLOCKED"])
+def test_each_terminal_status_is_reachable_and_matched_by_l6(tmp_path, status):
+    world = make_world(tmp_path / "aios")
+    store = WalStateStore(str(tmp_path / "s.json"))
+    result = _run_to(status, world, store)
+    assert result["status"] == status, result
+    assert _last_state(store)["status"] == status
+    decision = _decision(world)
+    assert decision["status"] == status
+    assert decision["history_digest"] == terminal_history_digest(_last_state(store))
+
+
+@pytest.mark.parametrize("status", ["PASS", "INCONCLUSIVE", "BLOCKED"])
+def test_l6_write_failure_leaves_no_terminal_l3_state(tmp_path, monkeypatch, status):
+    world = make_world(tmp_path / "aios")
+    store = WalStateStore(str(tmp_path / "s.json"))
+    real = ea.commit_batch
+
+    def failing(aios_dir, payloads, precondition=None):
+        if any(str(rel).startswith(ea.TERMINAL_DECISION_DIR) for rel, _ in payloads):
+            raise OSError("L6 disk full")
+        return real(aios_dir, payloads, precondition=precondition)
+
+    monkeypatch.setattr(ea, "commit_batch", failing)
+    with pytest.raises(Exception, match="L6 disk full"):
+        _run_to(status, world, store)
+    assert _last_state(store).get("status", "RUNNING") not in ("PASS", "BLOCKED", "INCONCLUSIVE")
+    assert _decision(world) is None
+
+
+@pytest.mark.parametrize("status", ["PASS", "INCONCLUSIVE", "BLOCKED"])
+def test_l6_conflict_is_not_swallowed_for_any_terminal_status(tmp_path, monkeypatch, status):
+    """A different decision lands concurrently just before L3's terminal write."""
+    import core.orchestrator as orch
+    world = make_world(tmp_path / "aios")
+    store = WalStateStore(str(tmp_path / "s.json"))
+    other = "BLOCKED" if status != "BLOCKED" else "INCONCLUSIVE"
+    real = orch.record_terminal_decision
+
+    def racing(aios_dir, **kw):
+        real(aios_dir, **{**kw, "status": other, "history_digest": "a" * 64})
+        return real(aios_dir, **kw)
+
+    monkeypatch.setattr(orch, "record_terminal_decision", racing)
+    result = None
+    try:
+        result = _run_to(status, world, store)
+    except Exception as exc:
+        assert "already recorded" in str(exc) or "conflict" in str(exc).lower(), exc
+    if result is not None:  # BLOCKED path: returned, never persisted, conflict reported
+        assert result["persisted"] is False and "not persisted" in result["block_reason"]
+    assert _decision(world)["status"] == other
+    assert _last_state(store).get("status", "RUNNING") != status
+
+
+def test_bootstrap_with_an_existing_l6_decision_is_state_loss_not_a_fresh_start(tmp_path):
+    world = make_world(tmp_path / "aios")
+    _record(world, "INCONCLUSIVE")
+    store = WalStateStore(str(tmp_path / "s.json"))
+    adapter = Adapter()
+    result = governed(world, adapter, store)
+    assert result["status"] == "BLOCKED" and result["persisted"] is False
+    assert "L3 state is missing" in result["block_reason"]
+    assert adapter.calls == 0 and store.load_versioned() == (None, 0)
+
+
+def _write_decision(world, mutate=None, raw=None):
+    execution_id = derive_execution_id(world["contract_id"], world["actor"])
+    path = Path(world["aios"]) / ea.TERMINAL_DECISION_DIR / (execution_id + ".json")
+    record = json.loads(path.read_text())
+    if raw is not None:
+        path.write_text(raw(record))
+    else:
+        mutate(record)
+        path.write_text(json.dumps(record))
+    return execution_id
+
+
+@pytest.mark.parametrize("name,mutate", [
+    ("step_bool", lambda r: r.update(step=False)),
+    ("step_float", lambda r: r.update(step=0.0)),
+    ("step_negative", lambda r: r.update(step=-1)),
+    ("status_unknown", lambda r: r.update(status="DONE")),
+    ("status_type", lambda r: r.update(status=["PASS"])),
+    ("store_id", lambda r: r.update(store_id="AS-bad")),
+    ("actor_empty", lambda r: r.update(actor=" ")),
+    ("digest_upper", lambda r: r.update(history_digest="A" * 64)),
+    ("decided_at_int", lambda r: r.update(decided_at=1)),
+    ("decided_at_str", lambda r: r.update(decided_at="now")),
+    ("extra_field", lambda r: r.update(signed_by="x")),
+    ("missing_field", lambda r: r.pop("terminal_evidence_digest")),
+    ("effect_ids_type", lambda r: r.update(effect_ids="EF-")),
+])
+def test_strict_l6_read_rejects_malformed_decision(tmp_path, name, mutate):
+    world = make_world(tmp_path / "aios")
+    _run_to("INCONCLUSIVE", world, WalStateStore(str(tmp_path / "s.json")))
+    execution_id = _write_decision(world, mutate)
+    with pytest.raises(ea.TransitionError, match="malformed|unreadable|another"):
+        ea.read_terminal_decision(world["aios"], execution_id)
+
+
+def test_strict_l6_read_rejects_foreign_effect_references(tmp_path):
+    world = make_world(tmp_path / "aios")
+    _run_to("PASS", world, WalStateStore(str(tmp_path / "s.json")))
+    execution_id = _write_decision(world, lambda r: r.update(effect_ids=["EF-" + "0" * 64]))
+    with pytest.raises(ea.TransitionError, match="another execution"):
+        ea.read_terminal_decision(world["aios"], execution_id)
+
+
+@pytest.mark.parametrize("raw", [
+    lambda r: json.dumps(r)[:-1] + ', "status": "PASS"}',
+    lambda r: json.dumps({**r, "decided_at": "__NAN__"}).replace('"__NAN__"', "NaN"),
+    lambda r: json.dumps({**r, "decided_at": "__INF__"}).replace('"__INF__"', "Infinity"),
+])
+def test_strict_l6_read_rejects_duplicate_keys_and_non_finite_numbers(tmp_path, raw):
+    world = make_world(tmp_path / "aios")
+    _run_to("INCONCLUSIVE", world, WalStateStore(str(tmp_path / "s.json")))
+    execution_id = _write_decision(world, raw=raw)
+    with pytest.raises(ea.TransitionError, match="unreadable"):
+        ea.read_terminal_decision(world["aios"], execution_id)
+
+
+def test_strict_l6_read_rejects_a_symlinked_decision(tmp_path):
+    world = make_world(tmp_path / "aios")
+    _run_to("INCONCLUSIVE", world, WalStateStore(str(tmp_path / "s.json")))
+    execution_id = derive_execution_id(world["contract_id"], world["actor"])
+    path = Path(world["aios"]) / ea.TERMINAL_DECISION_DIR / (execution_id + ".json")
+    target = tmp_path / "elsewhere.json"
+    target.write_text(path.read_text())
+    path.unlink()
+    path.symlink_to(target)
+    with pytest.raises(ea.TransitionError, match="unreadable"):
+        ea.read_terminal_decision(world["aios"], execution_id)
+
+
+def _record(world, status, digest="c" * 64):
+    return ea.record_terminal_decision(
+        world["aios"], execution_id=derive_execution_id(world["contract_id"], world["actor"]),
+        contract_id=world["contract_id"], permit_id=world["permit_id"], actor=world["actor"],
+        status=status, step=0, effect_ids=[], history_digest=digest, terminal_evidence_digest="d" * 64)
+
+
+def test_concurrent_identical_decisions_both_succeed_with_one_record(tmp_path):
+    import threading
+    world = make_world(tmp_path / "aios")
+    barrier, results, errors = threading.Barrier(6), [], []
+
+    def worker():
+        barrier.wait()
+        try:
+            results.append(_record(world, "BLOCKED"))
+        except Exception as exc:  # pragma: no cover - surfaced by the assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and len(results) == 6
+    assert len({r["decided_at"] for r in results}) == 1  # one record on disk, read back by all
+
+
+def test_concurrent_conflicting_decisions_have_exactly_one_winner(tmp_path):
+    import threading
+    world = make_world(tmp_path / "aios")
+    barrier, won, lost = threading.Barrier(6), [], []
+
+    def worker(i):
+        barrier.wait()
+        try:
+            won.append(_record(world, "BLOCKED" if i % 2 else "INCONCLUSIVE")["status"])
+        except ea.TerminalDecisionConflict:
+            lost.append(i)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(set(won)) == 1 and len(won) + len(lost) == 6 and lost
+    assert _decision(world)["status"] == won[0]
