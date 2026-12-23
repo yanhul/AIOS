@@ -119,9 +119,9 @@ def verify_governed_l6_backing(aios_dir: str, contract_id: str, actor: str, perm
       effect derive(contract, actor, k) in OBSERVED_SUCCESS whose effect and
       attempt ids equal the ones recorded in history (I8.2);
     * no L6 effect exists for any derived step k > state.step (rollback of L3
-      to an older genuine snapshot or deleted history, I8.3). Step k ==
-      state.step may hold crash residue of the current attempt; the durable
-      loop already refuses to replay a non-PLANNED effect.
+      to an older genuine snapshot or deleted history, I8.3);
+    * a record at k == state.step is tolerated as crash residue only while
+      RUNNING. A terminal PASS must have no L6 record at that step.
     """
     step = state.get("step", 0)
     if not isinstance(step, int) or isinstance(step, bool) or step < 0:
@@ -146,6 +146,16 @@ def verify_governed_l6_backing(aios_dir: str, contract_id: str, actor: str, perm
                 or action.get("effect_id") != identity["effect_id"]
                 or action.get("attempt_id") != effect.get("attempt_id")):
             raise GovernedStateMismatch(f"history[{k}] does not match the L6 effect of step {k}")
+    # A terminal PASS claims that no further operation is in progress.
+    # An L6 record at k == state.step is therefore unaccounted work, not
+    # permissible crash residue. RUNNING may retain that current-step residue
+    # for explicit reconciliation, but PASS must not.
+    if state.get("status") == "PASS":
+        terminal_identity = derive_operation_identity(contract_id, actor, step)
+        if _load_l6_effect(aios_dir, terminal_identity["effect_id"]) is not None:
+            raise GovernedStateMismatch(
+                f"L6 effect exists at terminal PASS step {step}; L3 PASS does not account for it"
+            )
     for k in range(step + 1, max(max_steps, step + 1) + 1):
         if _load_l6_effect(aios_dir, derive_operation_identity(contract_id, actor, k)["effect_id"]) is not None:
             raise GovernedStateMismatch(f"L6 effect exists for step {k} beyond the durable step {step}")
@@ -154,10 +164,9 @@ def verify_governed_l6_backing(aios_dir: str, contract_id: str, actor: str, perm
 class _VersionedStore:
     """Governed CAS adapter (WS-A, H-02/I-VR(i)).
 
-    Writes through ``save_if`` against the version observed at the last load
-    or save, so a concurrent governed writer is detected instead of being
-    silently overwritten. Stores without ``load_versioned``/``save_if`` keep
-    their own semantics (no CAS is claimed for them).
+    Writes through ``save_if`` against the version observed at the last
+    load, so a concurrent governed writer is detected instead of being
+    silently overwritten. Stores without both CAS methods are rejected.
     """
 
     def __init__(self, inner: StateStore):

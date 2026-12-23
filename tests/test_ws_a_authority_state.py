@@ -203,7 +203,7 @@ def test_governed_execution_refuses_store_without_cas(tmp_path):
 
 # --- D8 reader side: a forged governed PASS is never accepted ---------------
 
-def test_d8_p3_forged_pass_via_direct_save_blocks_next_governed_run(tmp_path):
+def test_d8_p3_forged_pass_via_cas_write_blocks_next_governed_run(tmp_path):
     world = make_world(tmp_path / "aios")
     store = WalStateStore(str(tmp_path / "state.json"))
     adapter = Adapter()
@@ -268,6 +268,27 @@ def test_genuine_pass_is_backed_and_accepted(tmp_path):
     assert governed(world, Adapter(), store)["status"] == "PASS"
     adapter = Adapter()
     assert governed(world, adapter, store)["status"] == "PASS"  # resume re-verifies against L6
+    assert adapter.calls == 0
+
+
+def test_pass_rejects_l6_effect_at_state_step(tmp_path):
+    world = make_world(tmp_path / "aios")
+    store = WalStateStore(str(tmp_path / "state.json"))
+    assert governed(world, Adapter(), store)["status"] == "PASS"
+
+    # Step 0 is accounted for by history[0]. A new L6 effect at step 1 is
+    # outside that history and must invalidate the terminal PASS.
+    next_identity = derive_operation_identity(world["contract_id"], world["actor"], 1)
+    created = ea.create_effect(
+        world["aios"], world["contract_id"], next_identity["logical_operation_id"],
+        world["actor"], world["permit_id"], "external_effect",
+    )
+    assert created["effect_id"] == next_identity["effect_id"]
+
+    adapter = Adapter()
+    result = governed(world, adapter, store)
+    assert result["status"] == "BLOCKED"
+    assert "at terminal PASS step 1" in result["block_reason"]
     assert adapter.calls == 0
 
 
