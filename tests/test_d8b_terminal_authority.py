@@ -296,7 +296,7 @@ def test_bootstrap_with_an_existing_l6_decision_is_state_loss_not_a_fresh_start(
     adapter = Adapter()
     result = governed(world, adapter, store)
     assert result["status"] == "BLOCKED" and result["persisted"] is False
-    assert "L3 state is missing" in result["block_reason"]
+    assert "L3 state is missing" in result["block_reason"] or "anchor never recorded" in result["block_reason"]
     assert adapter.calls == 0 and store.load_versioned() == (None, 0)
 
 

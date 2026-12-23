@@ -56,6 +56,10 @@ def install_trust_anchors() -> None:
                  "AIOS_AUTHORITY_ATTESTATION_SECRET"):
         os.environ.pop(name, None)  # verifier process must not hold signing material
     os.environ.update(trust_anchor_env())
+    # D8b-C: each worker is its own deployment as far as the test anchor is
+    # concerned (its own authority store), so give it its own namespace.
+    if os.environ.get("AIOS_ANCHOR_NAMESPACE"):
+        os.environ["AIOS_ANCHOR_NAMESPACE"] += f"-w{os.getpid()}"
     try:
         from tests.authority_keys import signer
     except ImportError:  # pragma: no cover

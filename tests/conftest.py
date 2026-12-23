@@ -54,3 +54,112 @@ def _hermetic_git(request, monkeypatch):
     """Real Git binary first on PATH and no host GIT_* variables for Git-executing tests."""
     if request.module.__name__ in _git_test_env.GIT_TEST_MODULES:
         _git_test_env.apply(monkeypatch)
+
+
+# --- D8b-C: test anchor principal -------------------------------------------
+# The governed path requires an external anchor. The suite runs the reference
+# service as a separate process under the SAME UID (simulated principal: it
+# demonstrates the protocol, it is not an independent trust root). It uses
+# --auto-enroll so each test's fresh namespace is enrolled on first use;
+# enrollment strictness is tested against a strict service in its own tests.
+
+import subprocess as _subprocess
+import sys as _sys
+import tempfile as _tempfile
+import uuid as _uuid
+from pathlib import Path as _Path
+
+from core.anchor import ANCHOR_NAMESPACE_ENV, ANCHOR_PUBLIC_KEY_ENV, ANCHOR_SOCKET_ENV
+
+
+def start_anchor_service(directory, *, auto_enroll, socket_adopt=False):
+    """Start a reference anchor service; returns (process, socket, public key hex)."""
+    root = _Path(__file__).resolve().parents[1]
+    state = str(_Path(directory) / "state")
+    sock = str(_Path(directory) / "anchor.sock")
+    public = _subprocess.run([_sys.executable, "-m", "core.anchor_service", "init", "--state", state],
+                             cwd=str(root), check=True, capture_output=True, text=True).stdout.strip()
+    argv = [_sys.executable, "-m", "core.anchor_service", "serve", "--state", state, "--socket", sock]
+    if auto_enroll:
+        argv.append("--auto-enroll")
+    if socket_adopt:
+        argv.append("--allow-socket-adopt")
+    proc = _subprocess.Popen(argv, cwd=str(root), stdout=_subprocess.PIPE, stderr=_subprocess.PIPE, text=True)
+    if proc.stdout.readline().strip() != "ready":
+        proc.kill()
+        raise RuntimeError("anchor service failed to start: " + proc.stderr.read())
+    return proc, sock, public
+
+
+@pytest.fixture(scope="session")
+def _anchor_service():
+    directory = _tempfile.mkdtemp(prefix="aios-anchor-")  # short path: AF_UNIX limit
+    proc, sock, public = start_anchor_service(directory, auto_enroll=True, socket_adopt=True)
+    yield sock, public
+    proc.terminate()
+    proc.wait(timeout=10)
+
+
+@pytest.fixture(autouse=True)
+def _anchor_environment(request, monkeypatch):
+    if request.node.get_closest_marker("no_anchor"):
+        for name in (ANCHOR_SOCKET_ENV, ANCHOR_PUBLIC_KEY_ENV, ANCHOR_NAMESPACE_ENV):
+            monkeypatch.delenv(name, raising=False)
+        return
+    sock, public = request.getfixturevalue("_anchor_service")
+    monkeypatch.setenv(ANCHOR_SOCKET_ENV, sock)
+    monkeypatch.setenv(ANCHOR_PUBLIC_KEY_ENV, public)
+    monkeypatch.setenv(ANCHOR_NAMESPACE_ENV, "test-" + _uuid.uuid4().hex)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "no_anchor: run without any external anchor configured")
+
+
+# Modules written before D8b-C seed or tamper L3/L6 directly and then test the
+# L6-backing / identity layer behind the anchor. For them the anchor first
+# ADOPTS whatever local state it finds (simulated operator adoption, or an
+# attacker who also drives the anchor socket), so their assertions still
+# exercise the layer they were written for. Anchor-only detection is tested
+# without adoption in tests/test_d8b_anchor.py.
+_ANCHOR_ADOPTING_MODULES = {
+    "test_ws_a_authority_state", "test_b2_verify_resume_and_legacy", "test_orchestrator",
+    "test_b3_1_policy_preservation", "test_b2_execution_identity", "test_v1_workload_orchestration",
+    "test_d8b_terminal_authority", "test_d8b_reproducers",
+}
+
+
+def adopt_local_state(anchor, inner):
+    """Re-baseline ``anchor`` to the store's current local state (test only)."""
+    from core.anchor import digest
+    from core.effect_authority import read_terminal_decision
+    state, version = inner.load_versioned()
+    wal_id, generation = anchor._wal_identity(inner)
+    decision = None
+    aios_dir = anchor.aios_dir
+    if aios_dir is not None and isinstance(state, dict) and state.get("status") in ("PASS", "BLOCKED", "INCONCLUSIVE"):
+        try:
+            decision = read_terminal_decision(aios_dir, anchor.execution_id)
+        except Exception:
+            decision = None
+        if decision is not None and decision.get("status") != state.get("status"):
+            decision = None
+    point = {"version": version, "digest": digest(state), "wal_id": wal_id, "generation": generation,
+             "terminal_status": decision["status"] if decision else None,
+             "terminal_decision_digest": digest(dict(decision)) if decision else None}
+    anchor._call("adopt", committed=point)
+
+
+@pytest.fixture(autouse=True)
+def _anchor_adoption_for_pre_d8b_c_modules(request, monkeypatch):
+    if request.module.__name__.rsplit(".", 1)[-1] not in _ANCHOR_ADOPTING_MODULES:
+        return
+    import core.orchestrator as _orch
+    real = _orch.GovernedAnchor.verify_continuity
+
+    def adopting(self, inner, state, version, decision):
+        if version > 0 or state is not None:
+            adopt_local_state(self, inner)
+        return real(self, inner, state, version, decision)
+
+    monkeypatch.setattr(_orch.GovernedAnchor, "verify_continuity", adopting)

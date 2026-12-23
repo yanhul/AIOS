@@ -25,7 +25,8 @@
       "core.repair_reconcile",
       "core.trusted_test_evidence",
       "core.try_operation_receipt",
-      "core.verification"
+      "core.verification",
+      "core.anchor"
     ],
     "5": [
       "core.mutation",
@@ -95,7 +96,8 @@
       "core.static_case_ids",
       "core.trajectory",
       "core.worker_lifecycle",
-      "core.workload_registry"
+      "core.workload_registry",
+      "core.anchor_service"
     ]
   }
 }

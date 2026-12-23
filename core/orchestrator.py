@@ -17,6 +17,9 @@ from .effect_authority import (
     record_terminal_decision,
 )
 from .mutation import canonical_json
+from .anchor import AnchorClient, AnchorError, GovernedAnchor
+from .authority_store import StoreIdentityError, load_store_identity
+from .wal_state_store import StateVersionConflict as StateVersionConflictError
 from .runtime import ProviderAdapter, execute
 
 # B2 (H-04): deterministic execution identity.
@@ -104,6 +107,7 @@ def _contract_has_l6_effects(aios_dir: str, contract_id: str) -> bool:
 # never upgraded. This is reader-side only; writer-side integrity of L3 (D8b)
 # needs F7 key custody or OS isolation and stays OPEN.
 
+ANCHOR_REASON = "GOVERNED_STATE_NOT_CONTINUOUS_WITH_ANCHOR"
 L6_BACKING_REASON = "GOVERNED_STATE_NOT_BACKED_BY_L6"
 
 
@@ -241,9 +245,13 @@ class _VersionedStore:
     silently overwritten. Stores without both CAS methods are rejected.
     """
 
-    def __init__(self, inner: StateStore, before_save: Callable[[Mapping[str, Any]], None] | None = None):
+    def __init__(self, inner: StateStore, before_save: Callable[[Mapping[str, Any]], None] | None = None,
+                 anchor: GovernedAnchor | None = None,
+                 terminal_lookup: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
         self._inner = inner
         self._before_save = before_save
+        self._anchor = anchor
+        self._terminal_lookup = terminal_lookup
         load_versioned = getattr(inner, "load_versioned", None)
         save_if = getattr(inner, "save_if", None)
         if not callable(load_versioned) or not callable(save_if):
@@ -270,14 +278,26 @@ class _VersionedStore:
             self._version = self._check_version(version, "version")
         if self._before_save is not None:
             self._before_save(state)  # D8b-A: L6 terminal decision precedes the L3 claim
-        result = self._inner.save_if(state, self._version)
-        if result is False:  # store reports a lost CAS by return value
-            raise GovernedStateConflict(
-                f"governed state version conflict at version {self._version}; nothing written")
-        new_version = self._check_version(result, "version after save_if")
-        if new_version != self._version + 1:
-            raise TypeError("CAS state store returned a non-successor version after save_if")
+        if self._anchor is not None:
+            # D8b-C write-ahead: anchor the next state's digest (and its L6
+            # decision) BEFORE the local write, confirm it after.
+            decision = self._terminal_lookup(state) if self._terminal_lookup else None
+            self._anchor.prepare(self._version + 1, state, decision)
+        try:
+            result = self._inner.save_if(state, self._version)
+            if result is False:  # store reports a lost CAS by return value
+                raise GovernedStateConflict(
+                    f"governed state version conflict at version {self._version}; nothing written")
+            new_version = self._check_version(result, "version after save_if")
+            if new_version != self._version + 1:
+                raise TypeError("CAS state store returned a non-successor version after save_if")
+        except (GovernedStateConflict, StateVersionConflictError):
+            if self._anchor is not None:
+                self._anchor.abort()  # nothing was written locally
+            raise
         self._version = new_version
+        if self._anchor is not None:
+            self._anchor.confirm(self._inner, new_version)
 
 
 def _is_fresh_legacy_state(state: Mapping[str, Any]) -> bool:
@@ -438,7 +458,45 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
             effect_ids=_completed_effect_ids(executor.contract_id, executor.actor, step),
             history_digest=terminal_history_digest(state), terminal_evidence_digest=terminal_evidence_digest(state))
 
-    store = _VersionedStore(store, before_save=record_terminal)
+    def unpersisted_block(reason: str, state: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        result = deepcopy(dict(state)) if state else {
+            "contract_id": executor.contract_id, "permit_id": executor.permit_id, **identity}
+        result.update({"status": bound_policy.failure_state, "block_reason": reason, "persisted": False})
+        return result
+
+    # D8b-C: the external anchor is mandatory for governed execution. Without
+    # one, or when local L3/L6 do not continue what it recorded, fail closed
+    # before anything is read as authoritative or written.
+    raw_store = store
+    try:
+        raw_store.load_versioned  # noqa: B018 - CAS capability is enforced by _VersionedStore
+        client = AnchorClient.from_environment()
+        try:
+            store_id = load_store_identity(executor.aios_dir, create=True)
+        except StoreIdentityError as exc:
+            raise AnchorError(f"authority store identity unavailable: {exc}") from exc
+        anchor = GovernedAnchor(client, store_id, execution_id, executor.aios_dir)
+    except AttributeError:
+        anchor = None  # non-CAS store: _VersionedStore refuses it below
+    except AnchorError as exc:
+        return unpersisted_block(f"{ANCHOR_REASON}: {exc}", None)
+
+    def terminal_lookup(state: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        if state.get("status") not in governing_terminal_states:
+            return None
+        return read_terminal_decision(executor.aios_dir, execution_id)
+
+    store = _VersionedStore(raw_store, before_save=record_terminal, anchor=anchor, terminal_lookup=terminal_lookup)
+    if anchor is not None:
+        try:
+            local_state, local_version = raw_store.load_versioned()
+            try:
+                local_decision = read_terminal_decision(executor.aios_dir, execution_id)
+            except TransitionError as exc:
+                raise AnchorError(f"L6 terminal decision unreadable: {exc}") from exc
+            anchor.verify_continuity(raw_store, local_state, local_version, local_decision)
+        except AnchorError as exc:
+            return unpersisted_block(f"{ANCHOR_REASON}: {exc}", None)
 
     def block_unbacked(state: dict[str, Any], exc: Exception) -> Mapping[str, Any]:
         previous_status = state.get("status")
@@ -464,7 +522,7 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         the refusal is part of the returned block_reason."""
         try:
             store.save(state)
-        except (TransitionError, GovernedStateConflict) as exc:
+        except (TransitionError, GovernedStateConflict, AnchorError) as exc:
             state["block_reason"] = f"{state['block_reason']} [not persisted: {exc}]"
             state["persisted"] = False
         return state
@@ -549,6 +607,6 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
             return block_unbacked(deepcopy(dict(result)), exc)
     return result
 
-__all__ = ["GovernedRuntimeExecutor", "GovernedStateMismatch", "L6_BACKING_REASON", "run_governed_execution",
+__all__ = ["ANCHOR_REASON", "GovernedRuntimeExecutor", "GovernedStateMismatch", "L6_BACKING_REASON", "run_governed_execution",
            "terminal_evidence_digest", "terminal_history_digest", "verify_governed_l6_backing",
            "verify_terminal_decision"]
