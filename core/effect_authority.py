@@ -28,6 +28,7 @@ from .authority import authorize, load_contract, load_permit
 from .contract import verify_permit
 from .evidence import EvidenceRecord, verify_evidence
 from .mutation import TransitionError, canonical_json
+from .gateway_retry_permit import GatewayRetryPermitVerifier
 from .authority_store import commit_authority_batch as commit_batch, recover_authority_store as recover_pending
 from .authority_store import STORE_ID_RE, StoreIdentityError, load_store_identity
 from . import provider_ed25519 as _ed
@@ -461,7 +462,7 @@ def bind_try_operation_request(aios_dir, effect_id, actor, *, request_id, reques
 
 
 def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt, retry_permit,
-                           *, signer, retry_keyring=None, now=None):
+                           *, signer=None, retry_keyring=None, now=None):
     """Map a first-use Gateway v5 retry attempt into AIOS atomically.
 
     This is the only Gateway-backed UNKNOWN -> DISPATCHED transition. It
@@ -470,6 +471,16 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
     Replayed Gateway responses are deliberately rejected here.
     """
     _validate_strings(("effect_id", effect_id), ("actor", actor), ("provider", provider))
+    _refuse_caller_clock(now)
+    # WS-B: the permit verifier is the deployment-pinned public-key trust root,
+    # built here. A caller-supplied object (duck-typed verify(), or the
+    # private-key signer) is never consulted.
+    if signer is not None:
+        raise TransitionError("L6 does not accept a caller-supplied Gateway permit verifier")
+    try:
+        permit_verifier = GatewayRetryPermitVerifier.from_env()
+    except ValueError as exc:
+        raise TransitionError(f"Gateway retry permit trust root unavailable: {exc}") from exc
     if not isinstance(gateway_attempt, Mapping) or not isinstance(retry_permit, Mapping):
         raise TransitionError("Gateway retry attempt and permit must be mappings")
     if gateway_attempt.get("execute_allowed") is not True or gateway_attempt.get("replayed") is not False:
@@ -484,7 +495,7 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
     stored_permit = _load_json_dict(aios_dir, permit_rel, "Gateway retry permit")
     if canonical_json(stored_permit) != canonical_json(dict(retry_permit)):
         raise TransitionError("supplied Gateway retry permit differs from persisted AIOS permit")
-    if not callable(getattr(signer, "verify", None)) or not signer.verify(stored_permit):
+    if type(permit_verifier) is not GatewayRetryPermitVerifier or not permit_verifier.verify(stored_permit):
         raise TransitionError("Gateway retry permit signature is invalid at AIOS mapping boundary")
     evidence_rel = os.path.join("gateway_retry_permits", permit_id + ".evidence.json")
     evidence = _load_json_dict(aios_dir, evidence_rel, "Gateway retry reconciliation evidence")
@@ -548,7 +559,7 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
     _require_provider_authorized(contract, provider)
     retry_auth_id = retry_permit.get("retry_authorization_id")
     auth_rel, auth = _verify_retry_authorization(
-        aios_dir, retry_auth_id, current, actor, attempt, attempt_id, retry_keyring, now)
+        aios_dir, retry_auth_id, current, actor, attempt, attempt_id, retry_keyring)
     if (stored_permit.get("issuer") != auth.get("issuer")
             or stored_permit.get("retry_authorization_id") != auth.get("authorization_id")
             or stored_permit.get("decision_id") != auth.get("authorization_id")):
@@ -565,7 +576,7 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
     permit_consumption = {"permit_id": permit_id, "permit_digest": permit_digest,
                           "gateway_attempt_id": gateway_fields["gateway_attempt_id"],
                           "attempt_fence": gateway_fields["attempt_fence"],
-                          "consumed_at": _now(now)}
+                          "consumed_at": _trusted_now()}
     permit_consumption["digest"] = hashlib.sha256(canonical_json(permit_consumption).encode("utf-8")).hexdigest()
     consumed = list(current.get("consumed_retry_authorizations", [])) + [retry_auth_id]
     extra = {**gateway_fields, "consumed_retry_authorizations": consumed,
@@ -687,12 +698,32 @@ RETRY_KEYRING_ENV = RetryIssuerKeyring.ENV_VAR
 PROVIDER_KEYRING_ENV = "AIOS_PROVIDER_KEYRING"
 
 
+def _deployment_trust_root(supplied, loaded, kind, error=TransitionError):
+    """WS-B: a verifier trust root is the deployment-pinned one (environment),
+    never one constructed by the caller. A caller may pass an object only if it
+    is exactly the deployment root (same type, same key material); otherwise a
+    caller could register its own key and verify its own forgery."""
+    if loaded is None:
+        raise error(f"{kind} requires a deployment-pinned trust root; none is configured")
+    if supplied is None or supplied is loaded:
+        return loaded
+    if type(supplied) is not type(loaded) or _trust_material(supplied) != _trust_material(loaded):
+        raise error(f"caller-supplied {kind} does not match the deployment-pinned trust root")
+    return loaded
+
+
+def _trust_material(root):
+    if isinstance(root, _HmacKeyring):
+        return root._issuers
+    if isinstance(root, _ed.ProviderPublicKeyring):
+        return root._keys
+    raise TransitionError("unsupported trust root type")
+
+
 def _resolve_keyring(keyring):
-    if keyring is None:
-        keyring = RetryIssuerKeyring.from_env()
-    if not isinstance(keyring, RetryIssuerKeyring):
+    if keyring is not None and type(keyring) is not RetryIssuerKeyring:
         raise TransitionError("retry authorization requires a deployment-supplied trusted issuer keyring")
-    return keyring
+    return _deployment_trust_root(keyring, RetryIssuerKeyring.from_env(), "retry authorization (trusted issuer keyring)")
 
 
 def _is_finite_number(value):
@@ -712,6 +743,12 @@ def _now(now):
     return float(value)
 
 
+def _refuse_caller_clock(now):
+    """WS-B: L6 authority decisions use only the L6 clock (C-8, A-06)."""
+    if now is not None:
+        raise TransitionError("L6 does not accept a caller-supplied clock (now=); it uses its trusted clock")
+
+
 def _clock():
     """L6 trusted time source (host clock). Callers cannot supply it."""
     return time.time()
@@ -720,7 +757,7 @@ def _clock():
 def _trusted_now():
     value = _clock()
     if not _is_finite_number(value):
-        raise TransitionError("L6 trusted clock returned a non-finite value")
+        raise ValueError("L6 trusted clock returned a non-finite value")
     return float(value)
 
 
@@ -897,7 +934,7 @@ def issue_retry_authorization(aios_dir, effect_id, actor, attempt, issuer, reaso
     return dict(rec)
 
 
-def _verify_retry_authorization(aios_dir, supplied, current, actor, attempt, attempt_id, keyring, now):
+def _verify_retry_authorization(aios_dir, supplied, current, actor, attempt, attempt_id, keyring):
     if isinstance(supplied, str):
         authorization_id = supplied
     elif isinstance(supplied, dict):
@@ -937,7 +974,7 @@ def _verify_retry_authorization(aios_dir, supplied, current, actor, attempt, att
                        ("effect_state_digest", _effect_state_digest(current))):
         if record.get(key) != value:
             raise TransitionError(f"retry authorization {key} binding mismatch")
-    t = _now(now)
+    t = _trusted_now()
     if not _is_finite_number(record["issued_at"]) or not _is_finite_number(record["expires_at"]):
         raise TransitionError("retry authorization record failed integrity check")
     if t > record["expires_at"]:
@@ -961,6 +998,7 @@ def retry_dispatch(aios_dir, effect_id, actor, attempt_id, provider, attempt, re
     """
     _validate_strings(("effect_id", effect_id), ("actor", actor),
                       ("attempt_id", attempt_id), ("provider", provider))
+    _refuse_caller_clock(now)
     if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 2:
         raise ValueError("retry attempt must be an integer >= 2")
     current, contract = _load_owned_effect(aios_dir, effect_id, actor, "retry")
@@ -978,7 +1016,7 @@ def retry_dispatch(aios_dir, effect_id, actor, attempt_id, provider, attempt, re
     if attempt_id != _attempt_id(effect_id, attempt):
         raise ValueError("attempt_id does not match retry attempt")
     auth_rel, auth = _verify_retry_authorization(aios_dir, retry_authorization, current, actor,
-                                                 attempt, attempt_id, keyring, now)
+                                                 attempt, attempt_id, keyring)
     authorization_id = auth["authorization_id"]
     consumption = {
         "record_type": "RETRY_AUTHORIZATION_CONSUMPTION", "authorization_id": authorization_id,
@@ -1070,10 +1108,18 @@ def provider_receipt_signature(secret: bytes, body) -> str:
 
 
 def _ed25519_keyring(public_keyring):
+    """Deployment Ed25519 public keyring (or None if not configured). A caller
+    object is accepted only if it is exactly the deployment keyring."""
     try:
-        return _ed.ProviderPublicKeyring.from_env() if public_keyring is None else public_keyring
+        loaded = _ed.ProviderPublicKeyring.from_env()
     except ValueError as exc:
         raise ProviderAuthenticationError(str(exc)) from exc
+    if public_keyring is None:
+        return loaded
+    if type(public_keyring) is not _ed.ProviderPublicKeyring:
+        raise ProviderAuthenticationError("observation requires a deployment-supplied Ed25519 public keyring")
+    return _deployment_trust_root(public_keyring, loaded, "Ed25519 provider public keyring",
+                                  ProviderAuthenticationError)
 
 
 def _check_validity_window(auth, now):
@@ -1140,10 +1186,10 @@ def _verify_provider_receipt(current, outcome, record, keyring, now, public_keyr
             or not isinstance(auth["signature"], str)
             or any(not _is_finite_number(auth[k]) for k in ("issued_at", "expires_at"))):
         raise ProviderAuthenticationError("provider receipt authentication is malformed")
-    if keyring is None:
-        keyring = ProviderKeyring.from_env()
-    if not isinstance(keyring, ProviderKeyring):
+    if keyring is not None and type(keyring) is not ProviderKeyring:
         raise ProviderAuthenticationError("observation requires a deployment-supplied trusted provider keyring")
+    keyring = _deployment_trust_root(keyring, ProviderKeyring.from_env(), "observation (trusted provider keyring)",
+                                     ProviderAuthenticationError)
     # The key is selected by the DISPATCHED provider, never by a claim in the receipt.
     try:
         secret = keyring.secret_for(current["provider"], PROVIDER_RECEIPT_SCOPE)
@@ -1191,6 +1237,7 @@ def observe(aios_dir, effect_id, actor, outcome, provider_observation, *, provid
     effect is not changed. AIOS then mints its own evidence envelope; a
     caller-supplied ``evidence`` record is accepted only if identical to it.
     """
+    _refuse_caller_clock(now)
     if outcome not in ("OBSERVED_SUCCESS", "OBSERVED_FAILURE"):
         raise ValueError("invalid observation outcome")
     if not isinstance(provider_observation, dict) or not provider_observation:
@@ -1243,7 +1290,7 @@ def observe(aios_dir, effect_id, actor, outcome, provider_observation, *, provid
             raise ValueError("supplied evidence is not the AIOS-minted envelope for this observation")
     # Acceptance-time validation: the expiry check runs here, at one instant
     # that is also recorded durably as the L6 acceptance time (N-1).
-    accepted_at = _now(now)
+    accepted_at = _trusted_now()
     auth = _verify_provider_receipt(current, outcome, provider_observation, provider_keyring, accepted_at,
                                     provider_public_keyring)
     record = {

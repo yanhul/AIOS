@@ -551,7 +551,7 @@ def retry_gateway_effect(
     try:
         updated = map_gateway_retry_dispatch(
             aios_dir, effect_id, actor, provider, response, persisted,
-            signer=signer, retry_keyring=retry_keyring, now=now,
+            retry_keyring=retry_keyring,
         )
     except Exception as exc:
         raise GatewayTransportError(f"Gateway retry attempt could not be durably mapped in AIOS: {exc}") from exc

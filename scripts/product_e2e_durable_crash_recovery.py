@@ -15,7 +15,7 @@ from core.authority import load_contract, persist_contract, persist_permit
 from core.process_env import child_process_environment
 from core.capabilities import Capability, CapabilityRegistry
 from core.contract import contract_identity
-from core.effect_authority import PROVIDER_RECEIPT_SCOPE, ProviderKeyring, create_effect, dispatch
+from core.effect_authority import PROVIDER_KEYRING_ENV, PROVIDER_RECEIPT_SCOPE, create_effect, dispatch
 from core.provider_authority import ProviderReceiptSigner, authenticate_receipt
 from core.policy_registry import persist_policy
 from core.durable_runtime import RuntimeSubmission
@@ -136,10 +136,11 @@ def main() -> int:
 
         contract = load_contract(str(root), proof["contract_id"])
         runtime = RecordingRuntime()
-        result = resume_attempt(
-            str(root), contract, effect, ACTOR, Provider(), runtime,
-            provider_keyring=ProviderKeyring({PROVIDER: {"secret": _PROVIDER_KEY, "scopes": [PROVIDER_RECEIPT_SCOPE]}}),
-        )
+        # WS-B: L6 verifies against the deployment-pinned trust root (environment),
+        # never a keyring object constructed by the caller.
+        os.environ[PROVIDER_KEYRING_ENV] = json.dumps(
+            {PROVIDER: {"secret": _PROVIDER_KEY, "scopes": [PROVIDER_RECEIPT_SCOPE]}})
+        result = resume_attempt(str(root), contract, effect, ACTOR, Provider(), runtime)
 
         assert runtime.resumed == (proof["effect_id"], proof["attempt_id"])
         assert result["state"] == "OBSERVED_SUCCESS"

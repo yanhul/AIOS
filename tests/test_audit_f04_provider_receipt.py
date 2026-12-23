@@ -6,6 +6,7 @@
 # AIOS-COVERAGE-GAP: Fabrication, impersonation, rebinding, replay, expiry, missing trust anchor, races.
 # AIOS-BASELINE: Extends tests/test_audit_f03_f04_closure.py.
 
+import json
 import threading
 
 import pytest
@@ -21,6 +22,7 @@ from tests.provider_keys import SECRETS, sign_observation, signed
 from tests.retry_issuers import signed_retry_auth
 from tests.test_m6_effect_authority import _effect
 from tests.test_m6_runtime import setup_authority
+from tests.l6_clock import at_l6_time
 
 ACTOR = "agent-1"
 PROVIDER = "provider-1"
@@ -151,9 +153,9 @@ def test_terminal_receipt_cannot_be_replayed(tmp_path):
 def test_expired_or_future_receipt_rejected(tmp_path):
     effect = _dispatched(tmp_path)
     good = sign_observation(effect, _obs(effect), now=T0, ttl_seconds=60)
-    _rejected(tmp_path, effect, good, match="expired", now=T0 + 61)
-    _rejected(tmp_path, effect, good, match="future", now=T0 - 3600)
-    assert observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", good, now=T0 + 30)["state"] \
+    at_l6_time(T0 + 61, _rejected, tmp_path, effect, good, match="expired")
+    at_l6_time(T0 - 3600, _rejected, tmp_path, effect, good, match="future")
+    assert at_l6_time(T0 + 30, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", good)["state"] \
         == "OBSERVED_SUCCESS"
 
 
@@ -168,7 +170,7 @@ def test_overlong_validity_window_rejected_even_if_signed(tmp_path):
                                  outcome="OBSERVED_SUCCESS", observation=obs["observation"],
                                  issued_at=T0, expires_at=auth["expires_at"], store_id=effect["store_id"])
     auth["signature"] = provider_receipt_signature(SECRETS[PROVIDER].encode(), body)
-    _rejected(tmp_path, effect, {**obs, "authentication": auth}, match="validity window", now=T0 + 1)
+    at_l6_time(T0 + 1, _rejected, tmp_path, effect, {**obs, "authentication": auth}, match="validity window")
 
 
 @pytest.mark.parametrize("mutate", [
@@ -190,16 +192,17 @@ def test_missing_trusted_provider_keyring_fails_closed(tmp_path, monkeypatch):
     _rejected(tmp_path, effect, good, match="trusted provider keyring")
 
 
-def test_unregistered_unscoped_or_revoked_provider_rejected(tmp_path):
+def test_unregistered_unscoped_or_revoked_provider_rejected(tmp_path, monkeypatch):
     effect = _dispatched(tmp_path)
     good = sign_observation(effect, _obs(effect))
     secret = SECRETS[PROVIDER]
-    for ring, match in ((ProviderKeyring({"someone-else": {"secret": secret, "scopes": [PROVIDER_RECEIPT_SCOPE]}}),
-                         "not registered"),
-                        (ProviderKeyring({PROVIDER: {"secret": secret, "scopes": ["other.scope"]}}), "not authorized"),
-                        (ProviderKeyring({PROVIDER: {"secret": secret, "scopes": [PROVIDER_RECEIPT_SCOPE],
-                                                     "revoked": True}}), "revoked")):
-        _rejected(tmp_path, effect, good, match=match, provider_keyring=ring)
+    # WS-B: each variant is installed as the deployment trust root (environment).
+    for spec, match in (({"someone-else": {"secret": secret, "scopes": [PROVIDER_RECEIPT_SCOPE]}}, "not registered"),
+                        ({PROVIDER: {"secret": secret, "scopes": ["other.scope"]}}, "not authorized"),
+                        ({PROVIDER: {"secret": secret, "scopes": [PROVIDER_RECEIPT_SCOPE], "revoked": True}},
+                         "revoked")):
+        monkeypatch.setenv(PROVIDER_KEYRING_ENV, json.dumps(spec))
+        _rejected(tmp_path, effect, good, match=match)
 
 
 @pytest.mark.parametrize("target", ["OBSERVED_SUCCESS", "OBSERVED_FAILURE"])

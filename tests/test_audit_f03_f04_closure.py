@@ -24,6 +24,7 @@ from tests.provider_keys import sign_observation
 from tests.retry_issuers import ISSUER_SECRETS, KEYRING, signed_retry_auth
 from tests.test_m6_effect_authority import _effect
 from tests.test_m6_runtime import setup_authority
+from tests.l6_clock import at_l6_time
 
 ACTOR = "agent-1"
 PROVIDER = "provider-1"
@@ -88,14 +89,15 @@ def test_f03_unauthorized_or_revoked_issuer_rejected(tmp_path, issuer, match):
                                   issuer_secret=secret, keyring=KEYRING)
 
 
-def test_f03_revocation_after_issuance_blocks_consumption(tmp_path):
+def test_f03_revocation_after_issuance_blocks_consumption(tmp_path, monkeypatch):
     effect = _effect(tmp_path)
     _unknown(tmp_path, effect)
     auth = signed_retry_auth(str(tmp_path), effect["effect_id"], ACTOR, 2, "operator:x", "r")
-    revoked = RetryIssuerKeyring({"operator:x": {"secret": ISSUER_SECRETS["operator:x"],
-                                                 "scopes": [RETRY_APPROVE_SCOPE], "revoked": True}})
+    # WS-B: the deployment trust root (environment) is revoked; a caller object is never consulted.
+    monkeypatch.setenv(RETRY_KEYRING_ENV, json.dumps({"operator:x": {
+        "secret": ISSUER_SECRETS["operator:x"], "scopes": [RETRY_APPROVE_SCOPE], "revoked": True}}))
     with pytest.raises(TransitionError, match="revoked"):
-        _retry(tmp_path, effect, auth, keyring=revoked)
+        _retry(tmp_path, effect, auth)
     assert _state(tmp_path, effect)["state"] == "UNKNOWN"
 
 
@@ -188,8 +190,8 @@ def test_f03_expired_authorization_rejected(tmp_path, monkeypatch):
     auth = signed_retry_auth(str(tmp_path), effect["effect_id"], ACTOR, 2, "operator:x", "r",
                              ttl_seconds=10, now=1_000_000.0)
     with pytest.raises(TransitionError, match="expired"):
-        _retry(tmp_path, effect, auth, now=1_000_011.0)
-    assert _retry(tmp_path, effect, auth, now=1_000_005.0)["state"] == "DISPATCHED"
+        at_l6_time(1_000_011.0, _retry, tmp_path, effect, auth)
+    assert at_l6_time(1_000_005.0, _retry, tmp_path, effect, auth)["state"] == "DISPATCHED"
 
 
 def test_f03_state_change_after_issuance_invalidates_authorization(tmp_path):

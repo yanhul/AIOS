@@ -33,6 +33,7 @@ from core.runtime import execute_attempt  # noqa: E402
 from tests.provider_keys import (  # noqa: E402
     KEYRING_SPEC, SECRETS, ed25519_keyring_spec, ed25519_private_pem, ed25519_public_hex,
 )
+from tests.l6_clock import at_l6_time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(REPO, "tests", "minimind_workload_stub.py")
@@ -189,7 +190,7 @@ class _PublicKeyOnlyParent(MiniMindAdapter):
 
 def test_parent_with_only_public_key_cannot_sign(tmp_path):
     base = _adapter(tmp_path, signed=False)
-    result, _ = _run(tmp_path, _PublicKeyOnlyParent(command=base.command, isolation=UNISOLATED_FOR_TESTS), now=1e12)
+    result, _ = at_l6_time(1e12, _run, tmp_path, _PublicKeyOnlyParent(command=base.command, isolation=UNISOLATED_FOR_TESTS))
     _assert_unknown(result, "Ed25519 signature is invalid")
 
 
@@ -390,12 +391,12 @@ def test_replay_after_terminal_rejected(tmp_path):
 
 
 def test_expired_receipt_rejected(tmp_path):
-    result, _ = _run(tmp_path, _adapter(tmp_path, now=1_000_000.0, ttl=60), now=1_000_000.0 + 3600)
+    result, _ = at_l6_time(1_000_000.0 + 3600, _run, tmp_path, _adapter(tmp_path, now=1_000_000.0, ttl=60))
     _assert_unknown(result, "expired")
 
 
 def test_future_receipt_rejected(tmp_path):
-    result, _ = _run(tmp_path, _adapter(tmp_path, now=2_000_000.0, ttl=60), now=1_000_000.0)
+    result, _ = at_l6_time(1_000_000.0, _run, tmp_path, _adapter(tmp_path, now=2_000_000.0, ttl=60))
     _assert_unknown(result, "future")
 
 

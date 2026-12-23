@@ -21,6 +21,7 @@ from core.mutation import TransitionError, canonical_json
 from tests.provider_keys import SECRETS, _ed25519_private, ed25519_keyring_spec, sign_observation
 from tests.retry_issuers import ISSUER_SECRETS, signed_retry_auth
 from tests.test_m6_effect_authority import _effect
+from tests.l6_clock import at_l6_time
 
 ACTOR = "agent-1"
 PROVIDER = "provider-1"
@@ -99,7 +100,7 @@ def test_hmac_harness_control_finite_window_accepted(tmp_path):
     """Sanity: the permissive-serializer harness produces an accepted receipt for finite bounds."""
     effect = _dispatched(tmp_path)
     rec = _hmac_receipt(effect, T0, T0 + 60)
-    assert observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", rec, now=T0 + 1)["state"] \
+    assert at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", rec)["state"] \
         == "OBSERVED_SUCCESS"
 
 
@@ -108,7 +109,7 @@ def test_hmac_receipt_with_nonfinite_window_fails_closed(tmp_path, issued_at, ex
     effect = _dispatched(tmp_path)
     rec = _hmac_receipt(effect, issued_at, expires_at)
     with pytest.raises(ProviderAuthenticationError, match="malformed"):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", rec, now=T0 + 1)
+        at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", rec)
     assert _state(tmp_path, effect)["state"] == "DISPATCHED"
 
 
@@ -117,7 +118,7 @@ def test_hmac_valid_receipt_with_nonfinite_validation_clock_fails_closed(tmp_pat
     effect = _dispatched(tmp_path)
     good = sign_observation(effect, _obs(effect), now=T0, ttl_seconds=60)
     with pytest.raises(ValueError, match="finite"):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", good, now=now)
+        at_l6_time(now, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", good)
     assert _state(tmp_path, effect)["state"] == "DISPATCHED"
 
 
@@ -245,7 +246,7 @@ def test_retry_harness_control_resigned_finite_record_accepted(tmp_path, monkeyp
     effect = _unknown_effect(tmp_path)
     auth = signed_retry_auth(str(tmp_path), effect["effect_id"], ACTOR, 2, "operator:x", "r", now=T0)
     _resign_with(tmp_path, auth, issued_at=T0, expires_at=T0 + 60)
-    assert _retry(tmp_path, effect, auth, now=T0 + 1)["state"] == "DISPATCHED"
+    assert at_l6_time(T0 + 1, _retry, tmp_path, effect, auth)["state"] == "DISPATCHED"
 
 
 @pytest.mark.parametrize("issued_at,expires_at", BAD_WINDOWS, ids=BAD_WINDOW_IDS)
@@ -254,7 +255,7 @@ def test_retry_authorization_with_nonfinite_window_fails_closed(tmp_path, issued
     auth = signed_retry_auth(str(tmp_path), effect["effect_id"], ACTOR, 2, "operator:x", "r", now=T0)
     _resign_with(tmp_path, auth, issued_at=issued_at, expires_at=expires_at)
     with pytest.raises(TransitionError, match="integrity"):
-        _retry(tmp_path, effect, auth, now=T0 + 1)
+        at_l6_time(T0 + 1, _retry, tmp_path, effect, auth)
     assert _state(tmp_path, effect)["state"] == "UNKNOWN"
 
 
@@ -263,7 +264,7 @@ def test_retry_authorization_with_nonfinite_validation_clock_fails_closed(tmp_pa
     effect = _unknown_effect(tmp_path)
     auth = signed_retry_auth(str(tmp_path), effect["effect_id"], ACTOR, 2, "operator:x", "r", now=T0)
     with pytest.raises(ValueError, match="finite"):
-        _retry(tmp_path, effect, auth, now=now)
+        at_l6_time(now, _retry, tmp_path, effect, auth)
     assert _state(tmp_path, effect)["state"] == "UNKNOWN"
 
 

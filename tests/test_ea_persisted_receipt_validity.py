@@ -20,6 +20,7 @@ from core.mutation import canonical_json
 from core.runtime import ProviderReceipt
 from tests.provider_keys import sign_observation, signed
 from tests.test_b2_execution_identity import CAPABILITY, make_world
+from tests.l6_clock import at_l6_time
 
 T0 = 1_900_000_000.0  # fixed acceptance-era clock
 TTL = 300.0           # ProviderReceiptSigner default used by the test signer
@@ -48,7 +49,7 @@ def _obs(effect, op_id="provider-op-1", raw=None):
 def _observed(world, *, signed_at=T0, accepted_at=T0 + 1, op="op-1"):
     eff = _dispatched(world, op)
     obs = sign_observation(eff, _obs(eff), now=signed_at)
-    return ea.observe(world["aios"], eff["effect_id"], world["actor"], "OBSERVED_SUCCESS", obs, now=accepted_at)
+    return at_l6_time(accepted_at, ea.observe, world["aios"], eff["effect_id"], world["actor"], "OBSERVED_SUCCESS", obs)
 
 
 def _ledger_path(world, effect):
@@ -97,7 +98,7 @@ def test_receipt_expired_at_acceptance_is_still_rejected(tmp_path, clock):
     eff = _dispatched(world)
     obs = sign_observation(eff, _obs(eff), now=T0)
     with pytest.raises(ea.ProviderAuthenticationError, match="expired"):
-        ea.observe(world["aios"], eff["effect_id"], world["actor"], "OBSERVED_SUCCESS", obs, now=T0 + TTL + 1)
+        at_l6_time(T0 + TTL + 1, ea.observe, world["aios"], eff["effect_id"], world["actor"], "OBSERVED_SUCCESS", obs)
     current = ea._load(ea._path(world["aios"], eff["effect_id"]))
     assert current["state"] == "DISPATCHED"
     rid = obs["authentication"]["receipt_id"]
@@ -235,7 +236,7 @@ def test_receipt_id_cannot_be_consumed_by_another_effect(tmp_path, clock):
               "attempt_id": other["attempt_id"], "observation": {"result": "ok"},
               "authentication": first["provider_observation"]["provider_authentication"]}
     with pytest.raises(ea.ProviderAuthenticationError):
-        ea.observe(world["aios"], other["effect_id"], world["actor"], "OBSERVED_SUCCESS", reused, now=T0 + 2)
+        at_l6_time(T0 + 2, ea.observe, world["aios"], other["effect_id"], world["actor"], "OBSERVED_SUCCESS", reused)
 
 
 def test_persisted_receipt_grafted_onto_another_effect_rejected(tmp_path, clock):

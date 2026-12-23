@@ -19,6 +19,7 @@ from core.try_operation_receipt import TryOperationReceiptKeyring, SIGNED_FIELDS
 from tests.try_operation_receipt_fixtures import PUBLIC_KEY_B64, sign_receipt
 from tests.retry_issuers import KEYRING as RETRY_KEYRING, ISSUER_SECRETS
 from core.policy_registry import persist_policy
+from tests.l6_clock import at_l6_time
 
 def _authority(tmp_path):
     registry = CapabilityRegistry()
@@ -613,7 +614,7 @@ def _gateway_retry_fixture(tmp_path, now=1000.0):
     return contract, permit, effect, dispatched, request_digest, receipt_digest, ticket_state
 
 
-def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence(tmp_path):
+def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence(tmp_path, monkeypatch):
     import time
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     contract, permit, effect, dispatched, request_digest, receipt_digest, ticket_state = _gateway_retry_fixture(tmp_path)
@@ -625,6 +626,8 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
     )
     private = Ed25519PrivateKey.generate()
     signer = GatewayRetryPermitSigner(private)
+    # WS-B: L6 verifies with the deployment-pinned public key, never the signer object.
+    monkeypatch.setenv("AIOS_GATEWAY_RETRY_PUBLIC_KEYS", json.dumps({signer.key_id: signer.public_key_hex}))
     transport = _FakeGatewayRetryTransport(ticket_state=ticket_state)
     permit_record = prepare_gateway_retry_permit(
         transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
@@ -643,11 +646,7 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
         "retry_permit_id": permit_record["permit_id"], "replayed": False, "execute_allowed": True,
     }
     transport.retry_response = response
-    result = retry_gateway_effect(
-        transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
-        actor="aios", provider="try.repair", retry_permit=permit_record, signer=signer,
-        retry_keyring=RETRY_KEYRING, now=now,
-    )
+    result = at_l6_time(now, retry_gateway_effect, transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios", provider="try.repair", retry_permit=permit_record, signer=signer, retry_keyring=RETRY_KEYRING, now=now)
     assert result["execute_allowed"] is True
     assert result["attempt_fence"] == 2
     assert result["effect"]["state"] == "DISPATCHED"
@@ -656,11 +655,7 @@ def test_try_preflight_receipt_issues_signed_retry_permit_and_maps_gateway_fence
     assert (tmp_path / "gateway_retry_permits" / f"{permit_record['permit_id']}.consumed.json").exists()
     calls_before = transport.retry_calls
     with pytest.raises(GatewayTransportError, match="current UNKNOWN effect"):
-        retry_gateway_effect(
-            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
-            provider="try.repair", retry_permit=permit_record, signer=signer,
-            retry_keyring=RETRY_KEYRING, now=now,
-        )
+        at_l6_time(now, retry_gateway_effect, transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios", provider="try.repair", retry_permit=permit_record, signer=signer, retry_keyring=RETRY_KEYRING, now=now)
     assert transport.retry_calls == calls_before
 
 
@@ -740,11 +735,7 @@ def test_gateway_retry_replay_crash_gap_never_maps_or_executes(tmp_path):
              "retry_permit_id": permit_record["permit_id"], "replayed": True, "execute_allowed": False}
     transport = _FakeGatewayRetryTransport(ticket_state=ticket_state, retry_response=replay)
     with pytest.raises(GatewayTransportError, match="replayed/non-executable"):
-        retry_gateway_effect(
-            transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"],
-            actor="aios", provider="try.repair", retry_permit=permit_record,
-            signer=signer, retry_keyring=RETRY_KEYRING, now=now,
-        )
+        at_l6_time(now, retry_gateway_effect, transport, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios", provider="try.repair", retry_permit=permit_record, signer=signer, retry_keyring=RETRY_KEYRING, now=now)
     current = json.loads((tmp_path / "effects" / f"{effect['effect_id']}.json").read_text())
     assert current["state"] == "UNKNOWN"
     assert current["attempt"] == 1
@@ -814,10 +805,7 @@ def _real_gateway_retry_setup(tmp_path, monkeypatch):
 
 def test_real_gateway_v5_retry_permit_end_to_end(tmp_path, monkeypatch):
     client, effect, signer, permit_record, _operation_keyring, _operation_receipt, now = _real_gateway_retry_setup(tmp_path, monkeypatch)
-    result = retry_gateway_effect(
-        client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
-        provider="try.repair", retry_permit=permit_record, signer=signer,
-        retry_keyring=RETRY_KEYRING, now=now)
+    result = at_l6_time(now, retry_gateway_effect, client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios", provider="try.repair", retry_permit=permit_record, signer=signer, retry_keyring=RETRY_KEYRING, now=now)
     assert result["execute_allowed"] is True
     assert result["effect"]["state"] == "DISPATCHED"
     assert result["effect"]["attempt"] == 2
@@ -834,10 +822,7 @@ def test_real_gateway_v5_crash_after_allocation_replay_is_never_executable(tmp_p
     assert allocated["execute_allowed"] is True
     # Simulate process death after Gateway commit but before AIOS maps/executes.
     with pytest.raises(GatewayTransportError, match="replayed/non-executable"):
-        retry_gateway_effect(
-            client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios",
-            provider="try.repair", retry_permit=permit_record, signer=signer,
-            retry_keyring=RETRY_KEYRING, now=now)
+        at_l6_time(now, retry_gateway_effect, client, ticket="T-RETRY", aios_dir=str(tmp_path), effect_id=effect["effect_id"], actor="aios", provider="try.repair", retry_permit=permit_record, signer=signer, retry_keyring=RETRY_KEYRING, now=now)
     current = json.loads((tmp_path / "effects" / f"{effect['effect_id']}.json").read_text())
     assert current["state"] == "UNKNOWN"
     assert current["attempt"] == 1

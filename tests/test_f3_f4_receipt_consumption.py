@@ -17,6 +17,7 @@ from core.effect_authority import ProviderAuthenticationError, dispatch, observe
 from core.mutation import RecoveryQuarantineError, TransitionError, recover_pending
 from tests.provider_keys import sign_observation
 from tests.test_m6_effect_authority import _effect
+from tests.l6_clock import at_l6_time
 
 ACTOR = "agent-1"
 PROVIDER = "provider-1"
@@ -52,24 +53,24 @@ def _ledger(root, receipt):
 def test_valid_receipt_accepted_once_and_ledgered(tmp_path):
     effect = _dispatched(tmp_path)
     receipt = sign_observation(effect, _obs(effect), now=T0)
-    done = observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt, now=T0 + 1)
+    done = at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt)
     assert done["state"] == "OBSERVED_SUCCESS" and done["store_id"] == load_store_identity(str(tmp_path))
     with open(_ledger(tmp_path, receipt), encoding="utf-8") as fh:
         ledger = json.load(fh)
     assert ledger["effect_id"] == effect["effect_id"] and ledger["outcome"] == "OBSERVED_SUCCESS"
     with pytest.raises(TransitionError):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt, now=T0 + 2)
+        at_l6_time(T0 + 2, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt)
 
 
 def test_receipt_replay_after_state_rollback_is_rejected_by_ledger(tmp_path):
     """Even if the effect record is rolled back to DISPATCHED, the receipt stays consumed."""
     effect = _dispatched(tmp_path)
     receipt = sign_observation(effect, _obs(effect), now=T0)
-    observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt, now=T0 + 1)
+    at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt)
     with open(ea._path(str(tmp_path), effect["effect_id"]), "w", encoding="utf-8") as fh:
         json.dump(effect, fh)  # restore the pre-observation snapshot
     with pytest.raises(ProviderAuthenticationError, match="already been consumed"):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt, now=T0 + 2)
+        at_l6_time(T0 + 2, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt)
 
 
 def test_receipt_from_store_a_rejected_by_store_b(tmp_path):
@@ -81,11 +82,10 @@ def test_receipt_from_store_a_rejected_by_store_b(tmp_path):
     assert effect_a["store_id"] != effect_b["store_id"]
     receipt_a = sign_observation(effect_a, _obs(effect_a), now=T0)
     with pytest.raises(ProviderAuthenticationError, match="signature"):
-        observe(str(b), effect_b["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt_a, now=T0 + 1)
+        at_l6_time(T0 + 1, observe, str(b), effect_b["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt_a)
     assert _load(b, effect_b)["state"] == "DISPATCHED"
     # Store A still accepts its own receipt.
-    assert observe(str(a), effect_a["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt_a,
-                   now=T0 + 1)["state"] == "OBSERVED_SUCCESS"
+    assert at_l6_time(T0 + 1, observe, str(a), effect_a["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt_a)["state"] == "OBSERVED_SUCCESS"
 
 
 def test_observed_effect_copied_into_other_store_is_rejected(tmp_path):
@@ -106,7 +106,7 @@ def test_pinned_store_identity_mismatch_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setenv(STORE_ID_ENV, "AS-" + "0" * 32)
     receipt = sign_observation(effect, _obs(effect), now=T0)
     with pytest.raises(TransitionError, match="pinned"):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt, now=T0 + 1)
+        at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt)
 
 
 def test_effect_without_store_binding_is_rejected(tmp_path):
@@ -178,7 +178,7 @@ def test_receipt_signed_for_different_binding_rejected(tmp_path, field, value):
     signed = sign_observation(signing_effect, signing_obs, outcome, as_provider=signer_name, now=T0)
     submitted = {**obs, "authentication": signed["authentication"]}
     with pytest.raises((ProviderAuthenticationError, TransitionError)):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", submitted, now=T0 + 1)
+        at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", submitted)
     assert _load(tmp_path, effect)["state"] == "DISPATCHED"
 
 
@@ -187,19 +187,19 @@ def test_expired_and_future_dated_receipts_rejected(tmp_path, now, match):
     effect = _dispatched(tmp_path)
     receipt = sign_observation(effect, _obs(effect), now=T0)
     with pytest.raises(ProviderAuthenticationError, match=match):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt, now=now)
+        at_l6_time(now, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt)
 
 
 def test_wrong_key_and_malformed_signature_rejected(tmp_path):
     effect = _dispatched(tmp_path)
     wrong = sign_observation(effect, _obs(effect), secret="attacker-chosen-secret-123456", now=T0)
     with pytest.raises(ProviderAuthenticationError, match="signature"):
-        observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", wrong, now=T0 + 1)
+        at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", wrong)
     good = sign_observation(effect, _obs(effect), now=T0)
     for bad_sig in ("", "zz", good["authentication"]["signature"][:-2] + "00", None):
         bad = {**good, "authentication": {**good["authentication"], "signature": bad_sig}}
         with pytest.raises(ProviderAuthenticationError):
-            observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", bad, now=T0 + 1)
+            at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", bad)
     assert _load(tmp_path, effect)["state"] == "DISPATCHED"
 
 
@@ -241,7 +241,7 @@ def test_crash_before_commit_point_leaves_neither_consumption_nor_transition(tmp
     with monkeypatch.context() as m:
         m.setattr(mutation, "_publish_journal", crashing)
         with pytest.raises(_Crash):
-            observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt, now=T0 + 1)
+            at_l6_time(T0 + 1, observe, str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", receipt)
     with pytest.raises(RecoveryQuarantineError):
         recover_pending(str(tmp_path))
     assert not os.path.exists(_ledger(tmp_path, receipt))

@@ -10,9 +10,11 @@ from .mutation import canonical_json
 
 try:
     from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 except ImportError:  # no signing fallback; Gateway retry remains disabled
-    serialization = Ed25519PrivateKey = None
+    serialization = Ed25519PrivateKey = Ed25519PublicKey = None
+
+PUBLIC_KEYS_ENV = "AIOS_GATEWAY_RETRY_PUBLIC_KEYS"
 
 PERMIT_TYPE = "AIOS_GATEWAY_RETRY_PERMIT_V1"
 PERMIT_FIELDS = (
@@ -75,4 +77,68 @@ class GatewayRetryPermitSigner:
         return {**body, "signature": signature}
 
 
-__all__ = ["GatewayRetryPermitSigner", "PERMIT_TYPE", "PERMIT_FIELDS"]
+class GatewayRetryPermitVerifier:
+    """WS-B: verification-only trust root for Gateway retry permits.
+
+    Holds Ed25519 PUBLIC keys only, loaded from the deployment pin
+    ``AIOS_GATEWAY_RETRY_PUBLIC_KEYS`` (``{"ed25519:<id>": "<64 hex>"}``), the
+    same set the Gateway trusts. L6 builds this object itself; it never accepts
+    a caller-supplied verifier, so a duck-typed ``verify() -> True`` or the
+    private-key signer cannot stand in for it. Not subclassable by contract:
+    L6 checks the exact type.
+    """
+
+    __slots__ = ("_keys",)
+
+    def __init__(self, public_keys: Mapping[str, str]):
+        if Ed25519PublicKey is None:
+            raise ValueError("cryptography Ed25519 support unavailable")
+        if not isinstance(public_keys, Mapping) or not public_keys:
+            raise ValueError("Gateway retry public keys must be a non-empty mapping")
+        keys = {}
+        for key_id, public_hex in public_keys.items():
+            if not isinstance(public_hex, str) or len(public_hex) != 64:
+                raise ValueError("Gateway retry public key must be 32 bytes hex")
+            try:
+                raw = bytes.fromhex(public_hex)
+            except ValueError as exc:
+                raise ValueError("Gateway retry public key must be 32 bytes hex") from exc
+            if key_id != "ed25519:" + hashlib.sha256(raw).hexdigest()[:32]:
+                raise ValueError("Gateway retry public key_id does not match its key")
+            keys[key_id] = Ed25519PublicKey.from_public_bytes(raw)
+        self._keys = keys
+
+    @classmethod
+    def from_env(cls, environ=None):
+        import json
+        raw = (os.environ if environ is None else environ).get(PUBLIC_KEYS_ENV, "")
+        if not raw:
+            raise ValueError(f"{PUBLIC_KEYS_ENV} is not configured")
+        try:
+            spec = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError(f"{PUBLIC_KEYS_ENV} is not valid JSON") from exc
+        return cls(spec)
+
+    def __repr__(self):
+        return f"GatewayRetryPermitVerifier(key_ids={sorted(self._keys)!r})"
+
+    def verify(self, permit: Mapping[str, object]) -> bool:
+        if not isinstance(permit, Mapping) or set(permit) != set(PERMIT_FIELDS) | {"signature"}:
+            return False
+        body = {key: permit[key] for key in PERMIT_FIELDS}
+        key = self._keys.get(body.get("key_id"))
+        if key is None or body.get("algorithm") != "Ed25519" or body.get("type") != PERMIT_TYPE:
+            return False
+        signature = permit.get("signature")
+        if not isinstance(signature, str) or len(signature) != 128:
+            return False
+        try:
+            key.verify(bytes.fromhex(signature), canonical_json(body).encode("utf-8"))
+        except Exception:
+            return False
+        return True
+
+
+__all__ = ["GatewayRetryPermitSigner", "GatewayRetryPermitVerifier", "PERMIT_TYPE", "PERMIT_FIELDS",
+           "PUBLIC_KEYS_ENV"]
