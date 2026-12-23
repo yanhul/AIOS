@@ -9,7 +9,23 @@ from pathlib import Path
 import pytest
 
 from core.durable_wal import DurableWalIntegrityError
-from core.wal_state_store import WalStateStore
+from core.wal_state_store import StateWriteRequiresCAS, WalStateStore
+
+
+def _save_state(store, state):
+    _current, version = store.load_versioned()
+    return store.save_if(state, version)
+
+
+def test_unconditional_state_save_and_namespace_commit_are_refused(tmp_path):
+    store = WalStateStore(str(tmp_path / "state.json"))
+    with pytest.raises(StateWriteRequiresCAS, match="use load_versioned"):
+        store.save({"status": "RUNNING"})
+    with pytest.raises(StateWriteRequiresCAS, match="commit_namespace"):
+        store.commit_namespace("state", {"status": "RUNNING"})
+    store.commit_namespace("memory", [{"ok": True}])
+    assert store.load_versioned() == (None, 0)
+    assert store.load_namespace("memory") == [{"ok": True}]
 
 
 def test_wal_state_store_recovers_state_when_snapshot_is_missing(tmp_path):
@@ -18,7 +34,7 @@ def test_wal_state_store_recovers_state_when_snapshot_is_missing(tmp_path):
     store = WalStateStore(str(snapshot), str(wal_path))
     state = {"step": 2, "status": "RUNNING", "history": [{"step": 2}]}
 
-    store.save(state)
+    _save_state(store, state)
     snapshot.unlink()
 
     assert store.load() == state
@@ -31,8 +47,8 @@ def test_wal_state_store_uses_latest_wal_commit_over_stale_snapshot(tmp_path):
 
     first = {"step": 1, "status": "RUNNING", "history": []}
     second = {"step": 2, "status": "RUNNING", "history": [{"step": 2}]}
-    store.save(first)
-    store.save(second)
+    _save_state(store, first)
+    _save_state(store, second)
     snapshot.write_text('{"step":1,"status":"RUNNING","history":[]}\n', encoding="utf-8")
 
     assert store.load() == second
@@ -42,8 +58,8 @@ def test_wal_state_store_fails_closed_on_non_tail_corruption(tmp_path):
     snapshot = tmp_path / "state.json"
     wal_path = tmp_path / "wal.jsonl"
     store = WalStateStore(str(snapshot), str(wal_path))
-    store.save({"step": 1, "status": "RUNNING", "history": []})
-    store.save({"step": 2, "status": "RUNNING", "history": []})
+    _save_state(store, {"step": 1, "status": "RUNNING", "history": []})
+    _save_state(store, {"step": 2, "status": "RUNNING", "history": []})
 
     lines = wal_path.read_bytes().splitlines(keepends=True)
     lines[0] = b'{"corrupt":true}\n'
@@ -55,7 +71,7 @@ def test_wal_state_store_fails_closed_on_non_tail_corruption(tmp_path):
 
 def test_wal_state_store_does_not_turn_wal_into_execution_receipt(tmp_path):
     store = WalStateStore(str(tmp_path / "state.json"), str(tmp_path / "wal.jsonl"))
-    store.save({
+    _save_state(store, {
         "step": 1,
         "status": "RUNNING",
         "receipt": {
@@ -79,14 +95,14 @@ def test_wal_state_store_recovers_after_process_death_between_wal_and_snapshot(t
     store = WalStateStore(str(snapshot), str(wal_path))
     first = {"step": 1, "status": "RUNNING", "history": []}
     second = {"step": 2, "status": "RUNNING", "history": [{"step": 2}]}
-    store.save(first)
+    _save_state(store, first)
 
     child_code = (
         "import os; "
         "from core.wal_state_store import WalStateStore; "
         f"s=WalStateStore({str(snapshot)!r}, {str(wal_path)!r}); "
         "s._write_snapshot=lambda state: os._exit(77); "
-        f"s.save({second!r})"
+        f"state, version = s.load_versioned(); s.save_if({second!r}, version)"
     )
     env = dict(os.environ)
     env["PYTHONPATH"] = os.getcwd()
@@ -146,14 +162,14 @@ def test_wal_append_repairs_complete_record_missing_final_newline(tmp_path):
     first = {"step": 1, "status": "RUNNING", "history": []}
     second = {"step": 2, "status": "RUNNING", "history": [{"step": 2}]}
 
-    store.save(first)
+    _save_state(store, first)
     raw = wal_path.read_bytes()
     assert raw.endswith(b"\n")
     wal_path.write_bytes(raw[:-1])
 
     # The final record is checksum-valid, but its JSONL delimiter was torn.
     assert store.wal.replay().records[-1]["payload"]["state"] == first
-    store.save(second)
+    _save_state(store, second)
 
     replay = store.wal.replay()
     assert len(replay.records) == 2

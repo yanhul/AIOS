@@ -31,6 +31,10 @@ class StateVersionConflict(RuntimeError):
     """A compare-and-swap state write lost against a concurrent writer."""
 
 
+class StateWriteRequiresCAS(RuntimeError):
+    """An unconditional state write was refused; use load_versioned/save_if."""
+
+
 class WalStateStore:
     """Shared durable WAL boundary with isolated logical namespaces."""
 
@@ -145,21 +149,16 @@ class WalStateStore:
         return expected_version + 1
 
     def save(self, state: Mapping[str, Any]) -> None:
-        candidate = self._validate_state(state)
-        self._guard_terminal(candidate)
-        self.wal.append(
-            transition=self.WAL_TRANSITION,
-            payload={"namespace": "state", "state": candidate},
-        )
-        self._write_snapshot(candidate)
+        # Unconditional state writes would bypass the WAL CAS linearization point.
+        raise StateWriteRequiresCAS("unconditional state save is forbidden; use load_versioned() and save_if()")
 
     def commit_namespace(self, namespace: str, value: Any) -> None:
         namespace = self._validate_namespace(namespace)
-        candidate = deepcopy(value)
-        if namespace == "state" and not isinstance(candidate, Mapping):
-            raise ValueError("state namespace must be a mapping")
         if namespace == "state":
-            self._guard_terminal(candidate)
+            raise StateWriteRequiresCAS(
+                "unconditional commit_namespace('state') is forbidden; use load_versioned() and save_if()"
+            )
+        candidate = deepcopy(value)
         self.wal.append(
             transition=self.NAMESPACE_TRANSITION,
             payload={"namespace": namespace, "value": candidate},
@@ -306,4 +305,4 @@ class WalStateStore:
         return deepcopy(default)
 
 
-__all__ = ["StateVersionConflict", "WalStateStore"]
+__all__ = ["StateVersionConflict", "StateWriteRequiresCAS", "WalStateStore"]

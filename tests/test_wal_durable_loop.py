@@ -5,6 +5,7 @@
 # AIOS-BASELINE: Tests target the existing durable-loop contract baseline
 
 from core.durable_loop import LoopPolicy, run_durable_loop
+from core.orchestrator import _VersionedStore
 from core.wal_state_store import WalStateStore
 
 class Executor:
@@ -24,6 +25,6 @@ def test_durable_loop_persists_state_patch_through_wal(tmp_path):
         terminal_evaluator=lambda verification, state: None,
         action_authorizer=lambda decision, state: None,
     )
-    result = run_durable_loop(Executor(), store, policy)
+    result = run_durable_loop(Executor(), _VersionedStore(store), policy)
     assert result["status"] == "INCONCLUSIVE"
     assert store.load()["latest_attempt_dir"] == "attempt-1"

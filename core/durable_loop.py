@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 from uuid import uuid4
+from threading import RLock
 
 from .fix_protocol import FixPlan, require_fix_plan, require_fix_proof, FixProof
 from .acceptance import AcceptancePredicate, evaluate_acceptance
@@ -169,10 +170,35 @@ def _validate_terminal_evidence(state: Mapping[str, Any]) -> None:
 @dataclass
 class MemoryStateStore:
     state: dict[str, Any] = field(default_factory=dict)
+    _version: int = field(default=0, init=False, repr=False)
+    _lock: Any = field(default_factory=RLock, init=False, repr=False, compare=False)
+
     def load(self) -> Mapping[str, Any] | None:
-        return deepcopy(self.state) if self.state else None
+        with self._lock:
+            return deepcopy(self.state) if self.state else None
+
     def save(self, state: Mapping[str, Any]) -> None:
-        self.state = deepcopy(dict(state))
+        # Retained for the ungoverned durable loop. Governed execution uses
+        # load_versioned/save_if exclusively.
+        with self._lock:
+            self.state = deepcopy(dict(state))
+            self._version += 1
+
+    def load_versioned(self) -> tuple[Mapping[str, Any] | None, int]:
+        with self._lock:
+            return (deepcopy(self.state) if self.state else None), self._version
+
+    def save_if(self, state: Mapping[str, Any], expected_version: int) -> int:
+        if not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0:
+            raise ValueError("expected_version must be a non-negative integer")
+        with self._lock:
+            if expected_version != self._version:
+                raise RuntimeError(
+                    f"memory state version conflict: expected {expected_version}, found {self._version}"
+                )
+            self.state = deepcopy(dict(state))
+            self._version += 1
+            return self._version
 
 def _resolve_intent_identity(policy: LoopPolicy, state: Mapping[str, Any], step: int) -> dict[str, str]:
     """Derive and strictly validate the deterministic identity of one attempt.

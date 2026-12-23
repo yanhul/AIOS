@@ -162,22 +162,26 @@ class _VersionedStore:
 
     def __init__(self, inner: StateStore):
         self._inner = inner
+        load_versioned = getattr(inner, "load_versioned", None)
+        save_if = getattr(inner, "save_if", None)
+        if not callable(load_versioned) or not callable(save_if):
+            raise TypeError(
+                "governed execution requires a CAS-capable state store "
+                "(load_versioned and save_if); refusing non-CAS persistence"
+            )
         self._version: int | None = None
-        self.cas = callable(getattr(inner, "load_versioned", None)) and callable(getattr(inner, "save_if", None))
 
     def load(self) -> Mapping[str, Any] | None:
-        if self.cas:
-            state, self._version = self._inner.load_versioned()
-            return state
-        return self._inner.load()
+        state, version = self._inner.load_versioned()
+        if not isinstance(version, int) or isinstance(version, bool) or version < 0:
+            raise TypeError("CAS state store returned an invalid version")
+        self._version = version
+        return state
 
     def save(self, state: Mapping[str, Any]) -> None:
-        if self.cas:
-            if self._version is None:
-                _state, self._version = self._inner.load_versioned()
-            self._version = self._inner.save_if(state, self._version)
-            return
-        self._inner.save(state)
+        if self._version is None:
+            _state, self._version = self._inner.load_versioned()
+        self._version = self._inner.save_if(state, self._version)
 
 
 def _is_fresh_legacy_state(state: Mapping[str, Any]) -> bool:

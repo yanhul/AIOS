@@ -20,7 +20,7 @@ from core.authority import persist_contract, persist_permit
 from core.authority_store import recover_authority_store
 from core.capability_catalog import load_catalog
 from core.contract import contract_identity
-from core.durable_loop import LoopPolicy, run_durable_loop
+from core.durable_loop import LoopPolicy, MemoryStateStore, run_durable_loop
 from core.mutation import RecoveryQuarantineError, TransitionError
 from core.orchestrator import (
     L6_BACKING_REASON,
@@ -30,7 +30,7 @@ from core.orchestrator import (
 )
 from core.policy_registry import persist_policy
 from core.runtime import ProviderReceipt
-from core.wal_state_store import StateVersionConflict, WalStateStore
+from core.wal_state_store import StateVersionConflict, StateWriteRequiresCAS, WalStateStore
 from tests.helpers.multiproc import race, trust_anchor_env
 from tests.provider_keys import signed
 from tests.retry_issuers import signed_retry_auth
@@ -97,6 +97,12 @@ def governed(world, adapter, store, **kw):
                                   store=store, policy=policy(world, **kw))
 
 
+def cas_save(store, state):
+    """Test helper for an explicit versioned state write."""
+    _current, version = store.load_versioned()
+    return store.save_if(state, version)
+
+
 def l6_bytes(aios_dir):
     root = os.path.join(aios_dir, "effects")
     if not os.path.isdir(root):
@@ -127,15 +133,16 @@ def test_wal_save_if_rejects_stale_version(tmp_path):
     assert state == {"n": 1} and version == v1 == 1
 
 
-def test_wal_plain_save_consumes_a_version(tmp_path):
+def test_wal_unconditional_state_writes_are_refused(tmp_path):
     store = WalStateStore(str(tmp_path / "state.json"))
-    _, v = store.load_versioned()
-    store.save({"n": 1})
-    store.commit_namespace("state", {"n": 2})
-    store.append_namespace("memory", {"m": 1})  # other namespace: no state version
-    with pytest.raises(StateVersionConflict):
-        store.save_if({"n": 3}, v)
-    assert store.load_versioned()[1] == 2
+    with pytest.raises(StateWriteRequiresCAS, match="use load_versioned"):
+        store.save({"n": 1})
+    with pytest.raises(StateWriteRequiresCAS, match="commit_namespace"):
+        store.commit_namespace("state", {"n": 2})
+    store.append_namespace("memory", {"m": 1})
+    assert store.load_versioned() == (None, 0)
+    assert store.save_if({"n": 3}, 0) == 1
+    assert store.load_versioned() == ({"n": 3}, 1)
 
 
 def _cas_increment(path, rounds):
@@ -170,10 +177,28 @@ def test_wal_cas_multiprocess_no_lost_update(tmp_path):
 ], ids=["no-evidence", "synthesized-reason", "empty-verification", "status-mismatch"])
 def test_wal_refuses_pass_without_terminal_evidence(tmp_path, state):
     store = WalStateStore(str(tmp_path / "state.json"))
-    for write in (store.save, lambda s: store.commit_namespace("state", s), lambda s: store.save_if(s, 0)):
-        with pytest.raises(ValueError, match="PASS cannot be persisted"):
-            write(state)
+    with pytest.raises(StateWriteRequiresCAS):
+        store.save(state)
+    with pytest.raises(StateWriteRequiresCAS):
+        store.commit_namespace("state", state)
+    with pytest.raises(ValueError, match="PASS cannot be persisted"):
+        store.save_if(state, 0)
     assert store.load_versioned() == (None, 0)
+
+
+def test_governed_execution_refuses_store_without_cas(tmp_path):
+    world = make_world(tmp_path / "aios")
+    adapter = Adapter()
+
+    class LegacyStore:
+        def load(self):
+            return None
+        def save(self, state):
+            raise AssertionError("non-CAS store must be refused before any write")
+
+    with pytest.raises(TypeError, match="CAS-capable state store"):
+        governed(world, adapter, LegacyStore())
+    assert adapter.calls == 0
 
 
 # --- D8 reader side: a forged governed PASS is never accepted ---------------
@@ -188,7 +213,7 @@ def test_d8_p3_forged_pass_via_direct_save_blocks_next_governed_run(tmp_path):
     store2 = WalStateStore(str(tmp_path / "state2.json"))
     boot = {k: raw[k] for k in ("contract_id", "permit_id", "policy_digest", "execution_id",
                                 "identity_version", "actor")}
-    store2.save(forged_pass(boot))
+    cas_save(store2, forged_pass(boot))
     before = l6_bytes(world["aios"])
     result = governed(world, adapter, store2)
     assert result["status"] == "BLOCKED"
@@ -205,7 +230,7 @@ def test_d8_p4_raw_loop_pass_without_l6_blocks_next_governed_run(tmp_path):
     store = WalStateStore(str(tmp_path / "state.json"))
     # Raw L3 loop with a fake executor: no L6 effect is ever created.
     from core.orchestrator import derive_execution_id
-    store.save({"contract_id": world["contract_id"], "permit_id": world["permit_id"],
+    cas_save(store, {"contract_id": world["contract_id"], "permit_id": world["permit_id"],
                 "policy_digest": world["contract"]["policy_digest"], "actor": world["actor"],
                 "execution_id": derive_execution_id(world["contract_id"], world["actor"]),
                 "identity_version": 1})
@@ -216,8 +241,10 @@ def test_d8_p4_raw_loop_pass_without_l6_blocks_next_governed_run(tmp_path):
         def act(self, d, s): return {"forged": True}
         def verify(self, a, s): return {"verified": True, "evidence": "forged"}
 
-    raw = run_durable_loop(Fake(), store, policy(world))
+    raw_store = MemoryStateStore(dict(store.load()))
+    raw = run_durable_loop(Fake(), raw_store, policy(world))
     assert raw["status"] == "PASS"  # writer side (D8b) stays open: documented
+    cas_save(store, raw)
     adapter = Adapter()
     result = governed(world, adapter, store)
     assert result["status"] == "BLOCKED" and result["block_reason"].startswith(L6_BACKING_REASON)
@@ -265,7 +292,7 @@ def test_l3_rollback_to_older_genuine_snapshot_is_blocked(tmp_path):
     # Restore the bootstrap snapshot (step 0) while L6 holds effects for k=0 and k=1.
     records = [json.loads(line) for line in Path(store.wal_path).read_text().splitlines()]
     bootstrap = records[0]["payload"]["state"]
-    store.save(bootstrap)
+    cas_save(store, bootstrap)
     adapter = Adapter()
     result = governed(world, adapter, store, max_steps=2, evaluator=evaluator)
     assert result["status"] == "BLOCKED"
@@ -280,7 +307,7 @@ def test_concurrent_governed_writer_is_detected_not_overwritten(tmp_path, monkey
 
     def verifier(result, state):
         # A second writer commits between the governed load and its next save.
-        interloper.save({**interloper.load(), "interloper": True})
+        cas_save(interloper, {**interloper.load(), "interloper": True})
         return {"verified": True, "evidence": result.get("evidence")}
 
     with pytest.raises(RuntimeError, match="durable persistence is UNKNOWN"):
