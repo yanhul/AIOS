@@ -2,6 +2,23 @@
 
 Adapted from the verified OmniGet WAL pattern. This module provides durable
 transition logging and replay only; a WAL record is never an execution receipt.
+
+D8b-B record format (version 2): every record carries ``wal_id`` (the log's
+identity, fixed by its first v2 record), ``generation``, ``prev`` (the checksum
+of the previous record, or 64 zeros) and a checksum computed over a
+domain-separated encoding. Replay refuses sequence gaps, a broken ``prev``
+chain, records spliced from another log, an unknown generation, a checksum
+computed without the domain tag, and a v1 record after the v2 chain started.
+Version-1 records are accepted only as a legacy prefix.
+
+What this is NOT: the checksum is unkeyed, so it gives integrity against
+accidental or partial corruption, not authenticity. Anyone who can write the
+file can recompute a whole valid chain, and can truncate or roll back the tail.
+Writer authentication is BLOCKED: there is no deployment signer that the
+runtime cannot ask to sign arbitrary records, and a key held in this process
+would be readable by every same-UID writer, so no key is used here. The
+advisory ``flock`` serialises cooperating writers only; it is not a security
+boundary. Rollback detection needs an external monotonic anchor (D8b-C).
 """
 
 from __future__ import annotations
@@ -9,6 +26,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import secrets
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
@@ -77,19 +96,34 @@ class DurableWalIntegrityError(DurableWalError):
     """Raised when committed WAL data fails integrity validation."""
 
 
+WAL_DOMAIN = b"AIOS-DURABLE-WAL\x00v2\x00"
+WAL_GENESIS = "0" * 64
+WAL_GENERATION = 1
+_WAL_ID = re.compile(r"[0-9a-f]{32}")
+_V2_FIELDS = frozenset({"version", "sequence", "transition", "payload",
+                        "wal_id", "generation", "prev", "checksum"})
+
+
 @dataclass(frozen=True)
 class WalReplay:
     records: tuple[Mapping[str, Any], ...]
     dropped_tail_records: int
+    wal_id: str | None = None
+    head: str = WAL_GENESIS
 
 
 class DurableTransitionLog:
     """Append-only, fsynced JSONL journal with deterministic replay."""
 
-    VERSION = 1
+    VERSION = 2
+    LEGACY_VERSION = 1
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, expected_wal_id: str | None = None):
+        if expected_wal_id is not None and (
+                not isinstance(expected_wal_id, str) or not _WAL_ID.fullmatch(expected_wal_id)):
+            raise ValueError("expected_wal_id must be 32 lowercase hex characters")
         self.path = os.path.abspath(path)
+        self.expected_wal_id = expected_wal_id
         self._lock = threading.RLock()
 
     @staticmethod
@@ -106,7 +140,33 @@ class DurableTransitionLog:
 
     @classmethod
     def _checksum(cls, record: Mapping[str, Any]) -> str:
+        """Legacy (v1) checksum: unkeyed SHA-256 of the canonical body."""
         return hashlib.sha256(cls._canonical(record)).hexdigest()
+
+    @classmethod
+    def _checksum_v2(cls, record: Mapping[str, Any]) -> str:
+        return hashlib.sha256(WAL_DOMAIN + cls._canonical(record)).hexdigest()
+
+    def _write_record(self, replay: WalReplay, transition: str,
+                      payload: Mapping[str, Any]) -> dict:
+        """Build and fsync the next chained record. Caller holds both locks."""
+        wal_id = replay.wal_id or self.expected_wal_id or secrets.token_hex(16)
+        body = {
+            "version": self.VERSION,
+            "sequence": len(replay.records) + 1,
+            "transition": transition,
+            "payload": dict(payload),
+            "wal_id": wal_id,
+            "generation": WAL_GENERATION,
+            "prev": replay.head,
+        }
+        record = {**body, "checksum": self._checksum_v2(body)}
+        with open(self.path, "ab") as fh:
+            fh.write(self._canonical(record))
+            fh.flush()
+            os.fsync(fh.fileno())
+        _fsync_parent_dir(self.path)
+        return record
 
     def append(
         self, *, transition: str, payload: Mapping[str, Any]
@@ -124,18 +184,7 @@ class DurableTransitionLog:
                 replay = self._replay_unlocked()
             self._ensure_terminated_tail()
 
-            body = {
-                "version": self.VERSION,
-                "sequence": len(replay.records) + 1,
-                "transition": transition,
-                "payload": dict(payload),
-            }
-            record = {**body, "checksum": self._checksum(body)}
-            with open(self.path, "ab") as fh:
-                fh.write(self._canonical(record))
-                fh.flush()
-                os.fsync(fh.fileno())
-            _fsync_parent_dir(self.path)
+            record = self._write_record(replay, transition, payload)
             return dict(record)
 
     def append_once(
@@ -180,18 +229,7 @@ class DurableTransitionLog:
                     continue
                 if resolve(existing_payload, unique_path) == unique_value:
                     return dict(existing), False
-            body = {
-                "version": self.VERSION,
-                "sequence": len(replay.records) + 1,
-                "transition": transition,
-                "payload": dict(payload),
-            }
-            record = {**body, "checksum": self._checksum(body)}
-            with open(self.path, "ab") as fh:
-                fh.write(self._canonical(record))
-                fh.flush()
-                os.fsync(fh.fileno())
-            _fsync_parent_dir(self.path)
+            record = self._write_record(replay, transition, payload)
             return dict(record), True
 
     def append_if(
@@ -218,18 +256,7 @@ class DurableTransitionLog:
                 replay = self._replay_unlocked()
             self._ensure_terminated_tail()
             check(replay)
-            body = {
-                "version": self.VERSION,
-                "sequence": len(replay.records) + 1,
-                "transition": transition,
-                "payload": dict(payload),
-            }
-            record = {**body, "checksum": self._checksum(body)}
-            with open(self.path, "ab") as fh:
-                fh.write(self._canonical(record))
-                fh.flush()
-                os.fsync(fh.fileno())
-            _fsync_parent_dir(self.path)
+            record = self._write_record(replay, transition, payload)
             return dict(record)
 
     def replay(self) -> WalReplay:
@@ -285,6 +312,8 @@ class DurableTransitionLog:
 
         records = []
         dropped = 0
+        head = WAL_GENESIS
+        wal_id = None
         with open(self.path, "rb") as fh:
             lines = fh.readlines()
 
@@ -314,35 +343,55 @@ class DurableTransitionLog:
 
             checksum = record.get("checksum")
             body = {k: v for k, v in record.items() if k != "checksum"}
-            if checksum != self._checksum(body):
-                raise DurableWalIntegrityError(
-                    f"WAL checksum mismatch at line {index + 1}"
-                )
-            if body.get("version") != self.VERSION:
-                raise DurableWalIntegrityError(
-                    f"unsupported WAL version at line {index + 1}"
-                )
+            line = index + 1
+            version = body.get("version")
+            if version == self.VERSION and type(version) is int:
+                if set(record) != _V2_FIELDS:
+                    raise DurableWalIntegrityError(f"WAL v2 record fields invalid at line {line}")
+                if checksum != self._checksum_v2(body):
+                    raise DurableWalIntegrityError(f"WAL checksum mismatch at line {line}")
+                if body["prev"] != head:
+                    raise DurableWalIntegrityError(f"WAL chain broken at line {line}")
+                if not isinstance(body["wal_id"], str) or not _WAL_ID.fullmatch(body["wal_id"]):
+                    raise DurableWalIntegrityError(f"WAL identity invalid at line {line}")
+                if wal_id is None:
+                    if self.expected_wal_id is not None and body["wal_id"] != self.expected_wal_id:
+                        raise DurableWalIntegrityError(f"WAL identity mismatch at line {line}")
+                    wal_id = body["wal_id"]
+                elif body["wal_id"] != wal_id:
+                    raise DurableWalIntegrityError(f"WAL identity changed at line {line}")
+                if type(body["generation"]) is not int or body["generation"] != WAL_GENERATION:
+                    raise DurableWalIntegrityError(f"WAL generation invalid at line {line}")
+            elif version == self.LEGACY_VERSION and type(version) is int:
+                if wal_id is not None:
+                    raise DurableWalIntegrityError(f"legacy WAL record after v2 chain at line {line}")
+                if checksum != self._checksum(body):
+                    raise DurableWalIntegrityError(f"WAL checksum mismatch at line {line}")
+            elif checksum not in (self._checksum(body), self._checksum_v2(body)):
+                raise DurableWalIntegrityError(f"WAL checksum mismatch at line {line}")
+            else:
+                raise DurableWalIntegrityError(f"unsupported WAL version at line {line}")
             if body.get("sequence") != len(records) + 1:
-                raise DurableWalIntegrityError(
-                    f"WAL sequence mismatch at line {index + 1}"
-                )
+                raise DurableWalIntegrityError(f"WAL sequence mismatch at line {line}")
             if (
                 not isinstance(body.get("transition"), str)
                 or not body["transition"].strip()
             ):
-                raise DurableWalIntegrityError(
-                    f"WAL transition missing at line {index + 1}"
-                )
+                raise DurableWalIntegrityError(f"WAL transition missing at line {line}")
             if not isinstance(body.get("payload"), dict):
-                raise DurableWalIntegrityError(
-                    f"WAL payload invalid at line {index + 1}"
-                )
+                raise DurableWalIntegrityError(f"WAL payload invalid at line {line}")
+            head = checksum
             records.append(record)
 
-        return WalReplay(tuple(records), dropped)
+        if self.expected_wal_id is not None and records and wal_id is None:
+            raise DurableWalIntegrityError("WAL has no v2 identity but one is expected")
+        return WalReplay(tuple(records), dropped, wal_id, head)
 
 
 __all__ = [
+    "WAL_DOMAIN",
+    "WAL_GENERATION",
+    "WAL_GENESIS",
     "DurableWalError",
     "DurableWalIntegrityError",
     "WalReplay",
