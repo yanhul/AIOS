@@ -28,6 +28,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
@@ -50,6 +51,32 @@ def _fsync_parent_dir(path: str) -> None:
         os.close(fd)
 
 
+# D8b-D: WAL and lock files are created owner-only, and new WAL directories
+# owner-only. This is hardening against other local users and accidental
+# disclosure; it is not a security boundary against a same-UID writer.
+WAL_FILE_MODE = 0o600
+WAL_DIR_MODE = 0o700
+
+
+def _make_private_dir(directory: str) -> None:
+    # ``mode`` applies only to directories created now; existing ones keep theirs.
+    os.makedirs(directory, mode=WAL_DIR_MODE, exist_ok=True)
+
+
+def _open_private(path: str, flags: int) -> int:
+    """Open (creating 0600) and drop group/other bits from an owned file."""
+    fd = os.open(path, flags | os.O_CREAT, WAL_FILE_MODE)
+    if os.name != "nt":
+        try:
+            info = os.fstat(fd)
+            if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) & 0o077:
+                os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o700)
+        except BaseException:
+            os.close(fd)
+            raise
+    return fd
+
+
 class _ProcessFileLock:
     """Cross-process lock for one WAL file."""
 
@@ -58,8 +85,8 @@ class _ProcessFileLock:
         self.fh = None
 
     def __enter__(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self.fh = open(self.path, "a+b")
+        _make_private_dir(os.path.dirname(self.path))
+        self.fh = os.fdopen(_open_private(self.path, os.O_RDWR | os.O_APPEND), "a+b")
         if os.name == "nt":
             import msvcrt
             self.fh.seek(0)
@@ -161,7 +188,7 @@ class DurableTransitionLog:
             "prev": replay.head,
         }
         record = {**body, "checksum": self._checksum_v2(body)}
-        with open(self.path, "ab") as fh:
+        with os.fdopen(_open_private(self.path, os.O_WRONLY | os.O_APPEND), "ab") as fh:
             fh.write(self._canonical(record))
             fh.flush()
             os.fsync(fh.fileno())
@@ -176,7 +203,7 @@ class DurableTransitionLog:
         if not isinstance(payload, Mapping):
             raise ValueError("payload must be a mapping")
 
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        _make_private_dir(os.path.dirname(self.path))
         with self._lock, _ProcessFileLock(self.path):
             replay = self._replay_unlocked()
             if replay.dropped_tail_records:
@@ -214,7 +241,7 @@ class DurableTransitionLog:
                 current = current[part]
             return current
 
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        _make_private_dir(os.path.dirname(self.path))
         with self._lock, _ProcessFileLock(self.path):
             replay = self._replay_unlocked()
             if replay.dropped_tail_records:
@@ -248,7 +275,7 @@ class DurableTransitionLog:
             raise ValueError("payload must be a mapping")
         if not callable(check):
             raise ValueError("check must be callable")
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        _make_private_dir(os.path.dirname(self.path))
         with self._lock, _ProcessFileLock(self.path):
             replay = self._replay_unlocked()
             if replay.dropped_tail_records:
@@ -284,7 +311,7 @@ class DurableTransitionLog:
         except FileNotFoundError:
             return
         if not terminated:
-            with open(self.path, "ab") as fh:
+            with os.fdopen(_open_private(self.path, os.O_WRONLY | os.O_APPEND), "ab") as fh:
                 fh.write(b"\n")
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -389,7 +416,9 @@ class DurableTransitionLog:
 
 
 __all__ = [
+    "WAL_DIR_MODE",
     "WAL_DOMAIN",
+    "WAL_FILE_MODE",
     "WAL_GENERATION",
     "WAL_GENESIS",
     "DurableWalError",

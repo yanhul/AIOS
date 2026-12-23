@@ -50,7 +50,11 @@ class WalStateStore:
         self.wal_path = Path(wal_path) if wal_path else self.snapshot_path.with_suffix(
             self.snapshot_path.suffix + ".wal.jsonl"
         )
-        self.snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        # D8b-D: a new state directory is owner-only (existing ones are left
+        # as they are). The snapshot is a projection of the WAL, never an
+        # authority: load() and load_versioned() rebuild state from the WAL and
+        # refuse a snapshot that has no WAL record behind it.
+        self.snapshot_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.wal = DurableTransitionLog(str(self.wal_path))
 
     @property
