@@ -267,7 +267,7 @@ def test_tampered_in_flight_identity_is_rejected_on_load(tmp_path):
     state = dict(raw.load())
     state["in_flight_attempt"] = {**state["in_flight_attempt"], "effect_id": "EF-" + "0" * 64,
                                   "attempt_id": "EF-" + "0" * 64 + ":attempt:1"}
-    raw.save(state)
+    raw.save_if(state, raw.load_versioned()[1])  # R-A1: governed state only via CAS
     again = _ReceiptExecutor()
     result = run_durable_loop(again, WalStateStore(path), _receipt_policy(_governed_intent()))
     assert result["status"] == "BLOCKED"
@@ -424,7 +424,7 @@ def test_raw_wal_identity_tampering_blocks_resume(tmp_path, tamper):
     else:
         for field in ("execution_id", "identity_version", "actor"):
             state.pop(field)
-    raw.save(state)
+    raw.save_if(state, raw.load_versioned()[1])  # R-A1: governed state only via CAS
 
     result = run(world, adapter, WalStateStore(path))
     assert result["status"] == "BLOCKED", result

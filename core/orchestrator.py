@@ -100,6 +100,10 @@ def _contract_has_l6_effects(aios_dir: str, contract_id: str) -> bool:
 L6_BACKING_REASON = "GOVERNED_STATE_NOT_BACKED_BY_L6"
 
 
+class GovernedStateConflict(RuntimeError):
+    """A governed CAS write lost against a concurrent writer; nothing was written."""
+
+
 class GovernedStateMismatch(ValueError):
     """Persisted L3 governed state is not reconstructible from L6."""
 
@@ -182,15 +186,27 @@ class _VersionedStore:
 
     def load(self) -> Mapping[str, Any] | None:
         state, version = self._inner.load_versioned()
-        if not isinstance(version, int) or isinstance(version, bool) or version < 0:
-            raise TypeError("CAS state store returned an invalid version")
-        self._version = version
+        self._version = self._check_version(version, "version")
         return state
+
+    @staticmethod
+    def _check_version(version: Any, label: str) -> int:
+        if not isinstance(version, int) or isinstance(version, bool) or version < 0:
+            raise TypeError(f"CAS state store returned an invalid {label}")
+        return version
 
     def save(self, state: Mapping[str, Any]) -> None:
         if self._version is None:
-            _state, self._version = self._inner.load_versioned()
-        self._version = self._inner.save_if(state, self._version)
+            _state, version = self._inner.load_versioned()
+            self._version = self._check_version(version, "version")
+        result = self._inner.save_if(state, self._version)
+        if result is False:  # store reports a lost CAS by return value
+            raise GovernedStateConflict(
+                f"governed state version conflict at version {self._version}; nothing written")
+        new_version = self._check_version(result, "version after save_if")
+        if new_version != self._version + 1:
+            raise TypeError("CAS state store returned a non-successor version after save_if")
+        self._version = new_version
 
 
 def _is_fresh_legacy_state(state: Mapping[str, Any]) -> bool:

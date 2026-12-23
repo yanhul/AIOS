@@ -24,6 +24,8 @@ from core.durable_loop import LoopPolicy, MemoryStateStore, run_durable_loop
 from core.mutation import RecoveryQuarantineError, TransitionError
 from core.orchestrator import (
     L6_BACKING_REASON,
+    GovernedStateConflict,
+    _VersionedStore,
     GovernedRuntimeExecutor,
     derive_operation_identity,
     run_governed_execution,
@@ -133,16 +135,92 @@ def test_wal_save_if_rejects_stale_version(tmp_path):
     assert state == {"n": 1} and version == v1 == 1
 
 
-def test_wal_unconditional_state_writes_are_refused(tmp_path):
+GOVERNED = {"execution_id": "EX-" + "a" * 64, "identity_version": 1, "status": "RUNNING"}
+
+
+def test_wal_unconditional_writes_refused_for_governed_state(tmp_path):
+    """R-A1: save()/commit_namespace('state') cannot carry governed state."""
     store = WalStateStore(str(tmp_path / "state.json"))
-    with pytest.raises(StateWriteRequiresCAS, match="use load_versioned"):
-        store.save({"n": 1})
-    with pytest.raises(StateWriteRequiresCAS, match="commit_namespace"):
-        store.commit_namespace("state", {"n": 2})
-    store.append_namespace("memory", {"m": 1})
+    for field in ("execution_id", "identity_version"):
+        with pytest.raises(StateWriteRequiresCAS, match="governed"):
+            store.save({field: GOVERNED[field], "status": "RUNNING"})
+        with pytest.raises(StateWriteRequiresCAS, match="governed"):
+            store.commit_namespace("state", {field: GOVERNED[field], "status": "RUNNING"})
     assert store.load_versioned() == (None, 0)
-    assert store.save_if({"n": 3}, 0) == 1
-    assert store.load_versioned() == ({"n": 3}, 1)
+    assert store.save_if(GOVERNED, 0) == 1
+
+
+def test_wal_unconditional_write_cannot_overwrite_committed_governed_state(tmp_path):
+    """Dropping the identity fields does not turn a governed state into an ungoverned one."""
+    store = WalStateStore(str(tmp_path / "state.json"))
+    store.save_if(GOVERNED, 0)
+    with pytest.raises(StateWriteRequiresCAS, match="overwrite committed governed"):
+        store.save({"status": "PASS_FORGED"})
+    with pytest.raises(StateWriteRequiresCAS, match="overwrite committed governed"):
+        store.commit_namespace("state", {"status": "PASS_FORGED"})
+    assert store.load_versioned() == (GOVERNED, 1)
+
+
+def test_wal_unconditional_writes_still_work_for_ungoverned_state(tmp_path):
+    store = WalStateStore(str(tmp_path / "state.json"))
+    store.save({"n": 1})
+    store.commit_namespace("state", {"n": 2})
+    store.append_namespace("memory", {"m": 1})  # other namespace: no state version
+    with pytest.raises(StateVersionConflict):
+        store.save_if({"n": 3}, 0)
+    assert store.load_versioned() == ({"n": 2}, 2)
+
+
+@pytest.mark.parametrize("bad", [True, False, -1, 1.0, "1", None])
+def test_versioned_store_rejects_invalid_versions(bad):
+    class Store:
+        def __init__(self, load_version=0, save_result=1):
+            self.load_version, self.save_result, self.writes = load_version, save_result, 0
+        def load_versioned(self):
+            return None, self.load_version
+        def save_if(self, state, expected):
+            self.writes += 1
+            return self.save_result
+
+    with pytest.raises(TypeError, match="invalid version"):
+        _VersionedStore(Store(load_version=bad)).load()
+    if bad is False:
+        return  # False from save_if is the conflict signal, covered below
+    wrapped = _VersionedStore(Store(save_result=bad))
+    wrapped.load()
+    with pytest.raises(TypeError, match="invalid version after save_if"):
+        wrapped.save({"n": 1})
+
+
+def test_versioned_store_rejects_non_successor_version():
+    class Store:
+        def load_versioned(self):
+            return None, 3
+        def save_if(self, state, expected):
+            return 7
+
+    wrapped = _VersionedStore(Store())
+    wrapped.load()
+    with pytest.raises(TypeError, match="non-successor"):
+        wrapped.save({"n": 1})
+
+
+def test_memory_store_lost_cas_returns_false_without_writing():
+    store = MemoryStateStore()
+    _, v0 = store.load_versioned()
+    assert store.save_if({"n": 1}, v0) == 1
+    assert store.save_if({"n": "stale"}, v0) is False
+    assert store.load_versioned() == ({"n": 1}, 1)
+
+
+def test_governed_adapter_fails_closed_when_memory_store_loses_cas():
+    store = MemoryStateStore()
+    wrapped = _VersionedStore(store)
+    wrapped.load()
+    store.save_if({"interloper": True}, 0)  # concurrent writer wins
+    with pytest.raises(GovernedStateConflict):
+        wrapped.save({"n": 1})
+    assert store.load_versioned() == ({"interloper": True}, 1)
 
 
 def _cas_increment(path, rounds):
@@ -177,12 +255,9 @@ def test_wal_cas_multiprocess_no_lost_update(tmp_path):
 ], ids=["no-evidence", "synthesized-reason", "empty-verification", "status-mismatch"])
 def test_wal_refuses_pass_without_terminal_evidence(tmp_path, state):
     store = WalStateStore(str(tmp_path / "state.json"))
-    with pytest.raises(StateWriteRequiresCAS):
-        store.save(state)
-    with pytest.raises(StateWriteRequiresCAS):
-        store.commit_namespace("state", state)
-    with pytest.raises(ValueError, match="PASS cannot be persisted"):
-        store.save_if(state, 0)
+    for write in (store.save, lambda s: store.commit_namespace("state", s), lambda s: store.save_if(s, 0)):
+        with pytest.raises(ValueError, match="PASS cannot be persisted"):
+            write(state)
     assert store.load_versioned() == (None, 0)
 
 

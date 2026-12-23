@@ -32,7 +32,11 @@ class StateVersionConflict(RuntimeError):
 
 
 class StateWriteRequiresCAS(RuntimeError):
-    """An unconditional state write was refused; use load_versioned/save_if."""
+    """An unconditional write of governed state was refused; use load_versioned/save_if."""
+
+
+# B2 execution identity fields: their presence marks governed execution state.
+GOVERNED_IDENTITY_FIELDS = ("execution_id", "identity_version")
 
 
 class WalStateStore:
@@ -148,21 +152,65 @@ class WalStateStore:
         self._write_snapshot(candidate)
         return expected_version + 1
 
+    # --- R-A1: governed boundary for unconditional writes ---------------------
+    #
+    # Governed execution state (B2 identity present) is written only through
+    # ``save_if`` (CAS). ``save`` and ``commit_namespace("state")`` remain for
+    # ungoverned callers (run_durable_loop without governance, PCB runners) and
+    # are refused when either the new state or the currently committed state is
+    # governed. The committed-state check runs inside the WAL process lock, so a
+    # governed state cannot be overwritten (or have its identity dropped) by an
+    # unconditional write racing a governed writer.
+
+    @staticmethod
+    def _is_governed(state: Any) -> bool:
+        return isinstance(state, Mapping) and any(field in state for field in GOVERNED_IDENTITY_FIELDS)
+
+    @classmethod
+    def _latest_state(cls, replay) -> Any:
+        latest = None
+        for record in replay.records:
+            payload = record.get("payload")
+            if not isinstance(payload, Mapping) or payload.get("namespace") != "state":
+                continue
+            if record.get("transition") == cls.WAL_TRANSITION:
+                latest = payload.get("state")
+            elif record.get("transition") == cls.NAMESPACE_TRANSITION:
+                latest = payload.get("value")
+        return latest
+
+    def _append_ungoverned_state(self, transition: str, payload: Mapping[str, Any], candidate: Any, label: str) -> None:
+        if self._is_governed(candidate):
+            raise StateWriteRequiresCAS(
+                f"{label} cannot persist governed execution state; use load_versioned() and save_if()")
+
+        def _not_governed(replay) -> None:
+            if self._is_governed(self._latest_state(replay)):
+                raise StateWriteRequiresCAS(
+                    f"{label} cannot overwrite committed governed execution state; use load_versioned() and save_if()")
+
+        self.wal.append_if(transition=transition, payload=payload, check=_not_governed)
+
     def save(self, state: Mapping[str, Any]) -> None:
-        # Unconditional state writes would bypass the WAL CAS linearization point.
-        raise StateWriteRequiresCAS("unconditional state save is forbidden; use load_versioned() and save_if()")
+        """Unconditional write for ungoverned state only (see R-A1 above)."""
+        candidate = self._validate_state(state)
+        self._guard_terminal(candidate)
+        self._append_ungoverned_state(self.WAL_TRANSITION, {"namespace": "state", "state": candidate},
+                                      candidate, "unconditional state save")
+        self._write_snapshot(candidate)
 
     def commit_namespace(self, namespace: str, value: Any) -> None:
         namespace = self._validate_namespace(namespace)
-        if namespace == "state":
-            raise StateWriteRequiresCAS(
-                "unconditional commit_namespace('state') is forbidden; use load_versioned() and save_if()"
-            )
         candidate = deepcopy(value)
-        self.wal.append(
-            transition=self.NAMESPACE_TRANSITION,
-            payload={"namespace": namespace, "value": candidate},
-        )
+        payload = {"namespace": namespace, "value": candidate}
+        if namespace == "state":
+            if not isinstance(candidate, Mapping):
+                raise ValueError("state namespace must be a mapping")
+            self._guard_terminal(candidate)
+            self._append_ungoverned_state(self.NAMESPACE_TRANSITION, payload, candidate,
+                                          "unconditional commit_namespace('state')")
+        else:
+            self.wal.append(transition=self.NAMESPACE_TRANSITION, payload=payload)
         self._write_namespace_snapshot(namespace, candidate)
 
     def append_namespace(self, namespace: str, item: Any) -> None:
@@ -305,4 +353,4 @@ class WalStateStore:
         return deepcopy(default)
 
 
-__all__ = ["StateVersionConflict", "StateWriteRequiresCAS", "WalStateStore"]
+__all__ = ["GOVERNED_IDENTITY_FIELDS", "StateVersionConflict", "StateWriteRequiresCAS", "WalStateStore"]

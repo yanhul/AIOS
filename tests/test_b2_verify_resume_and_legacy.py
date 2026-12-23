@@ -131,7 +131,7 @@ def test_invalid_identity_is_rejected_before_any_callback_or_l6_effect(tmp_path,
         state[field] = {"execution_id": "EX-" + "0" * 64, "identity_version": 2, "actor": "agent:other"}[field]
     if store_kind == "wal":
         store = WalStateStore(str(tmp_path / "state.json"))
-        store.save(state)
+        store.save_if(state, store.load_versioned()[1])  # R-A1: governed state only via CAS
     else:
         store = MemoryStateStore(deepcopy(state))
     probe = Probe(monkeypatch)

@@ -188,14 +188,13 @@ class MemoryStateStore:
         with self._lock:
             return (deepcopy(self.state) if self.state else None), self._version
 
-    def save_if(self, state: Mapping[str, Any], expected_version: int) -> int:
+    def save_if(self, state: Mapping[str, Any], expected_version: int) -> int | bool:
+        """CAS write. Returns the new version, or ``False`` (no write) on conflict."""
         if not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0:
             raise ValueError("expected_version must be a non-negative integer")
         with self._lock:
             if expected_version != self._version:
-                raise RuntimeError(
-                    f"memory state version conflict: expected {expected_version}, found {self._version}"
-                )
+                return False  # lost the CAS; nothing written
             self.state = deepcopy(dict(state))
             self._version += 1
             return self._version

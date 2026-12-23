@@ -17,14 +17,17 @@ def _save_state(store, state):
     return store.save_if(state, version)
 
 
-def test_unconditional_state_save_and_namespace_commit_are_refused(tmp_path):
+def test_unconditional_state_writes_refused_only_for_governed_state(tmp_path):
     store = WalStateStore(str(tmp_path / "state.json"))
-    with pytest.raises(StateWriteRequiresCAS, match="use load_versioned"):
-        store.save({"status": "RUNNING"})
-    with pytest.raises(StateWriteRequiresCAS, match="commit_namespace"):
-        store.commit_namespace("state", {"status": "RUNNING"})
+    governed = {"status": "RUNNING", "execution_id": "EX-x", "identity_version": 1}
+    with pytest.raises(StateWriteRequiresCAS, match="governed"):
+        store.save(governed)
+    with pytest.raises(StateWriteRequiresCAS, match="governed"):
+        store.commit_namespace("state", governed)
     store.commit_namespace("memory", [{"ok": True}])
     assert store.load_versioned() == (None, 0)
+    store.save({"status": "RUNNING"})  # ungoverned callers keep the unconditional path
+    assert store.load_versioned() == ({"status": "RUNNING"}, 1)
     assert store.load_namespace("memory") == [{"ok": True}]
 
 
