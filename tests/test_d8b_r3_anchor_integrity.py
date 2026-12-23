@@ -331,6 +331,7 @@ def svc_dir():
     (lambda d: (d / "state" / "anchor-state.json").write_text('{"namespaces": {}, "namespaces": {}}'),
      "duplicate"),
     (lambda d: (d / "a.sock").write_text("not a socket"), "non-socket"),
+    (lambda d: (d / "state" / "anchor-state.json").write_bytes(b'{"namespaces": {'), "Expecting|refused"),
 ])
 def test_service_startup_fails_closed_on_insecure_or_corrupt_state(svc_dir, damage, match):
     damage(svc_dir)
@@ -379,3 +380,26 @@ def test_oversized_anchor_answer_is_refused():
         thread.join(timeout=10)
         server.close()
         os.unlink(path)
+
+
+def test_anchor_state_corrupted_while_serving_fails_closed(tmp_path, monkeypatch):
+    directory = tempfile.mkdtemp(prefix="aios-r3c-")
+    proc, sock, public = start_anchor_service(directory, auto_enroll=True)
+    try:
+        monkeypatch.setenv("AIOS_ANCHOR_SOCKET", sock)
+        monkeypatch.setenv("AIOS_ANCHOR_PUBLIC_KEY", public)
+        world = make_world(tmp_path / "aios")
+        store = WalStateStore(str(tmp_path / "s.json"))
+        assert governed(world, Adapter(), store, verifier=lambda r, s: {"verified": False,
+                                                                       "evidence": "v"})["status"] == "INCONCLUSIVE"
+        state_file = Path(directory) / "state" / "anchor-state.json"
+        data = json.loads(state_file.read_text())
+        ns = next(iter(data["namespaces"].values()))
+        rec = next(iter(ns["executions"].values()))
+        rec["committed"]["wal_sequence"] = -5  # malformed: the service must refuse to answer from it
+        state_file.write_text(json.dumps(data))
+        result = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))
+        assert result["status"] == "BLOCKED" and "state unavailable" in result["block_reason"], result
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
