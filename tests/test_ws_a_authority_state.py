@@ -25,7 +25,9 @@ from core.mutation import RecoveryQuarantineError, TransitionError
 from core.orchestrator import (
     L6_BACKING_REASON,
     GovernedStateConflict,
+    GovernedStateMismatch,
     _VersionedStore,
+    verify_governed_l6_backing,
     GovernedRuntimeExecutor,
     derive_operation_identity,
     run_governed_execution,
@@ -365,6 +367,44 @@ def test_pass_rejects_l6_effect_at_state_step(tmp_path):
     assert result["status"] == "BLOCKED"
     assert "at terminal PASS step 1" in result["block_reason"]
     assert adapter.calls == 0
+
+
+def test_running_residue_at_state_step_is_left_to_reconciliation(tmp_path):
+    """R-A2 applies to PASS only: a RUNNING state may carry an L6 effect at
+    k == state.step (crash residue). The L6-backing check accepts it, and the
+    durable loop never re-executes it."""
+    world = make_world(tmp_path / "aios", max_attempts=2)
+    store = WalStateStore(str(tmp_path / "state.json"))
+    evaluator = lambda v, s: "PASS" if s["step"] >= 2 else None
+    first = Adapter()
+
+    class CrashAfterFirstStep(Exception):
+        pass
+
+    def verifier(result, state):
+        if state["step"] == 1:  # second act: L6 dispatched/observed, L3 not yet committed
+            raise CrashAfterFirstStep()
+        return {"verified": result["state"] == "OBSERVED_SUCCESS", "evidence": result.get("evidence")}
+
+    result = governed(world, first, store, max_steps=2, evaluator=evaluator, verifier=verifier)
+    assert result["status"] == "BLOCKED"  # the injected failure is fail closed
+    # Rebuild the RUNNING snapshot at step 1 (history[0] committed, step 1 residue in L6).
+    records = [json.loads(line) for line in Path(store.wal_path).read_text().splitlines()]
+    running = next(r["payload"]["state"] for r in reversed(records)
+                   if r["payload"].get("state", {}).get("status") == "RUNNING" and r["payload"]["state"]["step"] == 1)
+    residue = derive_operation_identity(world["contract_id"], world["actor"], 1)["effect_id"]
+    assert ea.read_validated_effect(world["aios"], residue) is not None
+    verify_governed_l6_backing(world["aios"], world["contract_id"], world["actor"], world["permit_id"], running, 2)
+    as_pass = dict(running, status="PASS")
+    with pytest.raises(GovernedStateMismatch, match="at terminal PASS step 1"):
+        verify_governed_l6_backing(world["aios"], world["contract_id"], world["actor"], world["permit_id"],
+                                   as_pass, 2)
+    store2 = WalStateStore(str(tmp_path / "state2.json"))
+    store2.save_if(running, 0)
+    again = Adapter()
+    resumed = governed(world, again, store2, max_steps=2, evaluator=evaluator)
+    assert not resumed.get("block_reason", "").startswith(L6_BACKING_REASON)
+    assert again.calls == 0  # residue is never replayed
 
 
 def test_invalid_l6_evidence_behind_pass_is_blocked(tmp_path):
