@@ -159,7 +159,7 @@ def test_world_writable_directory_without_sticky_bit_is_refused(tmp_path):
     shared = tmp_path / "shared"
     shared.mkdir()
     os.chmod(shared, 0o777)
-    with pytest.raises(DurableWalUnsafeFile, match="writable by others"):
+    with pytest.raises(DurableWalUnsafeFile, match="writable by group or others"):
         DurableTransitionLog(str(shared / "journal.wal")).append(transition="T", payload={})
     os.chmod(shared, 0o1777)
     DurableTransitionLog(str(shared / "journal.wal")).append(transition="T", payload={})
@@ -235,3 +235,67 @@ def test_residual_owner_only_modes_do_not_isolate_a_same_uid_process(tmp_path):
     path.write_bytes(path.read_bytes())  # the owner can always rewrite
     os.chmod(path, 0o600)
     assert len(wal.replay().records) == 1
+
+
+# --- D8b round 3 P1: group-writable policy, snapshot directory, fd leak --------
+
+def test_group_writable_directory_without_sticky_bit_is_refused(tmp_path):
+    shared = tmp_path / "group"
+    shared.mkdir()
+    os.chmod(shared, 0o770)
+    with pytest.raises(DurableWalUnsafeFile, match="writable by group or others"):
+        DurableTransitionLog(str(shared / "journal.wal")).append(transition="T", payload={})
+    os.chmod(shared, 0o1770)  # sticky: only owners may rename or unlink their files
+    DurableTransitionLog(str(shared / "journal.wal")).append(transition="T", payload={})
+
+
+def test_snapshot_directory_is_validated_like_the_wal_directory(tmp_path):
+    snap_dir, wal_dir = tmp_path / "snap", tmp_path / "wal"
+    snap_dir.mkdir()
+    wal_dir.mkdir()
+    store = WalStateStore(str(snap_dir / "state.json"), str(wal_dir / "state.wal"))
+    os.chmod(snap_dir, 0o777)
+    with pytest.raises(DurableWalUnsafeFile, match="writable by group or others"):
+        store.save({"n": 1})
+
+
+def test_snapshot_rename_is_relative_to_the_validated_directory(tmp_path, monkeypatch):
+    """Swapping the snapshot directory path after it was opened does not
+    redirect the write: the rename happens in the opened directory."""
+    import core.wal_state_store as wss
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    store = WalStateStore(str(real_dir / "state.json"), str(tmp_path / "state.wal"))
+    store.save({"n": 1})
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    real_open_dir = wss.open_checked_dir
+
+    def open_then_swap(directory):
+        fd = real_open_dir(directory)
+        os.rename(real_dir, tmp_path / "moved")
+        os.symlink(decoy, real_dir)
+        return fd
+
+    monkeypatch.setattr(wss, "open_checked_dir", open_then_swap)
+    monkeypatch.setattr(wss, "_fsync_parent_dir", lambda path: None)
+    store._write_snapshot({"n": 2})
+    assert list(decoy.iterdir()) == []
+    assert json.loads((tmp_path / "moved" / "state.json").read_text()) == {"n": 2}
+
+
+def test_lock_acquisition_failure_does_not_leak_the_descriptor(tmp_path, monkeypatch):
+    wal, path = _seeded(tmp_path)
+    fd_dir = "/proc/self/fd"
+    if not os.path.isdir(fd_dir):
+        pytest.skip("needs /proc/self/fd")
+    before = len(os.listdir(fd_dir))
+
+    def failing(self):
+        raise InterruptedError("signal during flock")
+
+    monkeypatch.setattr(_ProcessFileLock, "_acquire", failing)
+    for _ in range(20):
+        with pytest.raises(InterruptedError):
+            wal.append(transition="T", payload={})
+    assert len(os.listdir(fd_dir)) <= before + 1

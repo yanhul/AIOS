@@ -66,22 +66,38 @@ _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 def _make_private_dir(directory: str) -> None:
     # ``mode`` applies only to directories created now; existing ones keep theirs.
     os.makedirs(directory, mode=WAL_DIR_MODE, exist_ok=True)
-    _check_directory(directory)
+    os.close(open_checked_dir(directory))
 
 
-def _check_directory(directory: str) -> None:
-    """Refuse a parent directory where another user can swap our files:
-    not owned by us or root, or writable by others without the sticky bit.
-    Group-writable directories are accepted (documented residual)."""
-    if os.name == "nt":
-        return
-    info = os.stat(directory)
+def _check_dir_info(info: os.stat_result, directory: str) -> None:
     if not stat.S_ISDIR(info.st_mode):
         raise DurableWalUnsafeFile(f"WAL parent is not a directory: {directory}")
     if info.st_uid not in (os.geteuid(), 0):
         raise DurableWalUnsafeFile(f"WAL directory is owned by another user: {directory}")
-    if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
-        raise DurableWalUnsafeFile(f"WAL directory is writable by others: {directory}")
+    # D8b r3: group- or world-writable directories let another principal
+    # rename or replace our files; only the sticky bit (which restricts
+    # rename/unlink to the file owner) makes them acceptable.
+    if info.st_mode & (stat.S_IWOTH | stat.S_IWGRP) and not info.st_mode & stat.S_ISVTX:
+        raise DurableWalUnsafeFile(f"WAL directory is writable by group or others: {directory}")
+
+
+def open_checked_dir(directory: str) -> int:
+    """Open a directory and validate the descriptor itself (owner, mode).
+    Later file operations are relative to this descriptor, so a swap of the
+    directory path after the check cannot redirect them."""
+    if os.name == "nt":
+        raise DurableWalUnsafeFile("descriptor-relative WAL access is not supported on Windows")
+    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _CLOEXEC)
+    try:
+        _check_dir_info(os.fstat(fd), directory)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _check_directory(directory: str) -> None:
+    os.close(open_checked_dir(directory))
 
 
 def _check_opened(fd: int, path: str) -> os.stat_result:
@@ -95,19 +111,29 @@ def _check_opened(fd: int, path: str) -> os.stat_result:
 
 
 def _open_checked(path: str, flags: int, *, create: bool = False) -> int:
-    """Open without following a final symlink, then validate type and owner.
-    On create the file is 0600; an owned file keeps only owner bits."""
+    """Open ``path`` relative to its validated parent directory descriptor,
+    without following a final symlink, then validate the opened file's type
+    and owner. On create the file is 0600; an owned file keeps owner bits only."""
     # O_NONBLOCK: opening a planted FIFO must fail the type check, not hang.
     flags |= _NOFOLLOW | _CLOEXEC | getattr(os, "O_NONBLOCK", 0)
+    parent_fd = open_checked_dir(os.path.dirname(os.path.abspath(path)) or ".")
+    name = os.path.basename(path)
     try:
-        fd = os.open(path, flags | (os.O_CREAT if create else 0), WAL_FILE_MODE)
-    except OSError as exc:
-        if os.path.islink(path):
-            raise DurableWalUnsafeFile(f"WAL path is a symlink: {path}") from exc
-        raise
+        try:
+            fd = os.open(name, flags | (os.O_CREAT if create else 0), WAL_FILE_MODE, dir_fd=parent_fd)
+        except OSError as exc:
+            try:
+                is_link = stat.S_ISLNK(os.stat(name, dir_fd=parent_fd, follow_symlinks=False).st_mode)
+            except OSError:
+                is_link = False
+            if is_link:
+                raise DurableWalUnsafeFile(f"WAL path is a symlink: {path}") from exc
+            raise
+    finally:
+        os.close(parent_fd)
     try:
         info = _check_opened(fd, path)
-        if os.name != "nt" and stat.S_IMODE(info.st_mode) & 0o077:
+        if stat.S_IMODE(info.st_mode) & 0o077:
             os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o700)
     except BaseException:
         os.close(fd)
@@ -137,10 +163,20 @@ class _ProcessFileLock:
         _make_private_dir(os.path.dirname(self.path))
         for _ in range(self._RETRIES):
             self.fh = os.fdopen(_open_private(self.path, os.O_RDWR | os.O_APPEND), "a+b")
-            self._acquire()
-            info = os.fstat(self.fh.fileno())
-            self._identity = (info.st_dev, info.st_ino)
-            if self._still_ours():
+            try:
+                self._acquire()
+            except BaseException:
+                self.fh.close()  # D8b r3: no descriptor leak when acquisition fails
+                self.fh = None
+                raise
+            try:
+                info = os.fstat(self.fh.fileno())
+                self._identity = (info.st_dev, info.st_ino)
+                ours = self._still_ours()
+            except BaseException:
+                self._release()
+                raise
+            if ours:
                 return self
             self._release()  # lock file was replaced while we waited: retry on the new one
         raise DurableWalUnsafeFile(f"WAL lock file keeps being replaced: {self.path}")
@@ -545,6 +581,7 @@ __all__ = [
     "DurableWalError",
     "DurableWalIntegrityError",
     "DurableWalUnsafeFile",
+    "open_checked_dir",
     "WalReplay",
     "DurableTransitionLog",
 ]

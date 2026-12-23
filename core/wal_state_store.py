@@ -9,11 +9,12 @@ import json
 import os
 import stat
 import tempfile
+import threading
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping
 
-from .durable_wal import DurableTransitionLog, DurableWalIntegrityError, DurableWalUnsafeFile
+from .durable_wal import DurableTransitionLog, DurableWalIntegrityError, DurableWalUnsafeFile, open_checked_dir
 
 
 def _fsync_parent_dir(path: Path) -> None:
@@ -282,36 +283,44 @@ class WalStateStore:
         return deepcopy(dict(committed_item)), appended
 
     def _write_json_atomic(self, path: Path, value: Any) -> None:
-        """D8b-D: the temporary file is created by mkstemp (O_EXCL, 0600) in
-        the target's own directory and atomically renamed over the target.
-        The target must be absent or a regular file: a symlink, directory or
-        other node there is refused, never followed or replaced."""
-        parent = path.parent
+        """D8b r3: descriptor-relative atomic replace. The parent directory is
+        opened and validated once (owner, no group/other write without the
+        sticky bit); the temp file is created O_EXCL|O_NOFOLLOW 0600 relative
+        to it and renamed over the target relative to it, so swapping the
+        directory path cannot redirect the write. The target must be absent or
+        a regular file we own; a symlink is replaced, never followed."""
+        data = (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                           allow_nan=False) + "\n").encode("utf-8")
+        dir_fd = open_checked_dir(str(path.parent))
+        name = path.name
+        tmp = f".{name}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
-            existing = os.lstat(path)
-        except FileNotFoundError:
-            existing = None
-        if existing is not None and not stat.S_ISREG(existing.st_mode):
-            raise DurableWalUnsafeFile(f"snapshot path is not a regular file: {path}")
-        if existing is not None and os.name != "nt" and existing.st_uid != os.geteuid():
-            raise DurableWalUnsafeFile(f"snapshot file is owned by another user: {path}")
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{path.name}.", suffix=".tmp", dir=str(parent), text=True
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                json.dump(value, fh, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-                fh.write("\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_name, path)
-            _fsync_parent_dir(path)
-        except Exception:
             try:
-                os.unlink(tmp_name)
+                existing = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
             except FileNotFoundError:
-                pass
-            raise
+                existing = None
+            if existing is not None and not stat.S_ISREG(existing.st_mode):
+                raise DurableWalUnsafeFile(f"snapshot path is not a regular file: {path}")
+            if existing is not None and existing.st_uid != os.geteuid():
+                raise DurableWalUnsafeFile(f"snapshot file is owned by another user: {path}")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=dir_fd)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            except BaseException:
+                try:
+                    os.unlink(tmp, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+                raise
+            os.fsync(dir_fd)  # the directory we actually renamed in
+            _fsync_parent_dir(path)
+        finally:
+            os.close(dir_fd)
 
     def _write_snapshot(self, state: Mapping[str, Any]) -> None:
         self._write_json_atomic(self.snapshot_path, state)
