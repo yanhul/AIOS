@@ -115,7 +115,13 @@ def test_non_string_values_are_rejected():
 @pytest.mark.parametrize("group", [KEY_01, DEPLOY_SECRET_01, CI_CREDENTIAL_01, OTHER],
                          ids=["KEY-01", "DEPLOY-SECRET-01", "CI-CREDENTIAL-01", "OTHER"])
 def test_no_caller_inherits_any_credential_group(hostile_parent, caller, group):
-    env = child_process_environment(caller=caller)
+    if caller == "default":
+        # WS-C: the unnamed default label is refused by name (default deny).
+        with pytest.raises(UnknownCallerError):
+            child_process_environment(caller=caller)
+        env = child_process_environment(caller=None)  # test harness only: least privilege
+    else:
+        env = child_process_environment(caller=caller)
     assert not [n for n in group if n in env]
     assert not _git_leaks(env), _git_leaks(env)
 

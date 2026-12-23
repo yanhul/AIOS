@@ -29,8 +29,8 @@ def test_wrapper_script_on_path_is_skipped(tmp_path, monkeypatch):
 
 def _run_subset(env):
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                           "tests/test_git_helper_isolation.py", "tests/test_git_boundary_residuals_v3.py",
-                           "-k", "reproducer or legacy or set_upstream"],
+                           "tests/test_git_helper_isolation.py",  # v4 Git boundary suites not ported (WS-C)
+                           "-k", "reproducer or legacy"],
                           cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
 
 

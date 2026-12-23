@@ -29,10 +29,13 @@ holds to its own children. See the change report for residual risks.
 from __future__ import annotations
 
 import os
+import sys
 import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
+
+from .parent_hardening import ensure_parent_environ_confidential, is_linux
 
 __all__ = [
     "UNTRUSTED", "TRUSTED_TOOL", "INTERNAL_TEST", "PROFILES", "CallerPolicy", "CALLERS",
@@ -282,14 +285,137 @@ CALLERS: Mapping[str, CallerPolicy] = {
 }
 
 
+# --- WS-C: caller identity bound to code location (B-03) -----------------------------------------
+#
+# A caller label is no longer a self-asserted string: each label is bound to the module(s) that may
+# use it, and the module is read from the Python call stack, not supplied by the caller. Frames of
+# this module and of declared forwarders (generic launchers that pass a label through on behalf of
+# their caller) are skipped; the first frame outside them must belong to an allowed module, or any
+# forwarder frame on the way must itself be allowed (a forwarder's own label). ``caller=None`` (the
+# former least-privilege "default") is refused for production code: every launch site must identify
+# itself; only test modules keep the least-privilege default.
+#
+# Limits (stated, not hidden): this binds labels against misuse by AIOS's own code; code already
+# running inside the AIOS process can patch this module. Static enforcement of the same mapping is
+# tests/test_ws_c_credential_boundary.py (AST gate). Test modules (``tests.*``) may use any label.
+
+CALLER_MODULES: Mapping[str, frozenset] = {
+    "default": frozenset(),
+    "adapters.bounded_process.ps_table": frozenset({"adapters.bounded_process"}),
+    "adapters.process.provider": frozenset({"adapters.process"}),
+    "adapters.kicad.cli": frozenset({"adapters.kicad.adapter"}),
+    "adapters.pcb_eda.audit_kit": frozenset({"adapters.pcb_eda.adapter"}),
+    "adapters.minimind.workload": frozenset({"adapters.minimind.runner"}),
+    "adapters.minimind.git_head": frozenset({"adapters.minimind.adapter"}),
+    "core.agent_repair_worker.git": frozenset({"core.agent_repair_worker"}),
+    "core.agent_repair_worker.tests": frozenset({"core.agent_repair_worker"}),
+    "core.repository_patch_adapter.git": frozenset({"core.repository_patch_adapter"}),
+    "core.gateway_effect_adapter.cli": frozenset({"core.gateway_effect_adapter"}),
+    "core.trusted_test_evidence.launcher": frozenset({"core.trusted_test_evidence"}),
+    "core.trusted_test_evidence.candidate_pytest": frozenset({"core.trusted_test_evidence"}),
+    "scripts.check_minimind_capability.adapter": frozenset({"scripts.check_minimind_capability"}),
+    "scripts.ci_repair.git": frozenset({"scripts.ci_repair_apply", "scripts.ci_repair_apply_attempt",
+                                        "scripts.ci_repair_propose", "scripts.ci_repair_publish"}),
+    "scripts.ci_repair_run_trusted_tests.git": frozenset({"scripts.ci_repair_run_trusted_tests"}),
+    "scripts.ci_repair_run_trusted_tests.sudo_chown": frozenset({"scripts.ci_repair_run_trusted_tests"}),
+    "scripts.product_e2e.child": frozenset({"scripts.product_e2e_durable_crash_recovery"}),
+    "scripts.run_3_workload_conformance.runner": frozenset({"scripts.run_3_workload_conformance"}),
+    "scripts.run_workload_adapter.workload": frozenset({"scripts.run_workload_adapter"}),
+    "scripts.run_pcb_eda_schematic_durable.git": frozenset({"scripts.run_pcb_eda_schematic_durable"}),
+    "scripts.run_pcb_eda_schematic_durable.e2e_phase": frozenset({"scripts.run_pcb_eda_schematic_durable"}),
+    "scripts.test_audit_gate.git": frozenset({"scripts.test_audit_gate"}),
+    "research.absorption.pytest": frozenset({"research.absorption_repair", "research.absorption_verifier"}),
+}
+FORWARDER_MODULES = frozenset({"adapters.bounded_process"})
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+class CallerIdentityError(UnknownCallerError):
+    """The calling code location is not bound to the caller label it presented."""
+
+
+def _frame_module(frame) -> str:
+    """Module identity from the code object's file path relative to the repository (not from the
+    frame's writable ``__name__``). Code outside the repository is ``<external>``."""
+    path = frame.f_code.co_filename
+    try:
+        rel = os.path.relpath(os.path.realpath(path), _REPO_ROOT)
+    except (TypeError, ValueError):
+        return "<unknown>"
+    if rel.startswith("..") or os.path.isabs(rel) or not rel.endswith(".py"):
+        return "<external>"
+    rel = rel[:-3]
+    if rel.endswith(os.sep + "__init__"):
+        rel = rel[: -len(os.sep + "__init__")]
+    return rel.replace(os.sep, ".")
+
+
+def _calling_modules() -> list[str]:
+    """Modules on the stack from the innermost frame outside this module up to and including the
+    first frame that is not a declared forwarder."""
+    frame = sys._getframe(1)
+    out: list[str] = []
+    while frame is not None:
+        module = _frame_module(frame)
+        if module != "core.process_env":
+            out.append(module)
+            if module not in FORWARDER_MODULES:
+                break
+        frame = frame.f_back
+    return out
+
+
+def _require_caller_identity(name: str) -> None:
+    allowed = CALLER_MODULES.get(name)
+    if allowed is None:
+        raise CallerIdentityError(f"caller label {name!r} is not bound to any code location")
+    modules = _calling_modules()
+    if any(m in allowed for m in modules):
+        return
+    if modules and modules[-1].startswith("tests."):
+        return
+    raise CallerIdentityError(
+        f"caller label {name!r} is bound to {sorted(allowed)}; refused for code in {modules or ['<none>']}")
+
+
 def _policy(caller: str | None) -> CallerPolicy:
-    name = "default" if caller is None else caller
-    if not isinstance(name, str) or name not in CALLERS:
+    if caller is None:
+        # Default deny: production code must name its launch site. Only the test harness may use
+        # the least-privilege UNTRUSTED "default" profile without a label.
+        modules = _calling_modules()
+        if modules and modules[-1].startswith("tests."):
+            return CALLERS["default"]
+        raise UnknownCallerError("caller must identify itself; unidentified launches are refused (default deny)")
+    name = caller
+    if not isinstance(name, str) or name not in CALLERS or name == "default":
         raise UnknownCallerError(f"no environment policy registered for caller {caller!r}")
+    _require_caller_identity(name)
     policy = CALLERS[name]
     if policy.profile not in PROFILES:
         raise UnknownProfileError(f"unknown execution profile {policy.profile!r}")
     return policy
+
+
+# --- WS-C: parent environment confidentiality (B09 parent hardening, B-02) ----------------------
+#
+# Filtering the child's environment does not hide the parent's own: a same-UID child can read
+# /proc/<ppid>/environ. On Linux the parent is made non-dumpable before any child environment is
+# built (core.parent_hardening, ported from B09 8e651b9). On other platforms there is no such
+# boundary: an UNTRUSTED child is refused unless the operator explicitly accepts the risk; other
+# profiles proceed and the status is recorded as not a security pass.
+
+PARENT_HARDENING_STATUS: dict[str, str] = {}
+
+
+def _harden_parent(policy: CallerPolicy) -> str:
+    if is_linux():
+        status = ensure_parent_environ_confidential()
+    elif policy.profile == UNTRUSTED:
+        status = ensure_parent_environ_confidential()  # raises unless RISK_ACCEPT_ENV=1
+    else:
+        status = "UNPROTECTED_NON_LINUX"
+    PARENT_HARDENING_STATUS["last"] = status
+    return status
 
 
 def child_process_environment(env: Mapping[str, str] | None = None, *,
@@ -307,6 +433,7 @@ def child_process_environment(env: Mapping[str, str] | None = None, *,
 
 def _build_environment(env: Mapping[str, str] | None, caller: str | None) -> dict[str, str]:
     policy = _policy(caller)
+    _harden_parent(policy)
     forced = {_norm(k): v for k, v in git_hardening_environment().items()}
     inheritable, suppliable = policy.inheritable, policy.suppliable
     result: dict[str, str] = {}
@@ -421,6 +548,15 @@ def run_git(args: Sequence[str], *, cwd: str | os.PathLike | None = None, caller
                           shell=False, **kwargs)
 
 
-for _name in CALLERS:  # import-time self-check: a broken registry fails before any spawn
-    _policy(_name)
-del _name
+def _self_check() -> None:
+    """Import-time registry check: a broken registry fails before any spawn."""
+    if set(CALLERS) != set(CALLER_MODULES):
+        raise EnvironmentPolicyError("every caller label must be bound to code locations (CALLER_MODULES)")
+    for name, policy in CALLERS.items():
+        if policy.profile not in PROFILES:
+            raise UnknownProfileError(f"unknown execution profile {policy.profile!r} for {name!r}")
+        if name != "default" and not CALLER_MODULES[name]:
+            raise EnvironmentPolicyError(f"caller label {name!r} has no code location")
+
+
+_self_check()

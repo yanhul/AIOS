@@ -53,6 +53,7 @@
       "core.sandbox_supervisor",
       "core.run_isolation",
       "core.process_env",
+      "core.parent_hardening",
       "core.repo_paths",
       "core.external_effect",
       "adapters",
