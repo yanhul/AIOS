@@ -286,31 +286,32 @@ class _Crash(BaseException):
 def test_crash_after_prepare_before_local_write_is_rolled_forward_safely(tmp_path, monkeypatch):
     world = make_world(tmp_path / "aios")
     store = WalStateStore(str(tmp_path / "s.json"))
-    calls = {"n": 0}
-    real = WalStateStore.save_if
+    real = WalStateStore.commit_prepared
 
-    def crash_on_third(self, state, expected):  # the terminal write (2nd save)
-        calls["n"] += 1
-        if calls["n"] == 2:
+    def crash_on_terminal(self, record, expected):  # the terminal write
+        if record["payload"]["state"].get("status") == "PASS":
             raise _Crash()
-        return real(self, state, expected)
+        return real(self, record, expected)
 
     with monkeypatch.context() as m:
-        m.setattr(WalStateStore, "save_if", crash_on_third)
+        m.setattr(WalStateStore, "commit_prepared", crash_on_terminal)
         with pytest.raises(_Crash):
             governed(world, Adapter(), store)
     pending = GovernedAnchor(AnchorClient.from_environment(), ea.load_store_identity(world["aios"]),
                              _execution(world)).client.call(
         "read", store_id=ea.load_store_identity(world["aios"]), execution_id=_execution(world))["record"]
     assert pending["pending"] is not None and pending["pending"]["version"] == store.load_versioned()[1] + 1
+    assert pending["pending"]["terminal_status"] == "PASS"
     result = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))
-    # The anchor aborts the unwritten pending point; L6 already holds the PASS
-    # decision while L3 is RUNNING, so the run stays BLOCKED (no false PASS,
-    # the decision is not discarded) and is reported by the L6 layer.
-    assert result["status"] == "BLOCKED" and result["block_reason"].startswith(orch.L6_BACKING_REASON), result
+    # D8b v4.2: a terminal pending point is never aborted (that would let the
+    # runtime erase a veto). Without the local write the run is held BLOCKED by
+    # the anchor layer; no false PASS, the pending terminal stays in place.
+    assert result["status"] == "BLOCKED" and result["block_reason"].startswith(orch.ANCHOR_REASON), result
+    assert "terminal pending" in result["block_reason"], result
     record = AnchorClient.from_environment().call(
         "read", store_id=ea.load_store_identity(world["aios"]), execution_id=_execution(world))["record"]
-    assert record["pending"] is None and record["committed"]["version"] == store.load_versioned()[1]
+    assert record["pending"] is not None and record["pending"]["terminal_status"] == "PASS"
+    assert record["committed"]["version"] == store.load_versioned()[1]
 
 
 def test_crash_after_local_write_before_confirm_is_confirmed_on_resume(tmp_path, monkeypatch):
@@ -371,6 +372,12 @@ def test_anchor_lost_mid_run_fails_closed(tmp_path, monkeypatch, failing_prepare
         assert ea.read_terminal_decision(world["aios"], _execution(world))["status"] == "PASS"
 
 
+def _raw_record(store, state):
+    """A correctly chained WAL record for ``state`` (not written): an attacker
+    with socket access can always build one."""
+    return store.wal.prepare_append(transition="STATE_COMMITTED", payload={"namespace": "state", "state": state})
+
+
 def test_concurrent_runtimes_cannot_both_advance_the_anchor(tmp_path):
     world, store = _passed(tmp_path)
     client = AnchorClient.from_environment()
@@ -381,7 +388,7 @@ def test_concurrent_runtimes_cannot_both_advance_the_anchor(tmp_path):
     a.record = {**a.record, "committed": {**a.record["committed"], "terminal_status": None,
                                           "terminal_decision_digest": None}}
     with pytest.raises(AnchorRefused, match="terminal"):
-        a.prepare(store, a.record["committed"]["version"] + 1, {"x": 1}, None)
+        a.prepare(store, a.record["committed"]["version"] + 1, {"x": 1}, None, wal_record=_raw_record(store, {"x": 1}))
 
 
 def test_counter_cas_refuses_a_stale_writer(tmp_path):
@@ -416,7 +423,8 @@ def test_residual_a_same_uid_attacker_can_drive_the_anchor_forward(tmp_path):
         anchor.record = client.call("read", store_id=anchor.store_id, execution_id=anchor.execution_id)["record"]
         assert anchor.record["committed"]["terminal_status"] == "INCONCLUSIVE"
         with pytest.raises(AnchorRefused):  # terminal executions cannot be advanced
-            anchor.prepare(store2, version + 1, dict(state, note="forged"), None)
+            forged = dict(state, note="forged")
+            anchor.prepare(store2, version + 1, forged, None, wal_record=_raw_record(store2, forged))
     finally:
         os.environ[ANCHOR_NAMESPACE_ENV] = os.environ[ANCHOR_NAMESPACE_ENV][:-2]
     client = AnchorClient.from_environment()
@@ -450,7 +458,7 @@ def test_residual_anchor_under_the_same_uid_can_be_rolled_back_by_editing_its_st
     rec = data["namespaces"][os.environ[ANCHOR_NAMESPACE_ENV]]["executions"][_execution(world)]
     rec["committed"] = {"version": 1, "digest": digest(rows[0]["payload"]["state"]), "wal_id": rows[0]["wal_id"],
                         "generation": 1, "wal_head": rows[0]["checksum"], "wal_sequence": 1,
-                        "terminal_status": None, "terminal_decision_digest": None}
+                        "terminal_status": None, "terminal_decision_digest": None, "prepared_at": None}
     rec["pending"] = None
     state_file.write_bytes(json.dumps(data).encode())
     result = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))

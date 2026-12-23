@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 import os
 import re
 import secrets
@@ -320,9 +321,9 @@ class DurableTransitionLog:
             finally:
                 self._plock = None
 
-    def _write_record(self, replay: WalReplay, transition: str,
+    def _build_record(self, replay: WalReplay, transition: str,
                       payload: Mapping[str, Any]) -> dict:
-        """Build and fsync the next chained record. Caller holds both locks."""
+        """The next chained record for ``replay`` (not written)."""
         wal_id = replay.wal_id or self.expected_wal_id or secrets.token_hex(16)
         body = {
             "version": self.VERSION,
@@ -333,7 +334,57 @@ class DurableTransitionLog:
             "generation": WAL_GENERATION,
             "prev": replay.head,
         }
-        record = {**body, "checksum": self._checksum_v2(body)}
+        return {**body, "checksum": self._checksum_v2(body)}
+
+    @classmethod
+    def record_checksum(cls, record: Mapping[str, Any]) -> str:
+        """v2 checksum of a record body (all fields except ``checksum``)."""
+        return cls._checksum_v2({k: v for k, v in record.items() if k != "checksum"})
+
+    def prepare_append(self, *, transition: str, payload: Mapping[str, Any]) -> dict:
+        """D8b v4.2 (P0-B): the exact next record, so its head can be anchored
+        before the append. Nothing is written; ``append_prepared`` writes it."""
+        if not isinstance(transition, str) or not transition.strip():
+            raise ValueError("transition must be a non-empty string")
+        if not isinstance(payload, Mapping):
+            raise ValueError("payload must be a mapping")
+        _make_private_dir(os.path.dirname(self.path))
+        with self._locked():
+            return dict(self._build_record(self._replay_unlocked(), transition, deepcopy(dict(payload))))
+
+    def append_prepared(self, record: Mapping[str, Any], check: Callable[[WalReplay], None]) -> Mapping[str, Any]:
+        """Append exactly ``record`` (from ``prepare_append``) if it still is the
+        successor of the current head and ``check(replay)`` passes. Idempotent:
+        if the log already ends with this exact record, nothing is written."""
+        record = dict(record)
+        if set(record) != _V2_FIELDS or record.get("checksum") != self.record_checksum(record):
+            raise DurableWalIntegrityError("prepared WAL record is malformed or its checksum is wrong")
+        _make_private_dir(os.path.dirname(self.path))
+        with self._locked():
+            replay = self._replay_unlocked()
+            if replay.dropped_tail_records:
+                self._truncate_incomplete_tail()
+                replay = self._replay_unlocked()
+            if replay.records and dict(replay.records[-1]) == record:
+                return dict(record)  # already appended (recovery retry)
+            self._ensure_terminated_tail()
+            check(replay)
+            expected = self._build_record(replay, record["transition"], record["payload"])
+            if (record["sequence"] != expected["sequence"] or record["prev"] != expected["prev"]
+                    or record["generation"] != expected["generation"]
+                    or (replay.wal_id is not None and record["wal_id"] != replay.wal_id)):
+                raise DurableWalIntegrityError("prepared WAL record is not the successor of the current head")
+            self._write_bytes(record)
+            return dict(record)
+
+    def _write_record(self, replay: WalReplay, transition: str,
+                      payload: Mapping[str, Any]) -> dict:
+        """Build and fsync the next chained record. Caller holds both locks."""
+        record = self._build_record(replay, transition, payload)
+        self._write_bytes(record)
+        return record
+
+    def _write_bytes(self, record: Mapping[str, Any]) -> None:
         if self._plock is not None:
             self._plock.verify()
         with os.fdopen(_open_private(self.path, os.O_WRONLY | os.O_APPEND), "ab") as fh:
@@ -341,7 +392,6 @@ class DurableTransitionLog:
             fh.flush()
             os.fsync(fh.fileno())
         _fsync_parent_dir(self.path)
-        return record
 
     def append(
         self, *, transition: str, payload: Mapping[str, Any]

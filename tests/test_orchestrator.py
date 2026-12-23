@@ -203,7 +203,7 @@ def test_terminal_states_must_match_governing_contract(monkeypatch):
         )
 
 
-def test_custom_terminal_states_are_preserved_and_enforced(monkeypatch):
+def test_custom_terminal_states_are_refused_in_the_governed_path(monkeypatch):
     calls = []
     contract = dict(GOVERNING_CONTRACT)
     contract["terminal_states"] = ["PROMOTE", "REJECT", "INCONCLUSIVE", "BLOCKED"]
@@ -220,5 +220,8 @@ def test_custom_terminal_states_are_preserved_and_enforced(monkeypatch):
         terminal_states=frozenset(contract["terminal_states"]),
         terminal_evaluator=lambda verification, state: "PROMOTE",
     )
-    result = run_governed_execution(executor=executor, store=MemoryStateStore(), policy=policy)
-    assert result["status"] == "PROMOTE"
+    # D8b v4.2: a terminal status that L6 cannot record is refused before any
+    # effect runs (fail closed instead of an unrecorded custom terminal).
+    with pytest.raises(PermissionError, match="subset"):
+        run_governed_execution(executor=executor, store=MemoryStateStore(), policy=policy)
+    assert calls == ["authorize"]

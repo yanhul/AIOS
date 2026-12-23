@@ -197,6 +197,36 @@ class WalStateStore:
 
         self.wal.append_if(transition=transition, payload=payload, check=_not_governed)
 
+    def prepare_save_if(self, state: Mapping[str, Any], expected_version: int) -> dict:
+        """D8b v4.2 (P0-B): the exact WAL record ``save_if`` would append, so the
+        anchor can bind its head before the write. Nothing is written."""
+        if not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0:
+            raise ValueError("expected_version must be a non-negative integer")
+        candidate = self._validate_state(state)
+        self._guard_terminal(candidate)
+        return self.wal.prepare_append(transition=self.WAL_TRANSITION,
+                                       payload={"namespace": "state", "state": candidate})
+
+    def commit_prepared(self, record: Mapping[str, Any], expected_version: int) -> int:
+        """Append exactly the prepared ``record`` under the same CAS as ``save_if``.
+        Idempotent when the WAL already ends with that record (recovery)."""
+        payload = record.get("payload") if isinstance(record, Mapping) else None
+        if (not isinstance(payload, Mapping) or set(payload) != {"namespace", "state"}
+                or payload["namespace"] != "state" or record.get("transition") != self.WAL_TRANSITION):
+            raise ValueError("prepared record is not a governed state record")
+        candidate = self._validate_state(payload["state"])
+        self._guard_terminal(candidate)
+
+        def _cas(replay) -> None:
+            actual = self._state_version(replay)
+            if actual != expected_version:
+                raise StateVersionConflict(
+                    f"durable state version conflict: expected {expected_version}, found {actual}")
+
+        self.wal.append_prepared(record, _cas)
+        self._write_snapshot(candidate)
+        return expected_version + 1
+
     def save(self, state: Mapping[str, Any]) -> None:
         """Unconditional write for ungoverned state only (see R-A1 above)."""
         candidate = self._validate_state(state)
@@ -216,7 +246,11 @@ class WalStateStore:
             self._append_ungoverned_state(self.NAMESPACE_TRANSITION, payload, candidate,
                                           "unconditional commit_namespace('state')")
         else:
-            self.wal.append(transition=self.NAMESPACE_TRANSITION, payload=payload)
+            def _not_governed(replay) -> None:
+                if self._is_governed(self._latest_state(replay)):
+                    raise StateWriteRequiresCAS(
+                        f"commit_namespace({namespace!r}) is refused on a governed execution WAL")
+            self.wal.append_if(transition=self.NAMESPACE_TRANSITION, payload=payload, check=_not_governed)
         self._write_namespace_snapshot(namespace, candidate)
 
     def append_namespace(self, namespace: str, item: Any) -> None:
@@ -229,9 +263,15 @@ class WalStateStore:
         namespace = self._validate_namespace(namespace)
         if namespace == "state":
             raise ValueError("append is not authorized for state namespace")
-        self.wal.append(
+        def _not_governed(replay) -> None:
+            if self._is_governed(self._latest_state(replay)):
+                raise StateWriteRequiresCAS(
+                    f"append_namespace({namespace!r}) is refused on a governed execution WAL")
+
+        self.wal.append_if(
             transition="NAMESPACE_APPENDED",
             payload={"namespace": namespace, "item": deepcopy(item)},
+            check=_not_governed,
         )
         latest = self._latest(namespace)
         if latest is None:

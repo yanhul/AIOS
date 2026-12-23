@@ -96,9 +96,13 @@ def start_anchor_service(directory, *, auto_enroll, socket_adopt=False):
     return proc, sock, public
 
 
+_ANCHOR_STATE_DIR = {"path": None}
+
+
 @pytest.fixture(scope="session")
 def _anchor_service():
     directory = _tempfile.mkdtemp(prefix="aios-anchor-")  # short path: AF_UNIX limit
+    _ANCHOR_STATE_DIR["path"] = str(_Path(directory) / "state")
     proc, sock, public = start_anchor_service(directory, auto_enroll=True, socket_adopt=True)
     yield sock, public
     proc.terminate()
@@ -152,8 +156,55 @@ def adopt_local_state(anchor, inner):
     point = {"version": version, "digest": digest(state), "wal_id": wal["wal_id"],
              "generation": wal["generation"], "wal_head": wal["head"], "wal_sequence": wal["sequence"],
              "terminal_status": decision["status"] if decision else None,
-             "terminal_decision_digest": digest(dict(decision)) if decision else None}
-    anchor._call("adopt", committed=point)
+             "terminal_decision_digest": digest(dict(decision)) if decision else None,
+             "prepared_at": None}
+    if point["terminal_status"] is None and not _anchor_record_is_terminal(anchor):
+        anchor._call("adopt", committed=point)
+    else:
+        # v4.2: the adopt operation can no longer install or replace a terminal
+        # point. These legacy modules model an attacker who controls the anchor
+        # (same UID): they rewrite the anchor's state file directly.
+        _force_anchor_point(anchor, point)
+
+
+def _anchor_record_is_terminal(anchor):
+    record = anchor.client.call("read", store_id=anchor.store_id, execution_id=anchor.execution_id)["record"]
+    return record is not None and (record["committed"]["terminal_status"] is not None
+                                   or (record["pending"] or {}).get("terminal_status") is not None)
+
+
+def _force_anchor_point(anchor, point):
+    """Test-only: rewrite one execution record in the session anchor's state file."""
+    import fcntl
+    import json as _json
+    import os as _os
+    from core.anchor import AnchorRefused, canonical, validate_point
+    try:
+        validate_point(point, pending=False)
+    except ValueError as exc:  # same outcome as a refused adopt
+        raise AnchorRefused("anchor refused adopt: " + str(exc)) from None
+    state_dir = _ANCHOR_STATE_DIR["path"]
+    lock = _os.open(_os.path.join(state_dir, "state.lock"), _os.O_RDWR | _os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = _os.path.join(state_dir, "anchor-state.json")
+        with open(path, "rb") as fh:
+            data = _json.loads(fh.read())
+        ns = data["namespaces"].setdefault(anchor.client.namespace,
+                                           {"store_id": anchor.store_id, "executions": {}})
+        old = ns["executions"].get(anchor.execution_id)
+        ns["executions"][anchor.execution_id] = {"counter": 0 if old is None else old["counter"] + 1,
+                                                 "pending": None, "committed": dict(point)}
+        tmp = path + ".force.tmp"
+        fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o600)
+        with _os.fdopen(fd, "wb") as fh:
+            fh.write(canonical(data))
+            fh.flush()
+            _os.fsync(fh.fileno())
+        _os.replace(tmp, path)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        _os.close(lock)
 
 
 @pytest.fixture(autouse=True)

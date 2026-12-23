@@ -17,7 +17,7 @@ from .effect_authority import (
     record_terminal_decision,
 )
 from .mutation import canonical_json
-from .anchor import AnchorClient, AnchorError, GovernedAnchor
+from .anchor import GOVERNED_TERMINAL_STATUSES, AnchorClient, AnchorError, GovernedAnchor
 from .authority_store import StoreIdentityError, load_store_identity
 from .wal_state_store import StateVersionConflict as StateVersionConflictError
 from .runtime import ProviderAdapter, execute
@@ -296,13 +296,22 @@ class _VersionedStore:
             self._version = self._check_version(version, "version")
         if self._before_save is not None:
             self._before_save(state)  # D8b-A: L6 terminal decision precedes the L3 claim
+        prepared = None
         if self._anchor is not None:
             # D8b-C write-ahead: anchor the next state's digest (and its L6
-            # decision) BEFORE the local write, confirm it after.
+            # decision) BEFORE the local write, confirm it after. With a WAL
+            # store the exact record is prepared first so the anchor binds its
+            # head (v4.2 P0-B) and the local write appends exactly that record.
             decision = self._terminal_lookup(state) if self._terminal_lookup else None
-            self._anchor.prepare(self._inner, self._version + 1, state, decision)
+            prepare_save = getattr(self._inner, "prepare_save_if", None)
+            if callable(prepare_save) and getattr(self._inner, "wal", None) is not None:
+                prepared = prepare_save(state, self._version)
+            self._anchor.prepare(self._inner, self._version + 1, state, decision, wal_record=prepared)
         try:
-            result = self._inner.save_if(state, self._version)
+            if prepared is not None:
+                result = self._inner.commit_prepared(prepared, self._version)
+            else:
+                result = self._inner.save_if(state, self._version)
             if result is False:  # store reports a lost CAS by return value
                 raise GovernedStateConflict(
                     f"governed state version conflict at version {self._version}; nothing written")
@@ -311,7 +320,7 @@ class _VersionedStore:
                 raise TypeError("CAS state store returned a non-successor version after save_if")
         except (GovernedStateConflict, StateVersionConflictError):
             if self._anchor is not None:
-                self._anchor.abort()  # nothing was written locally
+                self._anchor.abort()  # nothing was written locally (non-terminal only; v4.2)
             raise
         self._version = new_version
         if self._anchor is not None:
@@ -401,6 +410,12 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         raise PermissionError("governing execution must define terminal states")
     if policy.terminal_states != governing_terminal_states:
         raise PermissionError("execution terminal states do not match governing contract")
+    if not governing_terminal_states <= GOVERNED_TERMINAL_STATUSES:
+        # D8b v4.2: L6 and the anchor only record PASS / BLOCKED / INCONCLUSIVE.
+        # A custom terminal status could never be recorded as an L6 decision, so
+        # it is refused before any effect runs (fail closed, not UNKNOWN later).
+        raise PermissionError("governed terminal states must be a subset of "
+                              + ", ".join(sorted(GOVERNED_TERMINAL_STATUSES)))
     if policy.failure_state not in governing_terminal_states:
         raise PermissionError("execution failure state is not authorized by governing contract")
     if policy.budget_exhaustion_state not in governing_terminal_states:

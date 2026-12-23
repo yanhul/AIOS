@@ -113,7 +113,7 @@ def _decision(world):
 # boundary, which occurrence, expected status after restart
 CASES = [
     ("l6_decision", 1, "BLOCKED"),             # L6 decided PASS, L3 never terminal: no false PASS
-    ("anchor_prepare", 2, "BLOCKED"),          # terminal prepare anchored, WAL not written: abort, then BLOCKED
+    ("anchor_prepare", 2, "STUCK"),            # terminal prepare anchored, WAL not written: never aborted (v4.2)
     ("wal_append", 2, "PASS"),                 # terminal WAL record durable, snapshot not: confirm on restart
     ("snapshot_before_replace", 2, "PASS"),    # temp snapshot written, not renamed
     ("snapshot_after_replace", 2, "PASS"),     # snapshot renamed, anchor not confirmed
@@ -126,12 +126,24 @@ CASES = [
 def test_sigkill_at_each_persistence_boundary_then_restart(tmp_path, boundary, nth, expected):
     assert _child(tmp_path, "run", boundary, nth) is None  # really killed (-9)
     resumed = _child(tmp_path, "resume")
-    assert resumed["status"] == expected, resumed
-    assert resumed["calls"] == 0  # no re-dispatch after restart
     record, world = _anchor_record(tmp_path)
-    assert record["pending"] is None  # restart resolved the anchor transaction
     decision = _decision(world)
     assert decision is not None and decision["status"] == "PASS"  # the L6 decision is never discarded
+    if expected == "STUCK":
+        # The terminal pending point cannot be aborted and the local state does
+        # not hold it: fail closed (BLOCKED, anchor layer), pending kept for the
+        # operator path. No false PASS, no replacement decision.
+        assert resumed["status"] == "BLOCKED" and resumed["calls"] == 0, resumed
+        assert resumed["reason"].startswith("GOVERNED_STATE_NOT_CONTINUOUS_WITH_ANCHOR"), resumed
+        assert "terminal pending" in resumed["reason"], resumed
+        assert record["pending"]["terminal_status"] == "PASS"
+        assert record["committed"]["terminal_status"] is None
+        again = _child(tmp_path, "resume")
+        assert again["status"] == "BLOCKED" and again["calls"] == 0
+        return
+    assert resumed["status"] == expected, resumed
+    assert resumed["calls"] == 0  # no re-dispatch after restart
+    assert record["pending"] is None  # restart resolved the anchor transaction
     if expected == "BLOCKED":
         assert resumed["reason"].startswith("GOVERNED_STATE_NOT_BACKED_BY_L6"), resumed
         assert record["committed"]["terminal_status"] is None

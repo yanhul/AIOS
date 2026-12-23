@@ -106,8 +106,10 @@ def test_attacker_with_anchor_socket_cannot_re_anchor_a_decided_execution(tmp_pa
     anchor.verify_continuity(store, state, version, ea.read_terminal_decision(world["aios"], _ex(world)))
     assert anchor.record["committed"]["terminal_status"] == "INCONCLUSIVE"
     with pytest.raises(AnchorRefused, match="terminal"):
-        anchor.prepare(store, version + 1, _forge_pass(state),
-                       {"status": "PASS", "forged": True})
+        forged = _forge_pass(state)
+        anchor.prepare(store, version + 1, forged, {"status": "PASS", "forged": True},
+                       wal_record=store.wal.prepare_append(transition="STATE_COMMITTED",
+                                                           payload={"namespace": "state", "state": forged}))
 
 
 @pytest.mark.parametrize("corrupt", [

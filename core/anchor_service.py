@@ -43,12 +43,14 @@ import stat
 import struct
 import sys
 import threading
+import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from .anchor import (ANCHOR_DOMAIN, RESPONSE_TYPE, ZERO_DIGEST, _NAMESPACE, _strict_json, canonical,
-                     validate_point, validate_record)
+                     digest, validate_point, validate_record)
+from .durable_wal import _V2_FIELDS as _WAL_RECORD_FIELDS, WAL_GENESIS, DurableTransitionLog
 
 TEST_ONLY_ENV = "AIOS_ANCHOR_SERVICE_TEST_ONLY"
 _KEY_FILE = "anchor.key"
@@ -59,11 +61,13 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _STORE_ID = re.compile(r"AS-[0-9a-f]{32}")
 _EXECUTION = re.compile(r"EX-[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
-_MAX_REQUEST = 1 << 16
+_MAX_REQUEST = 1 << 20  # v4.2: prepare carries the exact WAL record
+DEFAULT_PENDING_TTL_SECONDS = 900  # non-terminal pending lifetime (terminal pending never expires)
+_STATE_TRANSITION = "STATE_COMMITTED"
 _BASE = {"op", "namespace", "nonce", "store_id", "execution_id"}
 _OP_FIELDS = {
     "read": _BASE, "begin": _BASE,
-    "prepare": _BASE | {"expected_counter", "pending"},
+    "prepare": _BASE | {"expected_counter", "pending", "wal_record"},
     "confirm": _BASE | {"expected_counter", "version", "wal_id", "generation", "wal_head", "wal_sequence"},
     "abort": _BASE | {"expected_counter", "version"},
     "adopt": _BASE | {"committed"},
@@ -161,8 +165,13 @@ class AnchorState:
     (load -> apply -> fsync'd atomic replace), so a second process (another
     service instance or an operator command) cannot interleave."""
 
-    def __init__(self, state_dir: str, *, auto_enroll: bool = False, socket_adopt: bool = False):
+    def __init__(self, state_dir: str, *, auto_enroll: bool = False, socket_adopt: bool = False,
+                 pending_ttl: int = DEFAULT_PENDING_TTL_SECONDS, clock=time.time):
         self.dir_fd = _check_dir(state_dir, label="anchor state directory")
+        if type(pending_ttl) is not int or pending_ttl < 1:
+            raise UnsafeServiceState("pending ttl must be a positive integer")
+        self.pending_ttl = pending_ttl
+        self.clock = clock
         self.auto_enroll = auto_enroll
         self.socket_adopt = socket_adopt
         self.key = Ed25519PrivateKey.from_private_bytes(_read_private(self.dir_fd, _KEY_FILE))
@@ -228,7 +237,7 @@ class AnchorState:
     def _blank(request: dict) -> dict:
         return {"type": RESPONSE_TYPE, "v": 1, "op": request.get("op"), "namespace": request.get("namespace"),
                 "execution_id": request.get("execution_id"), "nonce": request.get("nonce"),
-                "ok": False, "error": None, "enrolled_store_id": None, "record": None}
+                "ok": False, "error": None, "enrolled_store_id": None, "record": None, "response_time": 0}
 
     def handle(self, request: dict) -> dict:
         body = self._blank(request)
@@ -250,6 +259,7 @@ class AnchorState:
         if not isinstance(body["op"], str) or not isinstance(body["namespace"], str) or \
                 not isinstance(body["nonce"], str) or not isinstance(body["execution_id"], (str, type(None))):
             body.update(op=None, namespace=None, nonce=None, execution_id=None)
+        body["response_time"] = int(self.clock())
         return {"body": body, "key_id": self.key_id,
                 "signature": self.key.sign(ANCHOR_DOMAIN + canonical(body)).hex()}
 
@@ -285,6 +295,14 @@ class AnchorState:
             if not (operator or self.socket_adopt):
                 raise ValueError("adoption is an operator action, not available over the socket")
             committed = validate_point(req["committed"], pending=False)
+            if committed["terminal_status"] is not None:
+                # D8b v4.2 (B-9): a terminal point is only ever created by a validated
+                # prepare/confirm; adoption cannot install one.
+                raise ValueError("adoption cannot install a terminal point")
+            if rec is not None and rec["pending"] is not None and rec["pending"]["terminal_status"] is not None:
+                raise ValueError("adoption cannot replace a terminal pending point")
+            if rec is not None and rec["committed"]["terminal_status"] is not None:
+                raise ValueError("adoption cannot replace a terminal execution")
             rec = ns["executions"][execution_id] = {
                 "counter": 0 if rec is None else rec["counter"] + 1, "pending": None, "committed": dict(committed)}
             body["record"] = rec
@@ -296,7 +314,8 @@ class AnchorState:
                 "counter": 0, "pending": None,
                 "committed": {"version": 0, "digest": ZERO_DIGEST, "wal_id": None, "generation": None,
                               "wal_head": None, "wal_sequence": 0,
-                              "terminal_status": None, "terminal_decision_digest": None}}
+                              "terminal_status": None, "terminal_decision_digest": None,
+                              "prepared_at": None}}
             body["record"] = rec
             return True
         if rec is None:
@@ -310,23 +329,33 @@ class AnchorState:
                 raise ValueError("a write is already pending")
             if committed["terminal_status"] is not None:
                 raise ValueError("execution is terminal; no further writes")
-            pending = validate_point(req["pending"], pending=True)
+            pending = validate_point(req["pending"], pending=True, request=True)
             if pending["version"] != committed["version"] + 1:
                 raise ValueError("pending point must be the committed successor")
             if (pending["prev_wal_head"], pending["prev_wal_sequence"]) != (committed["wal_head"],
                                                                             committed["wal_sequence"]):
                 raise ValueError("pending point does not extend the committed WAL head")
-            rec["pending"] = dict(pending)
+            _check_wal_record(req["wal_record"], committed, pending)
+            rec["pending"] = {**pending, "prepared_at": int(self.clock())}
         elif op == "confirm":
             pending = rec["pending"]
             version = req["version"]
             if pending is None or type(version) is not int or version != pending["version"]:
                 raise ValueError("nothing pending at that version")
+            if (req["wal_id"], req["generation"], req["wal_head"], req["wal_sequence"]) != (
+                    pending["target_wal_id"], pending["target_generation"],
+                    pending["target_wal_head"], pending["target_wal_sequence"]):
+                raise ValueError("confirm names a WAL record other than the one anchored at prepare")
+            if pending["terminal_status"] is None and int(self.clock()) - pending["prepared_at"] > self.pending_ttl:
+                # Non-terminal only: it can be aborted and redone. A terminal
+                # pending point never expires (crash recovery must stay possible).
+                raise ValueError("non-terminal pending point exceeded its lifetime; abort and retry")
             point = {"version": pending["version"], "digest": pending["digest"],
                      "terminal_status": pending["terminal_status"],
                      "terminal_decision_digest": pending["terminal_decision_digest"],
                      "wal_id": req["wal_id"], "generation": req["generation"],
-                     "wal_head": req["wal_head"], "wal_sequence": req["wal_sequence"]}
+                     "wal_head": req["wal_head"], "wal_sequence": req["wal_sequence"],
+                     "prepared_at": pending["prepared_at"]}
             validate_point(point, pending=False)
             if committed["wal_id"] is not None and (point["wal_id"], point["generation"]) != (
                     committed["wal_id"], committed["generation"]):
@@ -343,11 +372,50 @@ class AnchorState:
             version = req["version"]
             if rec["pending"] is None or type(version) is not int or version != rec["pending"]["version"]:
                 raise ValueError("nothing pending at that version")
+            if rec["pending"]["terminal_status"] is not None:
+                # D8b v4.2 (N1): aborting a terminal pending point would let the
+                # runtime erase a veto (abort, delete L6, re-run).
+                raise ValueError("a terminal pending point cannot be aborted")
             rec["pending"] = None
         rec["counter"] += 1
         validate_record(rec)
         body["record"] = rec
         return True
+
+
+def _check_wal_record(record, committed: dict, pending: dict) -> None:
+    """D8b v4.2 (P0-B): the service recomputes the head of the exact WAL record
+    the runtime will append and checks it extends the committed head and
+    carries the pending state. Structural only: no policy is evaluated."""
+    if record is None:
+        if committed["wal_head"] is not None or committed["wal_id"] is not None \
+                or pending["target_wal_head"] is not None:
+            raise ValueError("a WAL-backed execution must anchor the exact WAL record")
+        return
+    if not isinstance(record, dict) or set(record) != _WAL_RECORD_FIELDS:
+        raise ValueError("WAL record fields are invalid")
+    try:
+        checksum = DurableTransitionLog.record_checksum(record)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"WAL record cannot be canonicalized: {exc}") from None
+    if record["checksum"] != checksum or checksum != pending["target_wal_head"]:
+        raise ValueError("WAL record checksum differs from the pending WAL target")
+    if type(record["sequence"]) is not int or record["sequence"] != committed["wal_sequence"] + 1 \
+            or record["sequence"] != pending["target_wal_sequence"]:
+        raise ValueError("WAL record sequence is not the committed successor")
+    if record["prev"] != (committed["wal_head"] if committed["wal_head"] is not None else WAL_GENESIS):
+        raise ValueError("WAL record does not chain to the committed WAL head")
+    if (record["wal_id"], record["generation"]) != (pending["target_wal_id"], pending["target_generation"]):
+        raise ValueError("WAL record identity differs from the pending WAL target")
+    if committed["wal_id"] is not None and (record["wal_id"], record["generation"]) != (
+            committed["wal_id"], committed["generation"]):
+        raise ValueError("WAL record names another WAL identity or generation")
+    payload = record["payload"]
+    if record["transition"] != _STATE_TRANSITION or not isinstance(payload, dict) \
+            or set(payload) != {"namespace", "state"} or payload["namespace"] != "state":
+        raise ValueError("WAL record is not a governed state record")
+    if digest(payload["state"]) != pending["digest"]:
+        raise ValueError("WAL record state differs from the pending state digest")
 
 
 def _peer_uid(sock) -> int | None:
@@ -370,12 +438,13 @@ def _prepare_socket(path: str, group: int | None) -> None:
 
 
 def serve(state_dir: str, socket_path: str, *, auto_enroll: bool = False, socket_adopt: bool = False,
-          runtime_uid: int | None = None, socket_group: int | None = None) -> None:
+          runtime_uid: int | None = None, socket_group: int | None = None,
+          pending_ttl: int = DEFAULT_PENDING_TTL_SECONDS) -> None:
     if (auto_enroll or socket_adopt) and (os.environ.get(TEST_ONLY_ENV) != "1" or runtime_uid is not None):
         raise UnsafeServiceState("test-only switches need AIOS_ANCHOR_SERVICE_TEST_ONLY=1 and no --runtime-uid")
     if runtime_uid is not None and os.geteuid() == runtime_uid:
         raise UnsafeServiceState("the anchor service must not run as the runtime UID")
-    state = AnchorState(state_dir, auto_enroll=auto_enroll, socket_adopt=socket_adopt)
+    state = AnchorState(state_dir, auto_enroll=auto_enroll, socket_adopt=socket_adopt, pending_ttl=pending_ttl)
     import fcntl
     owner_fd = _open_private_file(state.dir_fd, _SERVICE_LOCK, os.O_RDWR, create=True)
     try:
@@ -437,6 +506,7 @@ def main(argv=None) -> int:
     parser.add_argument("--socket-group", type=int)
     parser.add_argument("--auto-enroll", action="store_true")
     parser.add_argument("--allow-socket-adopt", action="store_true")
+    parser.add_argument("--pending-ttl", type=int, default=DEFAULT_PENDING_TTL_SECONDS)
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -448,7 +518,7 @@ def main(argv=None) -> int:
                                           _strict_json(args.committed_json.encode()))
         else:
             serve(args.state, args.socket, auto_enroll=args.auto_enroll, socket_adopt=args.allow_socket_adopt,
-                  runtime_uid=args.runtime_uid, socket_group=args.socket_group)
+                  runtime_uid=args.runtime_uid, socket_group=args.socket_group, pending_ttl=args.pending_ttl)
     except (UnsafeServiceState, ValueError, OSError) as exc:
         print(f"anchor service refused: {exc}", file=sys.stderr, flush=True)
         return 3

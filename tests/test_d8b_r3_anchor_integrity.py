@@ -89,68 +89,132 @@ def _refused(st, op, match, **extra):
     return body
 
 
-def _pending(**over):
-    p = {"version": 1, "digest": H, "terminal_status": None, "terminal_decision_digest": None,
-         "prev_wal_head": None, "prev_wal_sequence": 0}
+from core.durable_wal import DurableTransitionLog, WAL_GENESIS  # noqa: E402
+
+WID = "c" * 32
+S1, S2 = {"n": 1}, {"n": 2}
+
+
+def _wal_rec(state_obj=None, seq=1, prev=None, wal_id=WID, gen=1, transition="STATE_COMMITTED"):
+    body = {"version": 2, "sequence": seq, "transition": transition,
+            "payload": {"namespace": "state", "state": S1 if state_obj is None else state_obj},
+            "wal_id": wal_id, "generation": gen, "prev": prev or WAL_GENESIS}
+    return {**body, "checksum": DurableTransitionLog._checksum_v2(body)}
+
+
+def _pending(rec=None, **over):
+    rec = rec or _wal_rec()
+    p = {"version": rec["sequence"], "digest": digest(rec["payload"]["state"]), "terminal_status": None,
+         "terminal_decision_digest": None, "prev_wal_head": None if rec["sequence"] == 1 else rec["prev"],
+         "prev_wal_sequence": rec["sequence"] - 1, "target_wal_id": rec["wal_id"],
+         "target_generation": rec["generation"], "target_wal_head": rec["checksum"],
+         "target_wal_sequence": rec["sequence"]}
     p.update(over)
     return p
+
+
+def _prep(st, counter, rec=None, **over):
+    rec = rec or _wal_rec()
+    return _ok(st, "prepare", expected_counter=counter, pending=_pending(rec, **over), wal_record=rec)
+
+
+def _confirm(st, rec_anchor, rec):
+    return _ok(st, "confirm", expected_counter=rec_anchor["counter"], version=rec["sequence"], wal_id=rec["wal_id"],
+               generation=rec["generation"], wal_head=rec["checksum"], wal_sequence=rec["sequence"])
 
 
 @pytest.mark.parametrize("over,match", [
     ({"extra": 1}, "fields"), ({"version": True}, "version"), ({"version": -1}, "version"),
     ({"version": 2}, "successor"), ({"digest": "A" * 64}, "digest"), ({"digest": ZERO_DIGEST}, "written state"),
     ({"terminal_status": "PASS"}, "inconsistent"), ({"terminal_decision_digest": H}, "inconsistent"),
-    ({"terminal_status": "pass", "terminal_decision_digest": H}, "terminal status"),
+    ({"terminal_status": "pass", "terminal_decision_digest": H}, "governed terminal status"),
+    ({"terminal_status": "CUSTOM_DONE", "terminal_decision_digest": H}, "governed terminal status"),
     ({"terminal_status": "PASS", "terminal_decision_digest": "x"}, "terminal decision digest"),
     ({"prev_wal_head": H, "prev_wal_sequence": 0}, "WAL sequence"),
-    ({"prev_wal_head": H, "prev_wal_sequence": 3}, "extend"),
-    ({"prev_wal_sequence": -1}, "WAL sequence"),
+    ({"prev_wal_head": H, "prev_wal_sequence": 3}, "successor"),
+    ({"prev_wal_sequence": -1}, "successor"),
+    ({"target_wal_head": None}, "store without a WAL"),
+    ({"target_wal_sequence": 2}, "successor"),
+    ({"target_wal_id": "x"}, "identity"),
 ])
 def test_prepare_rejects_malformed_or_inconsistent_points(state, over, match):
     rec = _ok(state, "begin")
-    _refused(state, "prepare", match, expected_counter=rec["counter"], pending=_pending(**over))
+    _refused(state, "prepare", match, expected_counter=rec["counter"], pending=_pending(**over),
+             wal_record=_wal_rec())
+
+
+@pytest.mark.parametrize("record,match", [
+    ({**_wal_rec(), "checksum": "b" * 64}, "checksum"),
+    (_wal_rec(S2), "checksum"),                                    # other state: other head than the target
+    (_wal_rec(prev="d" * 64), "checksum"),
+    ({k: v for k, v in _wal_rec().items() if k != "prev"}, "fields"),
+    (None, "exact WAL record"),
+])
+def test_prepare_recomputes_and_binds_the_exact_wal_record(state, record, match):
+    rec = _ok(state, "begin")
+    _refused(state, "prepare", match, expected_counter=rec["counter"], pending=_pending(), wal_record=record)
+
+
+def test_prepare_refuses_a_record_whose_state_is_not_the_pending_state(state):
+    rec = _ok(state, "begin")
+    wal = _wal_rec(S2)
+    _refused(state, "prepare", "pending state digest", expected_counter=rec["counter"],
+             pending=_pending(wal, digest=digest(S1)), wal_record=wal)
+
+
+def test_prepare_refuses_a_non_state_record(state):
+    rec = _ok(state, "begin")
+    wal = _wal_rec(transition="NAMESPACE_COMMITTED")
+    _refused(state, "prepare", "governed state record", expected_counter=rec["counter"], pending=_pending(wal),
+             wal_record=wal)
 
 
 @pytest.mark.parametrize("counter", [True, -1, 1.0, "0", 5])
 def test_prepare_rejects_bad_or_stale_counters(state, counter):
     _ok(state, "begin")
-    _refused(state, "prepare", "counter", expected_counter=counter, pending=_pending())
+    _refused(state, "prepare", "counter", expected_counter=counter, pending=_pending(), wal_record=_wal_rec())
 
 
 def test_unknown_request_fields_and_ops_are_refused(state):
     _refused(state, "begin", "unexpected request fields", sneaky=True)
     body = state.handle({**_req("begin"), "op": "drop"})["body"]
     assert body["ok"] is False
-    _refused(state, "begin", "bad execution id", **{"execution_id": "EX-nope"}) if False else None
     body = state.handle({**_req("begin"), "execution_id": "EX-nope"})["body"]
     assert body["ok"] is False and "execution id" in body["error"]
 
 
-def _prepared(st):
+def _prepared(st, **over):
     rec = _ok(st, "begin")
-    return _ok(st, "prepare", expected_counter=rec["counter"], pending=_pending())
+    return _prep(st, rec["counter"], **over)
 
 
 @pytest.mark.parametrize("over,match", [
-    ({"version": 2}, "nothing pending"), ({"wal_id": "x"}, "wal_id"), ({"generation": 0}, "generation"),
-    ({"generation": True}, "generation"), ({"wal_sequence": 2}, "successor"), ({"wal_head": None}, "inconsistent"),
-    ({"wal_head": "z" * 64}, "WAL head"),
+    ({"version": 2}, "nothing pending"), ({"wal_id": "e" * 32}, "other than the one anchored"),
+    ({"generation": 2}, "other than the one anchored"), ({"generation": True}, "WAL identity"),
+    ({"wal_sequence": 2}, "other than the one anchored"), ({"wal_head": None}, "other than the one anchored"),
+    ({"wal_head": "f" * 64}, "other than the one anchored"),
 ])
-def test_confirm_rejects_bad_wal_commitments(state, over, match):
+def test_confirm_rejects_any_wal_commitment_other_than_the_prepared_target(state, over, match):
     rec = _prepared(state)
-    fields = {"version": 1, "wal_id": "c" * 32, "generation": 1, "wal_head": H, "wal_sequence": 1}
+    wal = _wal_rec()
+    fields = {"version": 1, "wal_id": wal["wal_id"], "generation": 1, "wal_head": wal["checksum"], "wal_sequence": 1}
     fields.update(over)
     _refused(state, "confirm", match, expected_counter=rec["counter"], **fields)
 
 
-def test_confirm_cannot_switch_wal_identity(state):
+def test_confirm_commits_the_target_and_prepared_at(state):
     rec = _prepared(state)
-    rec = _ok(state, "confirm", expected_counter=rec["counter"], version=1, wal_id="c" * 32, generation=1,
-              wal_head=H, wal_sequence=1)
-    rec = _ok(state, "prepare", expected_counter=rec["counter"],
-              pending=_pending(version=2, digest="d" * 64, prev_wal_head=H, prev_wal_sequence=1))
-    _refused(state, "confirm", "another WAL identity", expected_counter=rec["counter"], version=2,
-             wal_id="e" * 32, generation=1, wal_head="f" * 64, wal_sequence=2)
+    assert type(rec["pending"]["prepared_at"]) is int
+    done = _confirm(state, rec, _wal_rec())
+    assert done["committed"]["wal_head"] == _wal_rec()["checksum"]
+    assert done["committed"]["prepared_at"] == rec["pending"]["prepared_at"]
+
+
+def test_next_record_cannot_switch_wal_identity(state):
+    rec = _confirm(state, _prepared(state), _wal_rec())
+    nxt = _wal_rec(S2, seq=2, prev=_wal_rec()["checksum"], wal_id="e" * 32)
+    _refused(state, "prepare", "another WAL identity", expected_counter=rec["counter"], pending=_pending(nxt),
+             wal_record=nxt)
 
 
 def test_abort_requires_the_pending_transaction(state):
@@ -160,34 +224,69 @@ def test_abort_requires_the_pending_transaction(state):
     _refused(state, "abort", "nothing pending", expected_counter=rec["counter"], version=1)
 
 
+def test_terminal_pending_point_cannot_be_aborted(state):
+    rec = _prepared(state, terminal_status="BLOCKED", terminal_decision_digest=H)
+    _refused(state, "abort", "cannot be aborted", expected_counter=rec["counter"], version=1)
+    assert _ok(state, "read")["pending"]["terminal_status"] == "BLOCKED"
+
+
+def test_non_terminal_pending_expires_but_terminal_pending_does_not(tmp_path):
+    directory = tmp_path / "anchor"
+    init(str(directory))
+    now = {"t": 1_000_000}
+    st = AnchorState(str(directory), pending_ttl=60, clock=lambda: now["t"])
+    st.enroll("ns", AS)
+    rec = _prepared(st)
+    now["t"] += 61
+    _refused(st, "confirm", "lifetime", expected_counter=rec["counter"], version=1, wal_id=WID, generation=1,
+             wal_head=_wal_rec()["checksum"], wal_sequence=1)
+    rec = _ok(st, "abort", expected_counter=rec["counter"], version=1)
+    rec = _prep(st, rec["counter"], terminal_status="PASS", terminal_decision_digest=H)
+    now["t"] += 10 ** 6  # a delayed restart must still be able to complete a terminal write
+    done = _confirm(st, rec, _wal_rec())
+    assert done["committed"]["terminal_status"] == "PASS"
+
+
+def test_signed_answer_carries_the_service_time(state):
+    body = state.handle(_req("read"))["body"]
+    assert type(body["response_time"]) is int and abs(body["response_time"] - int(time.time())) < 5
+
+
+_C0 = {"version": 0, "digest": ZERO_DIGEST, "wal_id": None, "generation": None, "wal_head": None, "wal_sequence": 0,
+       "terminal_status": None, "terminal_decision_digest": None, "prepared_at": None}
+
+
 @pytest.mark.parametrize("committed,match", [
     ({"version": 1}, "fields"),
-    ({"version": 1, "digest": H, "wal_id": "c" * 32, "generation": None, "wal_head": H, "wal_sequence": 1,
-      "terminal_status": None, "terminal_decision_digest": None}, "inconsistent"),
-    ({"version": 0, "digest": ZERO_DIGEST, "wal_id": None, "generation": None, "wal_head": None, "wal_sequence": 0,
-      "terminal_status": "PASS", "terminal_decision_digest": H}, "version 0"),
-    ({"version": 2, "digest": H, "wal_id": None, "generation": None, "wal_head": None, "wal_sequence": 5,
-      "terminal_status": None, "terminal_decision_digest": None}, "WAL sequence"),
+    ({**_C0, "version": 1, "digest": H, "wal_id": "c" * 32, "wal_head": H, "wal_sequence": 1}, "inconsistent"),
+    ({**_C0, "terminal_status": "PASS", "terminal_decision_digest": H}, "version 0"),
+    ({**_C0, "version": 2, "digest": H, "wal_sequence": 5}, "WAL sequence"),
+    ({**_C0, "version": 1, "digest": H, "wal_id": WID, "generation": 1, "wal_head": H, "wal_sequence": 1,
+      "terminal_status": "PASS", "terminal_decision_digest": H}, "cannot install a terminal point"),
 ])
 def test_operator_adopt_validates_complete_point_contents(state, committed, match):
     with pytest.raises(ValueError, match=match):
         state.adopt("ns", AS, EX, committed)
 
 
+def test_operator_adopt_cannot_replace_a_terminal_execution_or_pending_terminal(state):
+    rec = _prepared(state, terminal_status="INCONCLUSIVE", terminal_decision_digest=H)
+    with pytest.raises(ValueError, match="terminal pending"):
+        state.adopt("ns", AS, EX, _C0)
+    _confirm(state, rec, _wal_rec())
+    with pytest.raises(ValueError, match="terminal execution"):
+        state.adopt("ns", AS, EX, _C0)
+
+
 def test_socket_adopt_is_refused_without_the_test_switch(state):
-    _refused(state, "adopt", "operator action", committed={
-        "version": 0, "digest": ZERO_DIGEST, "wal_id": None, "generation": None, "wal_head": None,
-        "wal_sequence": 0, "terminal_status": None, "terminal_decision_digest": None})
+    _refused(state, "adopt", "operator action", committed=_C0)
 
 
 def test_terminal_execution_cannot_be_prepared_again(state):
-    rec = _ok(state, "begin")
-    rec = _ok(state, "prepare", expected_counter=rec["counter"],
-              pending=_pending(terminal_status="INCONCLUSIVE", terminal_decision_digest=H))
-    rec = _ok(state, "confirm", expected_counter=rec["counter"], version=1, wal_id="c" * 32, generation=1,
-              wal_head=H, wal_sequence=1)
-    _refused(state, "prepare", "terminal", expected_counter=rec["counter"],
-             pending=_pending(version=2, digest="d" * 64, prev_wal_head=H, prev_wal_sequence=1))
+    rec = _prepared(state, terminal_status="INCONCLUSIVE", terminal_decision_digest=H)
+    rec = _confirm(state, rec, _wal_rec())
+    nxt = _wal_rec(S2, seq=2, prev=_wal_rec()["checksum"])
+    _refused(state, "prepare", "terminal", expected_counter=rec["counter"], pending=_pending(nxt), wal_record=nxt)
 
 
 # --- WAL head continuity in the governed path ----------------------------------
@@ -246,9 +345,9 @@ def test_unanchored_append_between_governed_transitions_stops_the_next_prepare(t
     refused = []
     real_prepare = GovernedAnchor.prepare
 
-    def watch_prepare(self, inner, version, state, decision):
+    def watch_prepare(self, inner, version, state, decision, **kw):
         try:
-            return real_prepare(self, inner, version, state, decision)
+            return real_prepare(self, inner, version, state, decision, **kw)
         except AnchorContinuityError as exc:
             refused.append(str(exc))
             raise

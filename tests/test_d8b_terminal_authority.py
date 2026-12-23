@@ -180,22 +180,25 @@ def test_crash_between_l6_decision_and_l3_commit_resumes_blocked(tmp_path, monke
     class Death(BaseException):
         pass
 
-    real = WalStateStore.save_if
+    real = WalStateStore.commit_prepared
 
-    def dying_save_if(self, state, expected):
-        if state.get("status") == "PASS":
+    def dying_commit(self, record, expected):
+        if record["payload"]["state"].get("status") == "PASS":
             raise Death()
-        return real(self, state, expected)
+        return real(self, record, expected)
 
     with monkeypatch.context() as m:
-        m.setattr(WalStateStore, "save_if", dying_save_if)
+        m.setattr(WalStateStore, "commit_prepared", dying_commit)
         with pytest.raises(Death):
             governed(world, Adapter(), store)
     assert _decision(world)["status"] == "PASS"
     assert store.load().get("status", "RUNNING") == "RUNNING"
     adapter = Adapter()
     result = governed(world, adapter, WalStateStore(str(tmp_path / "s.json")))
-    assert result["status"] == "BLOCKED" and "already recorded terminal PASS" in result["block_reason"]
+    # v4.2: the anchor holds the terminal pending point (never aborted), so the
+    # resume is refused fail-closed before anything runs again.
+    assert result["status"] == "BLOCKED" and (
+        "already recorded terminal PASS" in result["block_reason"] or "terminal pending" in result["block_reason"])
     assert adapter.calls == 0
 
 

@@ -38,6 +38,7 @@ import os
 import re
 import secrets
 import socket
+import time
 from typing import Any, Mapping
 
 ANCHOR_SOCKET_ENV = "AIOS_ANCHOR_SOCKET"
@@ -66,6 +67,11 @@ class AnchorRefused(AnchorError):
 
 class AnchorContinuityError(AnchorError):
     """Local state does not continue what the anchor recorded."""
+
+
+class AnchorStuck(AnchorContinuityError):
+    """D8b v4.2: a terminal pending point can neither be completed nor aborted.
+    The execution stays fail-closed until an operator recovers it explicitly."""
 
 
 def canonical(value: Any) -> bytes:
@@ -101,25 +107,35 @@ def _is_int(value: Any) -> bool:
 
 _EXECUTION = re.compile(r"EX-[0-9a-f]{64}")
 _WAL_ID = re.compile(r"[0-9a-f]{32}")
-# Terminal statuses are set by the governing contract; the anchor only checks shape.
-_TERMINAL_STATUS = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# D8b v4.2: governed terminal statuses are exactly L6's (effect_authority._TERMINAL_STATUSES).
+GOVERNED_TERMINAL_STATUSES = frozenset({"PASS", "BLOCKED", "INCONCLUSIVE"})
 COMMITTED_FIELDS = frozenset({"version", "digest", "wal_id", "generation", "wal_head", "wal_sequence",
-                              "terminal_status", "terminal_decision_digest"})
-PENDING_FIELDS = frozenset({"version", "digest", "terminal_status", "terminal_decision_digest",
-                            "prev_wal_head", "prev_wal_sequence"})
+                              "terminal_status", "terminal_decision_digest", "prepared_at"})
+# What the runtime proposes at prepare; the service adds ``prepared_at`` (its own clock).
+PENDING_REQUEST_FIELDS = frozenset({"version", "digest", "terminal_status", "terminal_decision_digest",
+                                    "prev_wal_head", "prev_wal_sequence", "target_wal_id",
+                                    "target_generation", "target_wal_head", "target_wal_sequence"})
+PENDING_FIELDS = PENDING_REQUEST_FIELDS | {"prepared_at"}
 MAX_RESPONSE_BYTES = 1 << 20
+MAX_CLOCK_SKEW_SECONDS = 300
 
 
 def _hex64(value: Any) -> bool:
     return isinstance(value, str) and bool(_HEX64.fullmatch(value))
 
 
-def validate_point(point: Any, *, pending: bool) -> dict:
-    """Strict schema shared by the client and the service (D8b-C r3).
+def _wal_identity_ok(wal_id: Any, generation: Any) -> bool:
+    return (isinstance(wal_id, str) and bool(_WAL_ID.fullmatch(wal_id))
+            and _is_int(generation) and generation >= 1)
+
+
+def validate_point(point: Any, *, pending: bool, request: bool = False) -> dict:
+    """Strict schema shared by the client and the service (D8b-C r3, v4.2).
 
     Raises ValueError for unknown or missing fields, wrong types, negative
-    numbers, malformed digests and inconsistent field combinations."""
-    fields = PENDING_FIELDS if pending else COMMITTED_FIELDS
+    numbers, malformed digests, terminal statuses outside L6's set and
+    inconsistent field combinations."""
+    fields = (PENDING_REQUEST_FIELDS if request else PENDING_FIELDS) if pending else COMMITTED_FIELDS
     if not isinstance(point, dict) or set(point) != fields:
         raise ValueError("anchor point fields are invalid")
     if not _is_int(point["version"]) or point["version"] < 0:
@@ -129,23 +145,36 @@ def validate_point(point: Any, *, pending: bool) -> dict:
     status, tdd = point["terminal_status"], point["terminal_decision_digest"]
     if (status is None) != (tdd is None):
         raise ValueError("anchor point terminal fields are inconsistent")
-    if status is not None and (not isinstance(status, str) or not _TERMINAL_STATUS.fullmatch(status)):
-        raise ValueError("anchor point terminal status is invalid")
+    if status is not None and status not in GOVERNED_TERMINAL_STATUSES:
+        raise ValueError("anchor point terminal status is not a governed terminal status")
     if tdd is not None and not _hex64(tdd):
         raise ValueError("anchor point terminal decision digest is invalid")
+    if "prepared_at" in point:
+        at = point["prepared_at"]
+        if pending and not request and (not _is_int(at) or at < 0):
+            raise ValueError("anchor pending point prepared_at is invalid")
+        if not pending and at is not None and (not _is_int(at) or at < 0):
+            raise ValueError("anchor point prepared_at is invalid")
     if pending:
         if point["version"] < 1 or point["digest"] == ZERO_DIGEST:
             raise ValueError("anchor pending point must name a written state")
         head, seq = point["prev_wal_head"], point["prev_wal_sequence"]
+        target, tseq = point["target_wal_head"], point["target_wal_sequence"]
+        if target is None:
+            if tseq != 0 or head is not None or point["target_wal_id"] is not None \
+                    or point["target_generation"] is not None:
+                raise ValueError("anchor pending point without a WAL target must extend a store without a WAL")
+        else:
+            if not _hex64(target) or not _is_int(tseq) or not _is_int(seq) or tseq != seq + 1 or target == head:
+                raise ValueError("anchor pending WAL target is not the successor of the previous head")
+            if not _wal_identity_ok(point["target_wal_id"], point["target_generation"]):
+                raise ValueError("anchor pending WAL target identity is invalid")
     else:
         wal = (point["wal_id"], point["generation"], point["wal_head"])
         if any(v is None for v in wal) and not all(v is None for v in wal):
             raise ValueError("anchor point WAL identity fields are inconsistent")
-        if point["wal_id"] is not None and (not isinstance(point["wal_id"], str)
-                                            or not _WAL_ID.fullmatch(point["wal_id"])):
-            raise ValueError("anchor point wal_id is invalid")
-        if point["generation"] is not None and (not _is_int(point["generation"]) or point["generation"] < 1):
-            raise ValueError("anchor point generation is invalid")
+        if point["wal_id"] is not None and not _wal_identity_ok(point["wal_id"], point["generation"]):
+            raise ValueError("anchor point WAL identity is invalid")
         head, seq = point["wal_head"], point["wal_sequence"]
         if point["version"] == 0 and (head is not None or status is not None):
             # version 0 is "nothing written by the governed path": no WAL head,
@@ -232,8 +261,14 @@ class AnchorClient:
         if str(parent.st_uid) != expected or parent.st_mode & 0o022:
             raise AnchorUnavailable("anchor socket directory is writable by others than the anchor principal")
 
-    def call(self, op: str, **fields: Any) -> dict:
-        nonce = secrets.token_hex(16)
+    def call(self, op: str, *, nonce: str | None = None, **fields: Any) -> dict:
+        """One signed, nonce-bound exchange. ``nonce`` may be supplied by a
+        verifying party outside the runtime (Procedure V relay); it must be 32
+        lowercase hex characters and is echoed inside the signed answer."""
+        if nonce is None:
+            nonce = secrets.token_hex(16)
+        elif not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
+            raise AnchorUnavailable("external nonce must be 32 lowercase hex characters")
         request = {"op": op, "namespace": self.namespace, "nonce": nonce, **fields}
         if not hasattr(socket, "AF_UNIX"):
             raise AnchorUnavailable("this platform has no AF_UNIX sockets; the anchor is unsupported here")
@@ -270,13 +305,15 @@ class AnchorClient:
         except Exception as exc:
             raise AnchorUnavailable("anchor answer signature is invalid") from exc
         expected = {"type", "v", "op", "namespace", "execution_id", "nonce", "ok", "error",
-                    "enrolled_store_id", "record"}
+                    "enrolled_store_id", "record", "response_time"}
         if not isinstance(body, dict) or set(body) != expected:
             raise AnchorUnavailable("anchor answer body is malformed")
         if (body["type"] != RESPONSE_TYPE or body["v"] != 1 or body["op"] != op
                 or body["namespace"] != self.namespace or body["nonce"] != nonce
                 or body["execution_id"] != fields.get("execution_id")):
             raise AnchorUnavailable("anchor answer does not match the request (stale or replayed)")
+        if not _is_int(body["response_time"]) or abs(body["response_time"] - int(time.time())) > MAX_CLOCK_SKEW_SECONDS:
+            raise AnchorUnavailable("anchor answer time is outside the allowed clock skew")
         if body["ok"] is not True:
             raise AnchorRefused(f"anchor refused {op}: {body['error']}")
         _check_record(body["record"])
@@ -385,10 +422,17 @@ class GovernedAnchor:
         if pending is not None:
             if version == pending["version"] and local == pending["digest"]:
                 self._check_wal(wal, committed, extra=1)
+                self._check_target(wal, pending)
                 self.confirm(inner, version)          # crash after the local write
             elif version == committed["version"] and local == committed["digest"]:
                 self._check_wal(wal, committed, extra=0)
-                self.abort()                          # crash before it
+                if pending["terminal_status"] is not None:
+                    # D8b v4.2: a terminal pending point is never aborted (veto
+                    # erasure). Completion needs the recovery bundle.
+                    raise AnchorStuck(
+                        "a terminal pending point exists but the local write is missing; "
+                        "the execution is held fail-closed until it is completed or recovered by an operator")
+                self.abort()                          # crash before it (non-terminal only)
             else:
                 raise AnchorContinuityError(
                     f"local state version {version} matches neither the anchored version "
@@ -410,32 +454,68 @@ class GovernedAnchor:
             if terminal_decision.get("status") != committed["terminal_status"]:
                 raise AnchorContinuityError("L6 terminal status differs from the anchored one")
 
+    @staticmethod
+    def _check_target(wal: dict | None, pending: dict) -> None:
+        """The local write must be exactly the WAL record anchored at prepare."""
+        if pending["target_wal_head"] is None:
+            if wal is not None and wal["sequence"] != 0:
+                raise AnchorContinuityError("anchored write has no WAL target but the store has WAL records")
+            return
+        if wal is None or wal["head"] != pending["target_wal_head"] or wal["sequence"] != pending["target_wal_sequence"] \
+                or (wal["wal_id"], wal["generation"]) != (pending["target_wal_id"], pending["target_generation"]):
+            raise AnchorContinuityError("local WAL record differs from the one anchored at prepare")
+
     def prepare(self, inner: Any, version: int, state: Mapping[str, Any],
-                terminal_decision: Mapping[str, Any] | None) -> None:
+                terminal_decision: Mapping[str, Any] | None, *, wal_record: Mapping[str, Any] | None = None,
+                terminal_decision_digest: str | None = None) -> None:
         """Anchor the next state BEFORE writing it; the local WAL must still be
-        exactly at the committed head (no unanchored write since)."""
+        exactly at the committed head (no unanchored write since). With a WAL
+        store, ``wal_record`` is the exact record that will be appended: the
+        service recomputes its head and binds it (D8b v4.2 P0-B)."""
         if self.record is None:
             raise AnchorUnavailable("anchor continuity was not verified before writing")
         committed = self.record["committed"]
-        self._check_wal(self.wal_identity(inner), committed, extra=0)
+        wal = self.wal_identity(inner)
+        self._check_wal(wal, committed, extra=0)
+        if wal is not None and wal_record is None:
+            raise AnchorUnavailable("a WAL-backed store must anchor the exact WAL record before writing")
+        if terminal_decision is not None and terminal_decision_digest is None:
+            terminal_decision_digest = digest(dict(terminal_decision))
         pending = {"version": version, "digest": digest(dict(state)),
                    "terminal_status": terminal_decision["status"] if terminal_decision else None,
-                   "terminal_decision_digest": digest(dict(terminal_decision)) if terminal_decision else None,
-                   "prev_wal_head": committed["wal_head"], "prev_wal_sequence": committed["wal_sequence"]}
-        self._call("prepare", expected_counter=self.record["counter"], pending=pending)
+                   "terminal_decision_digest": terminal_decision_digest if terminal_decision else None,
+                   "prev_wal_head": committed["wal_head"], "prev_wal_sequence": committed["wal_sequence"],
+                   "target_wal_id": wal_record["wal_id"] if wal_record else None,
+                   "target_generation": wal_record["generation"] if wal_record else None,
+                   "target_wal_head": wal_record["checksum"] if wal_record else None,
+                   "target_wal_sequence": wal_record["sequence"] if wal_record else 0}
+        self._call("prepare", expected_counter=self.record["counter"], pending=pending,
+                   wal_record=dict(wal_record) if wal_record else None)
 
     def confirm(self, inner: Any, version: int) -> None:
-        wal = self.wal_identity(inner) or {"wal_id": None, "generation": None, "head": None, "sequence": 0}
+        pending = self.record["pending"] if self.record else None
+        if pending is None:
+            raise AnchorUnavailable("nothing is pending at the anchor")
+        wal = self.wal_identity(inner)
+        self._check_target(wal, pending)
+        wal = wal or {"wal_id": None, "generation": None, "head": None, "sequence": 0}
         self._call("confirm", expected_counter=self.record["counter"], version=version,
                    wal_id=wal["wal_id"], generation=wal["generation"],
                    wal_head=wal["head"], wal_sequence=wal["sequence"])
 
-    def abort(self) -> None:
-        if self.record is not None and self.record["pending"] is not None:
-            self._call("abort", expected_counter=self.record["counter"],
-                       version=self.record["pending"]["version"])
+    def abort(self) -> bool:
+        """Abort a non-terminal pending point. A terminal pending point is never
+        aborted (D8b v4.2); returns False and leaves it in place."""
+        if self.record is None or self.record["pending"] is None:
+            return False
+        if self.record["pending"]["terminal_status"] is not None:
+            return False
+        self._call("abort", expected_counter=self.record["counter"],
+                   version=self.record["pending"]["version"])
+        return True
 
 
 __all__ = ["ANCHOR_NAMESPACE_ENV", "ANCHOR_SERVICE_UID_ENV", "validate_point", "validate_record", "ANCHOR_PUBLIC_KEY_ENV", "ANCHOR_SOCKET_ENV", "AnchorClient",
-           "AnchorContinuityError", "AnchorError", "AnchorRefused", "AnchorUnavailable", "GovernedAnchor",
+           "AnchorContinuityError", "AnchorError", "AnchorRefused", "AnchorStuck", "AnchorUnavailable",
+           "GovernedAnchor", "GOVERNED_TERMINAL_STATUSES",
            "ZERO_DIGEST", "digest"]
