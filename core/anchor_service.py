@@ -50,7 +50,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from .anchor import (ANCHOR_DOMAIN, RESPONSE_TYPE, ZERO_DIGEST, _NAMESPACE, _strict_json, canonical,
                      digest, validate_point, validate_record)
-from .durable_wal import _V2_FIELDS as _WAL_RECORD_FIELDS, WAL_GENESIS, DurableTransitionLog
+from .durable_wal import _V2_FIELDS as _WAL_RECORD_FIELDS, WAL_GENERATION, WAL_GENESIS, DurableTransitionLog
 
 TEST_ONLY_ENV = "AIOS_ANCHOR_SERVICE_TEST_ONLY"
 _KEY_FILE = "anchor.key"
@@ -394,6 +394,13 @@ def _check_wal_record(record, committed: dict, pending: dict) -> None:
         return
     if not isinstance(record, dict) or set(record) != _WAL_RECORD_FIELDS:
         raise ValueError("WAL record fields are invalid")
+    # F-02 (v4.2): only the exact supported record format and generation.
+    if type(record["version"]) is not int or record["version"] != 2:
+        raise ValueError("WAL record version is not the supported version 2")
+    if type(record["generation"]) is not int or record["generation"] != WAL_GENERATION:
+        raise ValueError("WAL record generation is not the supported generation")
+    if type(pending["target_generation"]) is not int or pending["target_generation"] != WAL_GENERATION:
+        raise ValueError("pending WAL target generation is not the supported generation")
     try:
         checksum = DurableTransitionLog.record_checksum(record)
     except (TypeError, ValueError) as exc:

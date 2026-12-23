@@ -359,6 +359,11 @@ class DurableTransitionLog:
         record = dict(record)
         if set(record) != _V2_FIELDS or record.get("checksum") != self.record_checksum(record):
             raise DurableWalIntegrityError("prepared WAL record is malformed or its checksum is wrong")
+        # F-02 (v4.2): exact supported version and generation, typed strictly.
+        if type(record["version"]) is not int or record["version"] != 2 \
+                or type(record["generation"]) is not int or record["generation"] != WAL_GENERATION \
+                or type(record["sequence"]) is not int or record["sequence"] < 1:
+            raise DurableWalIntegrityError("prepared WAL record version, generation or sequence is unsupported")
         _make_private_dir(os.path.dirname(self.path))
         with self._locked():
             replay = self._replay_unlocked()

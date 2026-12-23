@@ -337,6 +337,9 @@ class GovernedAnchor:
         self.store_id = store_id
         self.execution_id = execution_id
         self.record: dict | None = None
+        # The L6 reader used before a terminal confirm (F-01). The runtime
+        # passes its own; the default reads L6 from ``aios_dir``.
+        self.read_decision = None
 
     def _call(self, op: str, **fields: Any) -> dict:
         body = self.client.call(op, store_id=self.store_id, execution_id=self.execution_id, **fields)
@@ -504,6 +507,8 @@ class GovernedAnchor:
             raise AnchorUnavailable("nothing is pending at the anchor")
         wal = self.wal_identity(inner)
         self._check_target(wal, pending)
+        if pending["terminal_status"] is not None:
+            self._check_terminal_before_confirm(wal, pending)
         wal = wal or {"wal_id": None, "generation": None, "head": None, "sequence": 0}
         self._call("confirm", expected_counter=self.record["counter"], version=version,
                    wal_id=wal["wal_id"], generation=wal["generation"],
@@ -511,6 +516,43 @@ class GovernedAnchor:
         if pending["terminal_status"] is not None and self.aios_dir is not None:
             from . import recovery_bundle as rb
             rb.delete_bundle(self.aios_dir, self.execution_id)  # Q is spent once confirmed
+
+    def _check_terminal_before_confirm(self, wal: dict | None, pending: dict) -> None:
+        """F-01 (v4.2): a terminal pending point is confirmed only when the L6
+        decision on disk is exactly the anchored one (digest, status, execution
+        and store binding) and the WAL record it targets carries the anchored
+        state. Otherwise nothing is confirmed or aborted: the pending point and
+        the recovery bundle Q stay in place (AnchorStuck)."""
+        why = None
+        try:
+            if self.read_decision is not None:
+                decision = self.read_decision()
+            elif self.aios_dir:
+                from .effect_authority import read_terminal_decision
+                decision = read_terminal_decision(self.aios_dir, self.execution_id)
+            else:
+                decision = None
+        except Exception as exc:  # noqa: BLE001 - unreadable L6 is a mismatch
+            decision, why = None, f"L6 terminal decision unreadable ({type(exc).__name__}: {exc})"
+        if why is None:
+            if decision is None:
+                why = "the L6 terminal decision is missing"
+            elif digest(dict(decision)) != pending["terminal_decision_digest"]:
+                why = "the L6 terminal decision differs from the anchored digest"
+            elif decision.get("status") != pending["terminal_status"]:
+                why = "the L6 terminal status differs from the anchored status"
+            elif decision.get("execution_id") != self.execution_id or decision.get("store_id") != self.store_id:
+                why = "the L6 terminal decision is bound to another execution or store"
+        if why is None and wal is not None:
+            record = wal["replay"].records[-1] if wal["replay"].records else None
+            payload = record.get("payload") if isinstance(record, Mapping) else None
+            if (not isinstance(payload, Mapping) or record.get("transition") != "STATE_COMMITTED"
+                    or payload.get("namespace") != "state" or digest(payload.get("state")) != pending["digest"]):
+                why = "the anchored WAL record does not carry the anchored terminal state"
+        if why is not None:
+            raise AnchorStuck(f"refusing to confirm a terminal pending point: {why}; the pending point and "
+                              "the recovery bundle are kept; operator path: reconcile L6 and the WAL against the "
+                              "anchor, never abort or re-decide")
 
     def _recover_terminal(self, inner: Any, terminal_decision: Mapping[str, Any] | None) -> None:
         """K2: the anchor holds a terminal pending point, the local write is

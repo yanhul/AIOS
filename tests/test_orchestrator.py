@@ -59,7 +59,9 @@ def _fake_l6(monkeypatch, calls=None):
     decisions = {}
 
     def record_terminal_decision(aios_dir, *, execution_id, **fields):
-        decisions.setdefault(execution_id, {"execution_id": execution_id, **fields})
+        from core.effect_authority import load_store_identity
+        decisions.setdefault(execution_id, {"execution_id": execution_id,
+                                            "store_id": load_store_identity(aios_dir), **fields})
         return decisions[execution_id]
 
     # D8b-A: the fake L6 also keeps the governed terminal decisions.

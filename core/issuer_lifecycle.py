@@ -105,8 +105,9 @@ class FileHeadCommitment:
             return 0, GENESIS
         except (OSError, ValueError) as exc:
             raise IssuerLifecycleUnavailable(f"head commitment unreadable: {exc}") from None
-        if not isinstance(data, dict) or set(data) != {"count", "head", "digest"} or type(data["count"]) is not int \
-                or not isinstance(data["head"], str) or data["digest"] != head_digest(data["count"], data["head"]):
+        if not isinstance(data, dict) or set(data) != {"count", "head", "digest"} or not _int(data["count"]) \
+                or type(data["head"]) is not str or len(data["head"]) != 64 or not set(data["head"]) <= _LOWER_HEX \
+                or data["digest"] != head_digest(data["count"], data["head"]):
             raise IssuerLifecycleUnavailable("head commitment is malformed")
         return data["count"], data["head"]
 
@@ -123,16 +124,41 @@ class FileHeadCommitment:
         os.replace(tmp, self.path)
 
 
-def _public(hex_key: str):
+_LOWER_HEX = frozenset("0123456789abcdef")
+
+
+def _strict_hex(value: Any, nbytes: int, label: str) -> bytes:
+    """F-03: exactly ``nbytes`` bytes as lowercase hex, nothing else (no
+    whitespace, no prefix, no uppercase): one canonical encoding per key."""
+    if type(value) is not str or len(value) != 2 * nbytes or not set(value) <= _LOWER_HEX:
+        raise IssuerLifecycleError(f"{label} is not {nbytes} bytes of canonical lowercase hex")
+    raw = bytes.fromhex(value)
+    if raw.hex() != value:  # pragma: no cover - guaranteed by the checks above
+        raise IssuerLifecycleError(f"{label} is not canonical")
+    return raw
+
+
+def parse_public_key(value: Any, label: str = "public key"):
+    """Strict Ed25519 public key: 32 bytes, canonical lowercase hex, and a
+    point the library accepts (re-encoding must give the same bytes)."""
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    raw = _strict_hex(value, 32, label)
     try:
-        return Ed25519PublicKey.from_public_bytes(bytes.fromhex(hex_key))
+        key = Ed25519PublicKey.from_public_bytes(raw)
     except (ValueError, TypeError) as exc:
-        raise IssuerLifecycleError(f"public key is malformed: {exc}") from None
+        raise IssuerLifecycleError(f"{label} is not a valid Ed25519 key: {exc}") from None
+    if key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) != raw:
+        raise IssuerLifecycleError(f"{label} is not canonically encoded")
+    return key
+
+
+def _public(hex_key: str):
+    return parse_public_key(hex_key, "authority public key")
 
 
 def key_id_of(public_key_hex: str) -> str:
-    return "ed25519:" + hashlib.sha256(bytes.fromhex(public_key_hex)).hexdigest()[:32]
+    return "ed25519:" + hashlib.sha256(_strict_hex(public_key_hex, 32, "public key")).hexdigest()[:32]
 
 
 def make_entry(authority_private_key, entries: list, *, event: str, public_key: str, valid_from: int,
@@ -144,6 +170,7 @@ def make_entry(authority_private_key, entries: list, *, event: str, public_key: 
 
 
 def _int(value: Any) -> bool:
+    """F-03: a strict non-negative integer (bool, float and str refused)."""
     return type(value) is int and value >= 0
 
 
@@ -158,7 +185,8 @@ def verify_log(entries: Iterable[Mapping[str, Any]], authority_public_key: str,
     for index, entry in enumerate(entries, start=1):
         if not isinstance(entry, Mapping) or set(entry) != _ENTRY_FIELDS:
             raise IssuerLifecycleError(f"entry {index} fields are invalid")
-        if entry["seq"] != index or entry["prev"] != prev:
+        if type(entry["seq"]) is not int or entry["seq"] != index or type(entry["prev"]) is not str \
+                or entry["prev"] != prev:
             raise IssuerLifecycleError(f"entry {index} breaks the chain (reordered, dropped or spliced)")
         if entry["event"] not in EVENTS or not _int(entry["valid_from"]) or not _int(entry["at"]) \
                 or not (entry["valid_until"] is None or _int(entry["valid_until"])):
@@ -166,10 +194,14 @@ def verify_log(entries: Iterable[Mapping[str, Any]], authority_public_key: str,
         if entry["at"] < last_at:
             raise IssuerLifecycleError(f"entry {index} goes back in time")
         try:
+            parse_public_key(entry["public_key"], f"entry {index} public key")
             if entry["key_id"] != key_id_of(entry["public_key"]):
                 raise IssuerLifecycleError(f"entry {index} key id does not match its key")
-            authority.verify(bytes.fromhex(entry["signature"]), _DOMAIN + _canonical(_body(entry)))
-        except IssuerLifecycleError:
+            signature = _strict_hex(entry["signature"], 64, f"entry {index} signature")
+            authority.verify(signature, _DOMAIN + _canonical(_body(entry)))
+        except IssuerLifecycleError as exc:
+            if "signature is not" in str(exc):
+                raise IssuerLifecycleError(f"entry {index} signature is invalid ({exc})") from None
             raise
         except Exception:  # noqa: BLE001 - InvalidSignature or malformed hex
             raise IssuerLifecycleError(f"entry {index} signature is invalid") from None
@@ -220,6 +252,106 @@ def append(entries: list, entry: Mapping[str, Any], authority_public_key: str, c
     return new
 
 
+class LifecycleStore:
+    """F-05: crash-consistent persistence of the lifecycle log.
+
+    Append order: (1) the new log (old entries + one entry) is written to a
+    temp file, fsynced, renamed, and the directory fsynced; (2) the monotonic
+    commitment is advanced. A crash between (1) and (2) leaves the log exactly
+    ONE entry ahead of the commitment. ``load`` recovers that state by rolling
+    the commitment forward, but only when every condition holds:
+
+    * the first ``count`` entries end exactly at the committed head;
+    * there is exactly one extra entry, and the whole log (with it) verifies
+      from genesis under the pinned authority key;
+    * the commitment source is available (TPM unavailable stays BLOCKED).
+
+    Anything else (two or more extra entries, a shorter log, a fork, a bad
+    signature) is refused, never repaired. A crash before (1) completes leaves
+    the old log intact (the temp file is ignored and removed)."""
+
+    def __init__(self, path: str, authority_public_key: str, commitment: HeadCommitment):
+        self.path = path
+        self.authority_public_key = authority_public_key
+        self.commitment = commitment
+
+    def _read(self) -> list:
+        try:
+            with open(self.path, "rb") as fh:
+                raw = fh.read()
+        except FileNotFoundError:
+            return []
+        try:
+            entries = json.loads(raw, parse_constant=lambda name: (_ for _ in ()).throw(ValueError(name)))
+        except ValueError as exc:
+            raise IssuerLifecycleError(f"lifecycle log is unreadable: {exc}") from None
+        if not isinstance(entries, list):
+            raise IssuerLifecycleError("lifecycle log is not a list")
+        return entries
+
+    def _write(self, entries: list) -> None:
+        directory = os.path.dirname(os.path.abspath(self.path))
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            data = _canonical(entries)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self.path)
+        dfd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+    def load(self) -> tuple[list, dict]:
+        """Verified (entries, keys); rolls forward one durable, uncommitted entry."""
+        try:
+            os.unlink(self.path + ".tmp")  # an interrupted step (1): never used
+        except FileNotFoundError:
+            pass
+        entries = self._read()
+        count, head = self.commitment.read()  # BLOCKED when unavailable
+        if len(entries) == count + 1:
+            prefix_head = entry_digest(entries[count - 1]) if count else GENESIS
+            if prefix_head != head:
+                raise IssuerLifecycleError("lifecycle log does not extend the committed head (fork)")
+            staged = (len(entries), entry_digest(entries[-1]))
+
+            class _Staged:
+                def read(self):
+                    return staged
+
+                def advance(self, *a):  # pragma: no cover
+                    raise IssuerLifecycleError("staged")
+
+            verify_log(entries, self.authority_public_key, _Staged())  # whole chain, with the new entry
+            self.commitment.advance((count, head), staged)            # roll forward (step 2 redone)
+        keys = verify_log(entries, self.authority_public_key, self.commitment)
+        return entries, keys
+
+    def append(self, entry: Mapping[str, Any]) -> dict:
+        entries, _keys = self.load()
+        new = list(entries) + [dict(entry)]
+        staged = (len(new), entry_digest(new[-1]))
+
+        class _Staged:
+            def read(self):
+                return staged
+
+            def advance(self, *a):  # pragma: no cover
+                raise IssuerLifecycleError("staged")
+
+        verify_log(new, self.authority_public_key, _Staged())
+        self._write(new)                                              # step (1)
+        self.commitment.advance((len(entries), entry_digest(entries[-1]) if entries else GENESIS), staged)  # (2)
+        return verify_log(new, self.authority_public_key, self.commitment)
+
+
 def key_status(keys: Mapping[str, Any], key_id: str, signed_at: int) -> str:
     """ACTIVE / RETIRED / REVOKED / INVALID / UNKNOWN for a signature made at ``signed_at``.
     Only ACTIVE (inside the validity window) and RETIRED-before-retirement mean
@@ -245,6 +377,6 @@ def capability(commitment: HeadCommitment) -> str:
     return "AVAILABLE"
 
 
-__all__ = ["EVENTS", "FileHeadCommitment", "GENESIS", "HeadCommitment", "IssuerLifecycleError",
+__all__ = ["EVENTS", "FileHeadCommitment", "LifecycleStore", "parse_public_key", "GENESIS", "HeadCommitment", "IssuerLifecycleError",
            "IssuerLifecycleUnavailable", "TEST_ONLY_ENV", "UnavailableHeadCommitment", "append", "capability",
            "entry_digest", "head_digest", "key_id_of", "key_status", "make_entry", "verify_log"]

@@ -242,7 +242,7 @@ def _completed_effect_ids(contract_id: str, actor: str, step: int) -> list[str]:
 
 
 def verify_terminal_decision(aios_dir: str, contract_id: str, actor: str, permit_id: str,
-                             state: Mapping[str, Any]) -> None:
+                             state: Mapping[str, Any], *, max_steps: int) -> None:
     """Raise ``GovernedStateMismatch`` unless L3 agrees with the L6 terminal decision.
 
     * PASS requires an L6 PASS decision for this execution whose step, effects,
@@ -274,7 +274,10 @@ def verify_terminal_decision(aios_dir: str, contract_id: str, actor: str, permit
                 and not isinstance(step, bool) else None,
                 "history_digest": terminal_history_digest(state),
                 "terminal_evidence_digest": terminal_evidence_digest(state),
-                "caller_verification": caller_verification_evidence(state)}
+                "caller_verification": caller_verification_evidence(state),
+                # F-04 (v4.2): the cause is re-derived from authoritative L3, never
+                # trusted because the stored one is well formed.
+                "terminal_cause": terminal_cause(state, max_steps)}
     for key, value in expected.items():
         if decision.get(key) != value:
             raise GovernedStateMismatch(f"L3 {status} does not match the L6 terminal decision ({key})")
@@ -538,6 +541,7 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         except StoreIdentityError as exc:
             raise AnchorError(f"authority store identity unavailable: {exc}") from exc
         anchor = GovernedAnchor(client, store_id, execution_id, executor.aios_dir)
+        anchor.read_decision = lambda: read_terminal_decision(executor.aios_dir, execution_id)
     except AttributeError:
         anchor = None  # non-CAS store: _VersionedStore refuses it below
     except AnchorError as exc:
@@ -593,7 +597,7 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         verify_governed_l6_backing(executor.aios_dir, executor.contract_id, executor.actor,
                                    executor.permit_id, state, bound_policy.max_steps)
         verify_terminal_decision(executor.aios_dir, executor.contract_id, executor.actor,
-                                 executor.permit_id, state)
+                                 executor.permit_id, state, max_steps=bound_policy.max_steps)
 
     loaded = store.load()
     if loaded is None:

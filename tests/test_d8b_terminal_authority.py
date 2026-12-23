@@ -215,8 +215,9 @@ def test_residual_same_uid_forgery_of_l6_decision_and_l3_is_accepted(tmp_path):
     record.update({"status": "PASS", "history_digest": terminal_history_digest(forged),
                    "terminal_evidence_digest": terminal_evidence_digest(forged),
                    "caller_verification": caller_verification_evidence(forged),
-                   "terminal_cause": {"kind": "VERIFIED_PASS", "detail_digest": "9" * 64}})
-    # v4.2: decision_core_digest is an unkeyed digest, not writer authentication:
+                   "terminal_cause": __import__("core.orchestrator", fromlist=["x"]).terminal_cause(forged, 1)})
+    # F-04: the cause must equal the one re-derived from L3, so the attacker
+    # derives it too. v4.2: decision_core_digest is an unkeyed digest, not writer authentication:
     # the same-UID attacker simply recomputes it.
     record["decision_core_digest"] = ea.decision_core_digest(record)
     Path(path).write_text(canonical_json(record))
@@ -224,7 +225,8 @@ def test_residual_same_uid_forgery_of_l6_decision_and_l3_is_accepted(tmp_path):
     # This module runs with anchor ADOPTION: the attacker also re-baselines the
     # anchor (operator power / same-UID anchor). Without that, the anchor blocks
     # it (tests/test_d8b_r3_verifier.py).
-    assert governed(world, Adapter(), WalStateStore(str(tmp_path / "s.json")))["status"] == "PASS"
+    _r = governed(world, Adapter(), WalStateStore(str(tmp_path / "s.json")))
+    assert _r["status"] == "PASS", _r.get("block_reason")
 
 
 def test_forged_l6_pass_that_keeps_the_recorded_veto_is_refused(tmp_path):
