@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping
 
-from .durable_wal import DurableTransitionLog, DurableWalIntegrityError
+from .durable_wal import DurableTransitionLog, DurableWalIntegrityError, DurableWalUnsafeFile
 
 
 def _fsync_parent_dir(path: Path) -> None:
@@ -281,13 +282,25 @@ class WalStateStore:
         return deepcopy(dict(committed_item)), appended
 
     def _write_json_atomic(self, path: Path, value: Any) -> None:
+        """D8b-D: the temporary file is created by mkstemp (O_EXCL, 0600) in
+        the target's own directory and atomically renamed over the target.
+        The target must be absent or a regular file: a symlink, directory or
+        other node there is refused, never followed or replaced."""
         parent = path.parent
+        try:
+            existing = os.lstat(path)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and not stat.S_ISREG(existing.st_mode):
+            raise DurableWalUnsafeFile(f"snapshot path is not a regular file: {path}")
+        if existing is not None and os.name != "nt" and existing.st_uid != os.geteuid():
+            raise DurableWalUnsafeFile(f"snapshot file is owned by another user: {path}")
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{path.name}.", suffix=".tmp", dir=str(parent), text=True
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                json.dump(value, fh, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                json.dump(value, fh, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
                 fh.write("\n")
                 fh.flush()
                 os.fsync(fh.fileno())

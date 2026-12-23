@@ -30,6 +30,7 @@ import re
 import secrets
 import stat
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -58,35 +59,104 @@ WAL_FILE_MODE = 0o600
 WAL_DIR_MODE = 0o700
 
 
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+
+
 def _make_private_dir(directory: str) -> None:
     # ``mode`` applies only to directories created now; existing ones keep theirs.
     os.makedirs(directory, mode=WAL_DIR_MODE, exist_ok=True)
+    _check_directory(directory)
 
 
-def _open_private(path: str, flags: int) -> int:
-    """Open (creating 0600) and drop group/other bits from an owned file."""
-    fd = os.open(path, flags | os.O_CREAT, WAL_FILE_MODE)
-    if os.name != "nt":
-        try:
-            info = os.fstat(fd)
-            if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) & 0o077:
-                os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o700)
-        except BaseException:
-            os.close(fd)
-            raise
+def _check_directory(directory: str) -> None:
+    """Refuse a parent directory where another user can swap our files:
+    not owned by us or root, or writable by others without the sticky bit.
+    Group-writable directories are accepted (documented residual)."""
+    if os.name == "nt":
+        return
+    info = os.stat(directory)
+    if not stat.S_ISDIR(info.st_mode):
+        raise DurableWalUnsafeFile(f"WAL parent is not a directory: {directory}")
+    if info.st_uid not in (os.geteuid(), 0):
+        raise DurableWalUnsafeFile(f"WAL directory is owned by another user: {directory}")
+    if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
+        raise DurableWalUnsafeFile(f"WAL directory is writable by others: {directory}")
+
+
+def _check_opened(fd: int, path: str) -> os.stat_result:
+    """fstat the descriptor actually opened: regular file owned by us."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise DurableWalUnsafeFile(f"WAL path is not a regular file: {path}")
+    if os.name != "nt" and info.st_uid != os.geteuid():
+        raise DurableWalUnsafeFile(f"WAL file is owned by another user: {path}")
+    return info
+
+
+def _open_checked(path: str, flags: int, *, create: bool = False) -> int:
+    """Open without following a final symlink, then validate type and owner.
+    On create the file is 0600; an owned file keeps only owner bits."""
+    # O_NONBLOCK: opening a planted FIFO must fail the type check, not hang.
+    flags |= _NOFOLLOW | _CLOEXEC | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags | (os.O_CREAT if create else 0), WAL_FILE_MODE)
+    except OSError as exc:
+        if os.path.islink(path):
+            raise DurableWalUnsafeFile(f"WAL path is a symlink: {path}") from exc
+        raise
+    try:
+        info = _check_opened(fd, path)
+        if os.name != "nt" and stat.S_IMODE(info.st_mode) & 0o077:
+            os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o700)
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
+def _open_private(path: str, flags: int) -> int:
+    return _open_checked(path, flags, create=True)
+
+
 class _ProcessFileLock:
-    """Cross-process lock for one WAL file."""
+    """Cross-process lock for one WAL file.
+
+    Advisory only: it serialises cooperating writers and is not a security
+    boundary. A replaced lock file (unlinked and recreated by someone else)
+    is detected after acquisition and before each WAL write (``verify``)."""
+
+    _RETRIES = 8
 
     def __init__(self, path: str):
         self.path = path + ".lock"
         self.fh = None
+        self._identity = None
 
     def __enter__(self):
         _make_private_dir(os.path.dirname(self.path))
-        self.fh = os.fdopen(_open_private(self.path, os.O_RDWR | os.O_APPEND), "a+b")
+        for _ in range(self._RETRIES):
+            self.fh = os.fdopen(_open_private(self.path, os.O_RDWR | os.O_APPEND), "a+b")
+            self._acquire()
+            info = os.fstat(self.fh.fileno())
+            self._identity = (info.st_dev, info.st_ino)
+            if self._still_ours():
+                return self
+            self._release()  # lock file was replaced while we waited: retry on the new one
+        raise DurableWalUnsafeFile(f"WAL lock file keeps being replaced: {self.path}")
+
+    def _still_ours(self) -> bool:
+        try:
+            info = os.stat(self.path, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == self._identity
+
+    def verify(self) -> None:
+        if not self._still_ours():
+            raise DurableWalUnsafeFile(f"WAL lock file was replaced while held: {self.path}")
+
+    def _acquire(self):
         if os.name == "nt":
             import msvcrt
             self.fh.seek(0)
@@ -99,9 +169,8 @@ class _ProcessFileLock:
         else:
             import fcntl
             fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
-        return self
 
-    def __exit__(self, exc_type, exc, tb):
+    def _release(self):
         try:
             if os.name == "nt":
                 import msvcrt
@@ -112,6 +181,9 @@ class _ProcessFileLock:
                 fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
         finally:
             self.fh.close()
+
+    def __exit__(self, exc_type, exc, tb):
+        self._release()
         return False
 
 
@@ -121,6 +193,11 @@ class DurableWalError(RuntimeError):
 
 class DurableWalIntegrityError(DurableWalError):
     """Raised when committed WAL data fails integrity validation."""
+
+
+class DurableWalUnsafeFile(DurableWalError):
+    """A WAL, lock or directory path is a symlink, not a regular file, owned by
+    another user, or was replaced. Hardening only: a same-UID writer passes."""
 
 
 WAL_DOMAIN = b"AIOS-DURABLE-WAL\x00v2\x00"
@@ -173,6 +250,7 @@ class DurableTransitionLog:
         self.path = os.path.abspath(path)
         self.expected_wal_id = expected_wal_id
         self._lock = threading.RLock()
+        self._plock = None
 
     @staticmethod
     def _canonical(record: Mapping[str, Any]) -> bytes:
@@ -196,6 +274,15 @@ class DurableTransitionLog:
     def _checksum_v2(cls, record: Mapping[str, Any]) -> str:
         return hashlib.sha256(WAL_DOMAIN + cls._canonical(record)).hexdigest()
 
+    @contextmanager
+    def _locked(self):
+        with self._lock, _ProcessFileLock(self.path) as plock:
+            self._plock = plock
+            try:
+                yield plock
+            finally:
+                self._plock = None
+
     def _write_record(self, replay: WalReplay, transition: str,
                       payload: Mapping[str, Any]) -> dict:
         """Build and fsync the next chained record. Caller holds both locks."""
@@ -210,6 +297,8 @@ class DurableTransitionLog:
             "prev": replay.head,
         }
         record = {**body, "checksum": self._checksum_v2(body)}
+        if self._plock is not None:
+            self._plock.verify()
         with os.fdopen(_open_private(self.path, os.O_WRONLY | os.O_APPEND), "ab") as fh:
             fh.write(self._canonical(record))
             fh.flush()
@@ -226,7 +315,7 @@ class DurableTransitionLog:
             raise ValueError("payload must be a mapping")
 
         _make_private_dir(os.path.dirname(self.path))
-        with self._lock, _ProcessFileLock(self.path):
+        with self._locked():
             replay = self._replay_unlocked()
             if replay.dropped_tail_records:
                 self._truncate_incomplete_tail()
@@ -264,7 +353,7 @@ class DurableTransitionLog:
             return current
 
         _make_private_dir(os.path.dirname(self.path))
-        with self._lock, _ProcessFileLock(self.path):
+        with self._locked():
             replay = self._replay_unlocked()
             if replay.dropped_tail_records:
                 self._truncate_incomplete_tail()
@@ -298,7 +387,7 @@ class DurableTransitionLog:
         if not callable(check):
             raise ValueError("check must be callable")
         _make_private_dir(os.path.dirname(self.path))
-        with self._lock, _ProcessFileLock(self.path):
+        with self._locked():
             replay = self._replay_unlocked()
             if replay.dropped_tail_records:
                 self._truncate_incomplete_tail()
@@ -310,7 +399,7 @@ class DurableTransitionLog:
 
     def replay(self) -> WalReplay:
         """Replay only while holding the cross-process WAL lock."""
-        with self._lock, _ProcessFileLock(self.path):
+        with self._locked():
             return self._replay_unlocked()
 
     def _ensure_terminated_tail(self) -> None:
@@ -323,7 +412,7 @@ class DurableTransitionLog:
         the missing delimiter; never discard a checksum-valid record.
         """
         try:
-            with open(self.path, "rb") as fh:
+            with os.fdopen(_open_checked(self.path, os.O_RDONLY), "rb") as fh:
                 fh.seek(0, os.SEEK_END)
                 size = fh.tell()
                 if size == 0:
@@ -342,12 +431,12 @@ class DurableTransitionLog:
         # Preserve the committed prefix in place. Rewriting the whole WAL with
         # mode "wb" would destroy every committed record if the process died
         # between truncation and rewriting the prefix.
-        with open(self.path, "rb") as fh:
+        with os.fdopen(_open_checked(self.path, os.O_RDONLY), "rb") as fh:
             lines = fh.readlines()
         if not lines:
             return
         valid_length = sum(len(line) for line in lines[:-1])
-        fd = os.open(self.path, os.O_WRONLY)
+        fd = _open_checked(self.path, os.O_WRONLY)
         try:
             os.ftruncate(fd, valid_length)
             os.fsync(fd)
@@ -356,14 +445,14 @@ class DurableTransitionLog:
         _fsync_parent_dir(self.path)
 
     def _replay_unlocked(self) -> WalReplay:
-        if not os.path.exists(self.path):
+        if not os.path.lexists(self.path):
             return WalReplay((), 0)
 
         records = []
         dropped = 0
         head = WAL_GENESIS
         wal_id = None
-        with open(self.path, "rb") as fh:
+        with os.fdopen(_open_checked(self.path, os.O_RDONLY), "rb") as fh:
             lines = fh.readlines()
 
         for index, raw in enumerate(lines):
@@ -449,6 +538,7 @@ __all__ = [
     "WAL_GENESIS",
     "DurableWalError",
     "DurableWalIntegrityError",
+    "DurableWalUnsafeFile",
     "WalReplay",
     "DurableTransitionLog",
 ]
