@@ -454,3 +454,27 @@ def test_residual_anchor_under_the_same_uid_can_be_rolled_back_by_editing_its_st
     state_file.write_bytes(json.dumps(data).encode())
     result = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))
     assert not result.get("block_reason", "").startswith(ANCHOR_REASON)  # the anchor was fooled
+
+
+def test_killed_anchor_service_blocks_and_restart_with_its_state_continues(tmp_path, monkeypatch):
+    directory = tempfile.mkdtemp(prefix="aios-anc-")
+    try:
+        proc, sock, public = start_anchor_service(directory, auto_enroll=True)
+        monkeypatch.setenv(ANCHOR_SOCKET_ENV, sock)
+        monkeypatch.setenv(ANCHOR_PUBLIC_KEY_ENV, public)
+        world = make_world(tmp_path / "aios")
+        store = WalStateStore(str(tmp_path / "s.json"))
+        assert governed(world, Adapter(), store, verifier=lambda r, s: {"verified": False,
+                                                                       "evidence": "veto"})["status"] == "INCONCLUSIVE"
+        proc.kill()  # SIGKILL: the service's state was fsynced before each answer
+        proc.wait(timeout=10)
+        down = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))
+        assert down["status"] == "BLOCKED" and "unreachable" in down["block_reason"]
+        proc, sock, public2 = start_anchor_service(directory, auto_enroll=False)
+        assert public2 == public
+        again = governed(world, Adapter(), WalStateStore(str(store.snapshot_path)))
+        assert again["status"] == "INCONCLUSIVE", again  # continuity proven from the restarted anchor
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+        shutil.rmtree(directory, ignore_errors=True)

@@ -195,3 +195,29 @@ def test_sigkill_during_continuous_appends_leaves_a_recoverable_chain(tmp_path):
     assert count > 0
     DurableTransitionLog(str(path)).append(transition="T", payload={"after": True})
     _assert_valid_chain(path, count + 1)
+
+
+HOLD_LOCK_AND_DIE = """
+import os, sys, time
+from core.durable_wal import DurableTransitionLog, _ProcessFileLock
+path, ready = sys.argv[1], sys.argv[2]
+wal = DurableTransitionLog(path)
+wal.append(transition="T", payload={"i": 0})
+lock = _ProcessFileLock(path)
+lock.__enter__()
+open(ready, "w").close()
+time.sleep(60)
+"""
+
+
+def test_process_killed_while_holding_the_lock_does_not_wedge_the_wal(tmp_path):
+    path, ready = tmp_path / "journal.wal", tmp_path / "ready"
+    proc = _run(HOLD_LOCK_AND_DIE, path, ready, wait=False)
+    deadline = time.time() + 30
+    while not ready.exists() and time.time() < deadline:
+        time.sleep(0.02)
+    assert ready.exists()
+    proc.kill()  # SIGKILL with the flock held: the kernel releases it
+    proc.communicate(timeout=30)
+    DurableTransitionLog(str(path)).append(transition="T", payload={"after": True})
+    _assert_valid_chain(path, 2)

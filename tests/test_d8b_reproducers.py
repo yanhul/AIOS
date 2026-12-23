@@ -9,6 +9,12 @@
 known gap is still open, so closing a gap fails the test and forces its
 expectation (and the report) to be updated; they do not hide anything.
 
+D8b-C: these reproducers run with anchor ADOPTION (see tests/conftest.py):
+the attacker is assumed to drive the anchor socket too, so what is checked
+here is the L6 layer behind the anchor. Plain WalStateStore tests are
+ungoverned and not anchored at all. Anchor-only detection of the same
+attacks is in tests/test_d8b_anchor.py.
+
 Two forgers are modelled:
 * the naive forger re-checksums a v1 record (the attack seen at 747934f);
 * the chain-aware forger recomputes a full valid v2 chain, which any same-UID
