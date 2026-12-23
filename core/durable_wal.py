@@ -11,7 +11,7 @@ import json
 import os
 import threading
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 
 def _fsync_parent_dir(path: str) -> None:
@@ -193,6 +193,44 @@ class DurableTransitionLog:
                 os.fsync(fh.fileno())
             _fsync_parent_dir(self.path)
             return dict(record), True
+
+    def append_if(
+        self, *, transition: str, payload: Mapping[str, Any],
+        check: Callable[[WalReplay], None],
+    ) -> Mapping[str, Any]:
+        """Append only if ``check(replay)`` returns without raising.
+
+        WS-A (H-02): ``check`` runs inside the same process lock as the append,
+        so a compare-and-swap decided by ``check`` cannot be overtaken by a
+        concurrent writer between the comparison and the fsynced append.
+        """
+        if not isinstance(transition, str) or not transition.strip():
+            raise ValueError("transition must be a non-empty string")
+        if not isinstance(payload, Mapping):
+            raise ValueError("payload must be a mapping")
+        if not callable(check):
+            raise ValueError("check must be callable")
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with self._lock, _ProcessFileLock(self.path):
+            replay = self._replay_unlocked()
+            if replay.dropped_tail_records:
+                self._truncate_incomplete_tail()
+                replay = self._replay_unlocked()
+            self._ensure_terminated_tail()
+            check(replay)
+            body = {
+                "version": self.VERSION,
+                "sequence": len(replay.records) + 1,
+                "transition": transition,
+                "payload": dict(payload),
+            }
+            record = {**body, "checksum": self._checksum(body)}
+            with open(self.path, "ab") as fh:
+                fh.write(self._canonical(record))
+                fh.flush()
+                os.fsync(fh.fileno())
+            _fsync_parent_dir(self.path)
+            return dict(record)
 
     def replay(self) -> WalReplay:
         """Replay only while holding the cross-process WAL lock."""

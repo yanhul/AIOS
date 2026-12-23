@@ -172,6 +172,27 @@ def validate_persisted_effect(aios_dir, effect):
     """
     return _validate_persisted_effect(aios_dir, effect)
 
+def read_validated_effect(aios_dir, effect_id):
+    """Public read-only L6 boundary (WS-A, D8a): the persisted effect record
+    for ``effect_id`` after journal recovery and full fail-closed validation
+    (schema, store binding, contract/permit, evidence), or None if absent."""
+    _validate_strings(("effect_id", effect_id))
+    if not re.fullmatch(r"EF-[0-9a-f]{64}", effect_id):
+        raise TransitionError("effect_id is malformed")
+    recover_pending(aios_dir)
+    path = _path(aios_dir, effect_id)
+    if not os.path.lexists(path):
+        return None
+    try:
+        record = _load(path)
+    except (OSError, ValueError) as exc:
+        raise TransitionError(f"persisted effect is unreadable: {exc}") from exc
+    if not isinstance(record, dict) or record.get("effect_id") != effect_id:
+        raise TransitionError("persisted effect record is malformed")
+    _validate_persisted_effect(aios_dir, record)
+    return record
+
+
 def _require_store_binding(aios_dir, effect):
     """The effect must belong to THIS store (cross-store replay defence)."""
     store_id = effect.get("store_id")
@@ -559,7 +580,9 @@ def gateway_retry_dispatch(aios_dir, effect_id, actor, provider, gateway_attempt
                         (permit_consumption_rel, permit_consumption)],
         extra_checks=[_expect_unchanged(auth_rel, auth),
                       _expect_unchanged(permit_rel, stored_permit),
-                      _expect_unchanged(permit_consumption_rel, None)],
+                      _expect_unchanged(permit_consumption_rel, None),
+                      _expect_unchanged(_retry_consumption_rel(retry_auth_id), None),
+                      *_retry_consume_checks(retry_auth_id, auth)],
     )
 
 
@@ -687,6 +710,80 @@ def _now(now):
     if not _is_finite_number(value):
         raise ValueError("now must be a finite number")
     return float(value)
+
+
+def _clock():
+    """L6 trusted time source (host clock). Callers cannot supply it."""
+    return time.time()
+
+
+def _trusted_now():
+    value = _clock()
+    if not _is_finite_number(value):
+        raise TransitionError("L6 trusted clock returned a non-finite value")
+    return float(value)
+
+
+# --- Retry authorization revocation (WS-A, A-01 linearization) --------------
+#
+# A revocation record lives in the same L5 store as the consumption record and
+# the effect. ``revoke_retry_authorization`` commits only if the authorization
+# is not consumed; every consuming dispatch commits only if no revocation
+# exists and the authorization is still unexpired by the L6 clock. Both checks
+# run under the one L5 mutation lock inside ``commit_batch``, so exactly one of
+# {revoke, consume} wins and "revoked => never consumed afterwards" holds.
+# Revocation is deny-only: it can only remove authority, never grant it.
+# Distribution of revocations from an external issuer and any latency bound
+# (OD-A3) are NOT implemented here.
+
+RETRY_REVOCATION_DIR = "retry_revocations"
+_RETRY_REVOCATION_TYPE = "RETRY_AUTHORIZATION_REVOCATION"
+
+
+def _retry_revocation_rel(authorization_id):
+    return os.path.join(RETRY_REVOCATION_DIR, authorization_id + ".json")
+
+
+def _expect_absent(rel_path, message):
+    def _check(aios_dir):
+        if os.path.lexists(os.path.join(aios_dir, rel_path)):
+            raise TransitionError(message)
+    return _check
+
+
+def _expect_unexpired(record):
+    """Expiry re-checked at the linearization point with the L6 clock."""
+    def _check(_aios_dir):
+        t = _trusted_now()
+        if t > record["expires_at"]:
+            raise TransitionError("retry authorization has expired at the consume linearization point")
+        if record["issued_at"] > t + _CLOCK_SKEW_SECONDS:
+            raise TransitionError("retry authorization is issued in the future at the consume linearization point")
+    return _check
+
+
+def _retry_consume_checks(authorization_id, record):
+    return [_expect_absent(_retry_revocation_rel(authorization_id),
+                           "retry authorization was revoked before consumption"),
+            _expect_unexpired(record)]
+
+
+def revoke_retry_authorization(aios_dir, authorization_id, revoker, reason):
+    """Durably revoke an issued, not yet consumed retry authorization."""
+    _validate_strings(("authorization_id", authorization_id), ("revoker", revoker), ("reason", reason))
+    if not _RETRY_AUTH_ID.fullmatch(authorization_id):
+        raise TransitionError("retry authorization identity is invalid")
+    recover_pending(aios_dir)
+    if not os.path.lexists(os.path.join(aios_dir, _retry_auth_rel(authorization_id))):
+        raise TransitionError("retry authorization was not issued by AIOS")
+    rel = _retry_revocation_rel(authorization_id)
+    record = {"record_type": _RETRY_REVOCATION_TYPE, "authorization_id": authorization_id,
+              "revoker": revoker, "reason": reason, "revoked_at": _trusted_now()}
+    commit_batch(aios_dir, [(rel, record)], precondition=_all_of(
+        _expect_absent(_retry_consumption_rel(authorization_id),
+                       "retry authorization already consumed; revocation is no longer effective"),
+        _expect_absent(rel, "retry authorization is already revoked")))
+    return record
 
 
 def _effect_state_digest(effect):
@@ -830,6 +927,8 @@ def _verify_retry_authorization(aios_dir, supplied, current, actor, attempt, att
     if (authorization_id in current.get("consumed_retry_authorizations", [])
             or os.path.lexists(os.path.join(aios_dir, _retry_consumption_rel(authorization_id)))):
         raise TransitionError("retry authorization already consumed")
+    if os.path.lexists(os.path.join(aios_dir, _retry_revocation_rel(authorization_id))):
+        raise TransitionError("retry authorization was revoked before consumption")
     for key, value in (("effect_id", current["effect_id"]), ("contract_id", current["contract_id"]),
                        ("permit_id", current["permit_id"]), ("actor", actor), ("attempt", attempt),
                        ("attempt_id", attempt_id), ("previous_attempt", int(current["attempt"])),
@@ -896,7 +995,8 @@ def retry_dispatch(aios_dir, effect_id, actor, attempt_id, provider, attempt, re
                                               "retry_authorization_id": authorization_id},
                                 extra_payloads=[(consumption_rel, consumption)],
                                 extra_checks=[_expect_unchanged(auth_rel, auth),
-                                              _expect_unchanged(consumption_rel, None)])
+                                              _expect_unchanged(consumption_rel, None),
+                                              *_retry_consume_checks(authorization_id, auth)])
 
 
 def unknown(aios_dir, effect_id, actor, reason):
@@ -1166,4 +1266,5 @@ __all__ = ["STATES", "create_effect", "transition", "dispatch", "retry_dispatch"
            "issue_retry_authorization", "observation_digest", "mint_observation_evidence",
            "RetryIssuerKeyring", "ProviderKeyring", "ProviderAuthenticationError", "provider_receipt_body",
            "provider_receipt_signature", "PROVIDER_RECEIPT_SCOPE", "RETRY_AUTH_DIR", "RETRY_APPROVE_SCOPE", "RETRY_KEYRING_ENV",
-           "bind_try_operation_request", "gateway_retry_dispatch", "validate_persisted_effect"]
+           "bind_try_operation_request", "gateway_retry_dispatch", "validate_persisted_effect",
+           "read_validated_effect", "revoke_retry_authorization", "RETRY_REVOCATION_DIR"]

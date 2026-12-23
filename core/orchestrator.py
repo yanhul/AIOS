@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
 from .authority import authorize, load_contract
 from .durable_loop import Executor, LoopPolicy, StateStore, run_durable_loop
-from .effect_authority import create_effect
+from .effect_authority import TransitionError, create_effect, read_validated_effect
 from .mutation import canonical_json
 from .runtime import ProviderAdapter, execute
 
@@ -86,6 +86,98 @@ def _contract_has_l6_effects(aios_dir: str, contract_id: str) -> bool:
         if not isinstance(owner, str) or not owner.strip() or owner == contract_id:
             return True
     return False
+
+
+# --- WS-A: reader-side verification of governed terminal state (D8a, I8.2/I8.3)
+#
+# A governed PASS is accepted only when every step it claims is backed by a
+# validated L6 OBSERVED_SUCCESS record of the deterministically derived
+# effect, in THIS authority store. L3 data that L6 cannot reconstruct is never
+# acted upon: a mismatch is persisted as BLOCKED with a repair obligation and
+# never upgraded. This is reader-side only; writer-side integrity of L3 (D8b)
+# needs F7 key custody or OS isolation and stays OPEN.
+
+L6_BACKING_REASON = "GOVERNED_STATE_NOT_BACKED_BY_L6"
+
+
+class GovernedStateMismatch(ValueError):
+    """Persisted L3 governed state is not reconstructible from L6."""
+
+
+def _load_l6_effect(aios_dir: str, effect_id: str) -> Mapping[str, Any] | None:
+    try:
+        return read_validated_effect(aios_dir, effect_id)
+    except (TransitionError, PermissionError, ValueError, OSError) as exc:
+        raise GovernedStateMismatch(f"L6 effect {effect_id} failed validation: {exc}") from exc
+
+
+def verify_governed_l6_backing(aios_dir: str, contract_id: str, actor: str, permit_id: str,
+                               state: Mapping[str, Any], max_steps: int) -> None:
+    """Raise ``GovernedStateMismatch`` unless L3 ``state`` is backed by L6.
+
+    * every completed step k < state.step has a validated, store-bound L6
+      effect derive(contract, actor, k) in OBSERVED_SUCCESS whose effect and
+      attempt ids equal the ones recorded in history (I8.2);
+    * no L6 effect exists for any derived step k > state.step (rollback of L3
+      to an older genuine snapshot or deleted history, I8.3). Step k ==
+      state.step may hold crash residue of the current attempt; the durable
+      loop already refuses to replay a non-PLANNED effect.
+    """
+    step = state.get("step", 0)
+    if not isinstance(step, int) or isinstance(step, bool) or step < 0:
+        raise GovernedStateMismatch("persisted step is invalid")
+    history = state.get("history", [])
+    if not isinstance(history, list) or len(history) != step:
+        raise GovernedStateMismatch("persisted history length does not equal the durable step")
+    for k in range(step):
+        identity = derive_operation_identity(contract_id, actor, k)
+        effect = _load_l6_effect(aios_dir, identity["effect_id"])
+        if effect is None:
+            raise GovernedStateMismatch(f"step {k} has no L6 effect record")
+        for key, value in (("contract_id", contract_id), ("actor", actor), ("permit_id", permit_id),
+                           ("logical_operation_id", identity["logical_operation_id"])):
+            if effect.get(key) != value:
+                raise GovernedStateMismatch(f"step {k} L6 effect {key} binding mismatch")
+        if effect.get("state") != "OBSERVED_SUCCESS":
+            raise GovernedStateMismatch(f"step {k} L6 effect is {effect.get('state')}, not OBSERVED_SUCCESS")
+        entry = history[k]
+        action = entry.get("action") if isinstance(entry, Mapping) else None
+        if (not isinstance(entry, Mapping) or entry.get("step") != k + 1 or not isinstance(action, Mapping)
+                or action.get("effect_id") != identity["effect_id"]
+                or action.get("attempt_id") != effect.get("attempt_id")):
+            raise GovernedStateMismatch(f"history[{k}] does not match the L6 effect of step {k}")
+    for k in range(step + 1, max(max_steps, step + 1) + 1):
+        if _load_l6_effect(aios_dir, derive_operation_identity(contract_id, actor, k)["effect_id"]) is not None:
+            raise GovernedStateMismatch(f"L6 effect exists for step {k} beyond the durable step {step}")
+
+
+class _VersionedStore:
+    """Governed CAS adapter (WS-A, H-02/I-VR(i)).
+
+    Writes through ``save_if`` against the version observed at the last load
+    or save, so a concurrent governed writer is detected instead of being
+    silently overwritten. Stores without ``load_versioned``/``save_if`` keep
+    their own semantics (no CAS is claimed for them).
+    """
+
+    def __init__(self, inner: StateStore):
+        self._inner = inner
+        self._version: int | None = None
+        self.cas = callable(getattr(inner, "load_versioned", None)) and callable(getattr(inner, "save_if", None))
+
+    def load(self) -> Mapping[str, Any] | None:
+        if self.cas:
+            state, self._version = self._inner.load_versioned()
+            return state
+        return self._inner.load()
+
+    def save(self, state: Mapping[str, Any]) -> None:
+        if self.cas:
+            if self._version is None:
+                _state, self._version = self._inner.load_versioned()
+            self._version = self._inner.save_if(state, self._version)
+            return
+        self._inner.save(state)
 
 
 def _is_fresh_legacy_state(state: Mapping[str, Any]) -> bool:
@@ -218,6 +310,30 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
         require_execution_receipt=False,
     )
     identity = {"execution_id": execution_id, "identity_version": IDENTITY_VERSION, "actor": executor.actor}
+    store = _VersionedStore(store)
+
+    def block_unbacked(state: dict[str, Any], exc: Exception) -> Mapping[str, Any]:
+        previous_status = state.get("status")
+        state["status"] = bound_policy.failure_state
+        state["block_reason"] = f"{L6_BACKING_REASON}: {exc}"
+        state["repair_obligation"] = {
+            "kind": L6_BACKING_REASON,
+            "previous_status": previous_status,
+            "step": state.get("step"),
+            "required_action": "reconcile the governed L3 state against L6 effect records; L6 wins",
+        }
+        state["terminal_evidence"] = {
+            "step": state.get("step", 0),
+            "status": bound_policy.failure_state,
+            "verification": {"reason": state["block_reason"]},
+        }
+        store.save(state)
+        return state
+
+    def check_backing(state: Mapping[str, Any]) -> None:
+        verify_governed_l6_backing(executor.aios_dir, executor.contract_id, executor.actor,
+                                   executor.permit_id, state, bound_policy.max_steps)
+
     loaded = store.load()
     if loaded is None:
         store.save({"contract_id": executor.contract_id, "permit_id": executor.permit_id,
@@ -251,6 +367,22 @@ def run_governed_execution(*, executor: GovernedRuntimeExecutor, store: StateSto
                 }
                 store.save(state)
                 return state
-    return run_durable_loop(executor, store, bound_policy)
+        elif state.get("status", "RUNNING") in ("PASS", "RUNNING"):
+            # Resume: a persisted PASS or progress claim must be reconstructible
+            # from L6 before any governed consumer acts on it (D8 P1/P3/P4).
+            try:
+                check_backing(state)
+            except GovernedStateMismatch as exc:
+                return block_unbacked(state, exc)
+    result = run_durable_loop(executor, store, bound_policy)
+    if isinstance(result, Mapping) and result.get("status") == "PASS":
+        # Live path: lower layers cannot grant an authoritative PASS on their
+        # own; the caller verifier's PASS must be backed by L6 OBSERVED_SUCCESS.
+        try:
+            check_backing(result)
+        except GovernedStateMismatch as exc:
+            return block_unbacked(deepcopy(dict(result)), exc)
+    return result
 
-__all__ = ["GovernedRuntimeExecutor", "run_governed_execution"]
+__all__ = ["GovernedRuntimeExecutor", "GovernedStateMismatch", "L6_BACKING_REASON", "run_governed_execution",
+           "verify_governed_l6_backing"]

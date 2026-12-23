@@ -27,6 +27,10 @@ def _fsync_parent_dir(path: Path) -> None:
         os.close(fd)
 
 
+class StateVersionConflict(RuntimeError):
+    """A compare-and-swap state write lost against a concurrent writer."""
+
+
 class WalStateStore:
     """Shared durable WAL boundary with isolated logical namespaces."""
 
@@ -59,8 +63,90 @@ class WalStateStore:
             raise ValueError("unauthorized durable namespace")
         return namespace
 
+    # --- WS-A (H-02): state version CAS ------------------------------------
+    #
+    # The state version is the number of committed ``state`` namespace records
+    # in the WAL. It is derived from the fsynced journal, never stored as a
+    # caller-writable field, and it is recomputed inside the WAL process lock.
+    # Every state write consumes exactly one version, so versions never repeat.
+
+    @classmethod
+    def _state_version(cls, replay) -> int:
+        version = 0
+        for record in replay.records:
+            payload = record.get("payload")
+            if not isinstance(payload, Mapping) or payload.get("namespace") != "state":
+                continue
+            if record.get("transition") in (cls.WAL_TRANSITION, cls.NAMESPACE_TRANSITION):
+                version += 1
+        return version
+
+    @staticmethod
+    def _guard_terminal(candidate: Mapping[str, Any]) -> None:
+        """Accident guard (D8 settled 19/12): a PASS without its immutable
+        terminal evidence projection is never persisted through this store.
+
+        This is NOT writer-side integrity (D8b): code running as the store UID
+        can still write the WAL file directly. Reader-side verification of a
+        governed PASS against L6 is enforced by ``core.orchestrator``.
+        """
+        if candidate.get("status") != "PASS":
+            return
+        evidence = candidate.get("terminal_evidence")
+        if (not isinstance(evidence, Mapping) or evidence.get("status") != "PASS"
+                or not isinstance(evidence.get("verification"), Mapping) or not evidence["verification"]
+                or set(evidence["verification"]) == {"reason"}):
+            raise ValueError("PASS cannot be persisted without immutable non-synthesized terminal evidence")
+
+    def load_versioned(self) -> tuple[Mapping[str, Any] | None, int]:
+        """Return (state, version) from one replay under the WAL process lock."""
+        replay = self.wal.replay()
+        version = self._state_version(replay)
+        latest = None
+        for record in replay.records:
+            payload = record.get("payload")
+            if not isinstance(payload, Mapping):
+                raise ValueError("durable WAL payload is invalid")
+            if payload.get("namespace") != "state":
+                continue
+            if record.get("transition") == self.WAL_TRANSITION:
+                latest = payload.get("state")
+            elif record.get("transition") == self.NAMESPACE_TRANSITION:
+                latest = payload.get("value")
+        if latest is not None:
+            return self._validate_state(latest), version
+        if self.snapshot_path.exists():
+            raise DurableWalIntegrityError(
+                "snapshot exists but the WAL has no state record; refusing unauthenticated snapshot"
+            )
+        return None, version
+
+    def save_if(self, state: Mapping[str, Any], expected_version: int) -> int:
+        """Persist ``state`` only if the committed state version is still
+        ``expected_version``; returns the new version. Raises
+        ``StateVersionConflict`` (no write) otherwise."""
+        if not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0:
+            raise ValueError("expected_version must be a non-negative integer")
+        candidate = self._validate_state(state)
+        self._guard_terminal(candidate)
+
+        def _cas(replay) -> None:
+            actual = self._state_version(replay)
+            if actual != expected_version:
+                raise StateVersionConflict(
+                    f"durable state version conflict: expected {expected_version}, found {actual}")
+
+        self.wal.append_if(
+            transition=self.WAL_TRANSITION,
+            payload={"namespace": "state", "state": candidate},
+            check=_cas,
+        )
+        self._write_snapshot(candidate)
+        return expected_version + 1
+
     def save(self, state: Mapping[str, Any]) -> None:
         candidate = self._validate_state(state)
+        self._guard_terminal(candidate)
         self.wal.append(
             transition=self.WAL_TRANSITION,
             payload={"namespace": "state", "state": candidate},
@@ -72,6 +158,8 @@ class WalStateStore:
         candidate = deepcopy(value)
         if namespace == "state" and not isinstance(candidate, Mapping):
             raise ValueError("state namespace must be a mapping")
+        if namespace == "state":
+            self._guard_terminal(candidate)
         self.wal.append(
             transition=self.NAMESPACE_TRANSITION,
             payload={"namespace": namespace, "value": candidate},
@@ -218,4 +306,4 @@ class WalStateStore:
         return deepcopy(default)
 
 
-__all__ = ["WalStateStore"]
+__all__ = ["StateVersionConflict", "WalStateStore"]

@@ -239,7 +239,9 @@ def _retry(tmp_path, effect, auth, **kw):
                           auth["authorization_id"], **kw)
 
 
-def test_retry_harness_control_resigned_finite_record_accepted(tmp_path):
+def test_retry_harness_control_resigned_finite_record_accepted(tmp_path, monkeypatch):
+    # WS-A: expiry is re-checked at the consume linearization point by the L6 clock.
+    monkeypatch.setattr(ea, "_clock", lambda: T0 + 1)
     effect = _unknown_effect(tmp_path)
     auth = signed_retry_auth(str(tmp_path), effect["effect_id"], ACTOR, 2, "operator:x", "r", now=T0)
     _resign_with(tmp_path, auth, issued_at=T0, expires_at=T0 + 60)

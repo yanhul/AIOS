@@ -41,8 +41,21 @@ def _fake_l6(monkeypatch, calls=None):
             calls.append(("execute", operation_id))
         return {"ok": True, **_l6_ids(contract_id, operation_id, actor)}
 
+    executed = {}
+
+    def tracking_execute(aios_dir, contract_id, permit_id, operation_id, actor, adapter):
+        result = execute(aios_dir, contract_id, permit_id, operation_id, actor, adapter)
+        executed[result["effect_id"]] = {
+            "effect_id": result["effect_id"], "attempt_id": result["attempt_id"], "state": "OBSERVED_SUCCESS",
+            "contract_id": contract_id, "actor": actor, "permit_id": permit_id,
+            "logical_operation_id": operation_id}
+        return result
+
+    # WS-A (D8a): a governed PASS must be backed by validated L6 OBSERVED_SUCCESS
+    # records; the fake L6 serves exactly the effects this test executed.
     monkeypatch.setattr("core.orchestrator.create_effect", create_effect)
-    monkeypatch.setattr("core.orchestrator.execute", execute)
+    monkeypatch.setattr("core.orchestrator.execute", tracking_execute)
+    monkeypatch.setattr("core.orchestrator.read_validated_effect", lambda aios_dir, effect_id: executed.get(effect_id))
 
 
 def make_policy(**overrides):

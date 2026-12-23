@@ -180,7 +180,9 @@ def test_f03_wrong_attempt_rejected(tmp_path):
         _retry(tmp_path, effect, auth, attempt=3)
 
 
-def test_f03_expired_authorization_rejected(tmp_path):
+def test_f03_expired_authorization_rejected(tmp_path, monkeypatch):
+    # WS-A: expiry is re-checked at the consume linearization point by the L6 clock.
+    monkeypatch.setattr(ea, "_clock", lambda: 1_000_005.0)
     effect = _effect(tmp_path)
     _unknown(tmp_path, effect)
     auth = signed_retry_auth(str(tmp_path), effect["effect_id"], ACTOR, 2, "operator:x", "r",
