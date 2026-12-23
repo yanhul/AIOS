@@ -10,7 +10,7 @@ Deployment contract (what makes it an independent principal)
   owned by the service UID, mode 0600. The runtime cannot read the key or
   read/write the state.
 * The socket lives in a directory owned by the service UID that nobody else
-  can write (mode 0750 with group ``aios-anchor-clients``, or 0700). The
+  can write (mode 2750, setgid, group ``aios-anchor-clients``; or 0700). The
   socket is mode 0660 with that group (``--socket-group``), so the runtime may
   connect but cannot replace, rename or delete it.
 * Startup fails closed on any other ownership, mode, symlink or file type, on
@@ -405,7 +405,11 @@ def serve(state_dir: str, socket_path: str, *, auto_enroll: bool = False, socket
     finally:
         os.umask(old)
     if socket_group is not None:
-        os.chown(socket_path, -1, socket_group)
+        # The socket directory should be setgid to the client group (mode
+        # 2750) so the socket inherits it; otherwise the service UID must be
+        # a member of that group to chgrp it.
+        if os.lstat(socket_path).st_gid != socket_group:
+            os.chown(socket_path, -1, socket_group)
         os.chmod(socket_path, 0o660)
     print("ready", flush=True)
     try:
