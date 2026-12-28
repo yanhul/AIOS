@@ -9,7 +9,7 @@ import json
 import pytest
 
 from core.wal_state_store import WalStateStore
-from scripts.run_pcb_eda_schematic_durable import validate_resume_identity
+from tests.legacy_reference.run_pcb_eda_schematic_durable import validate_resume_identity
 
 
 def identity():

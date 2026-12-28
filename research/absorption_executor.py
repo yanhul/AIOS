@@ -3,6 +3,15 @@
 External repositories are evidence sources only. This module never copies or executes external code and never mutates AIOS source/policy/promotion state.
 """
 from __future__ import annotations
+
+# DR-RESET: operational CLI retired before any legacy imports.
+if __name__ == "__main__":
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]))
+    from core.vnext_retirement import blocked as _blocked
+    raise SystemExit(_blocked("research/absorption_executor.py"))
+
 import hashlib,json,os,urllib.parse,urllib.request
 from pathlib import Path
 
@@ -45,7 +54,3 @@ def execute(candidates,*,run_id):
     out=_path("AIOS_ABSORPTION_EXECUTOR_OUT",DEFAULT_OUT)
     out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
     return result
-
-if __name__=="__main__":
-    candidates=_path("AIOS_ABSORPTION_OUT",DEFAULT_CANDIDATES)
-    data=json.loads(candidates.read_text(encoding="utf-8")); execute(data.get("candidates",[]),run_id=os.environ.get("GITHUB_RUN_ID","local"))

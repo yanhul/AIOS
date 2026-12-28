@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_3_workload_conformance as conformance
+from tests.legacy_reference import run_3_workload_conformance as conformance
 
 
 def receipt(status="BLOCKED", reason="physical evidence required before engineering promotion",

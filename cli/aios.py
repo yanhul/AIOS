@@ -146,7 +146,7 @@ def _print_summary(result: dict) -> None:
     if result.get("snapshot_id"):
         print(f"    {result['snapshot_id']} -> {result['snapshot_path']}")
     else:
-        print(f"    (inspect-only; run 'aios snapshot' to persist)")
+        print(f"    (inspect-only advisory; legacy snapshot writing retired)")
 
 
 def main(argv=None) -> int:
@@ -156,12 +156,15 @@ def main(argv=None) -> int:
     p_inspect = sub.add_parser("inspect", help="read-only inspection summary")
     p_inspect.add_argument("project", help="project id, e.g. RX50")
 
-    p_snap = sub.add_parser("snapshot", help="create immutable state snapshot")
+    p_snap = sub.add_parser("snapshot", help="retired legacy snapshot writer (BLOCKED)")
     p_snap.add_argument("project", help="project id, e.g. RX50")
     p_snap.add_argument("--id", dest="snapshot_id", default=None,
                         help="explicit snapshot id (default: auto UTC id)")
 
     args = parser.parse_args(argv)
+    if args.command == "snapshot":
+        from core.vnext_retirement import blocked
+        return blocked("aios.py:snapshot")
     project_dir = _project_path(args.project)
     if not os.path.isdir(project_dir):
         print(f"ERROR: project not found: {args.project}", file=sys.stderr)
@@ -171,9 +174,7 @@ def main(argv=None) -> int:
         if args.command == "inspect":
             result = run_inspect(args.project, project_dir)
             _print_summary(result)
-        elif args.command == "snapshot":
-            result = run_snapshot(args.project, project_dir, args.snapshot_id)
-            _print_summary(result)
+
     except Exception as exc:  # surface clean CLI errors
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

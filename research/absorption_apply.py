@@ -1,5 +1,14 @@
 """Materialize only same-run records with independently revalidated signed lineage."""
 from __future__ import annotations
+
+# DR-RESET: operational CLI retired before any legacy imports.
+if __name__ == "__main__":
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]))
+    from core.vnext_retirement import blocked as _blocked
+    raise SystemExit(_blocked("research/absorption_apply.py"))
+
 import hashlib, json, os, sys
 from pathlib import Path
 
@@ -129,12 +138,3 @@ def absorb(executor, verification, promotion, runtime, *, run_id):
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
-
-
-if __name__ == "__main__":
-    e = json.loads(_path("AIOS_ABSORPTION_EXECUTOR_IN", DEFAULT_EXEC).read_text())
-    v = json.loads(_path("AIOS_ABSORPTION_VERIFY_IN", DEFAULT_VERIFY).read_text())
-    p = json.loads(_path("AIOS_ABSORPTION_PROMO_IN", DEFAULT_PROMO).read_text())
-    r = json.loads(_path("AIOS_ABSORPTION_RUNTIME_IN", DEFAULT_RUNTIME).read_text())
-    result = absorb(e, v, p, r, run_id=os.environ.get("GITHUB_RUN_ID", ""))
-    raise SystemExit(0 if result["overall"] in {"PASS", "PASS_WITH_HOLDS"} else 1)

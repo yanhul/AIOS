@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import ci_repair_run_trusted_tests as trusted_tests
+from tests.legacy_reference import ci_repair_run_trusted_tests as trusted_tests
 
 
 def init_repo(root: Path) -> str:

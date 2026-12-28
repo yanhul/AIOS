@@ -1,0 +1,2 @@
+# Reference-runtime direct dependency; full hashed production lock is B5.
+cryptography==51.0.1

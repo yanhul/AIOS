@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts import ci_repair_propose as propose
+from tests.legacy_reference import ci_repair_propose as propose
 
 
 def test_referenced_source_paths_extracts_traceback_and_pytest_forms():

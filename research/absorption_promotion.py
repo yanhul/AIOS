@@ -1,5 +1,14 @@
 """Fail-closed promotion requiring authenticated evidence and same-run artifact integrity."""
 from __future__ import annotations
+
+# DR-RESET: operational CLI retired before any legacy imports.
+if __name__ == "__main__":
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]))
+    from core.vnext_retirement import blocked as _blocked
+    raise SystemExit(_blocked("research/absorption_promotion.py"))
+
 import hashlib, json, os, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,11 +126,3 @@ def promote(data: dict, runtime: dict | None = None, *, run_id: str | None = Non
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
-
-
-if __name__ == "__main__":
-    verification = json.loads(_path("AIOS_ABSORPTION_VERIFY_OUT", DEFAULT_INPUT).read_text())
-    runtime_path = _path("AIOS_ABSORPTION_RUNTIME_IN", DEFAULT_RUNTIME)
-    runtime = json.loads(runtime_path.read_text()) if runtime_path.exists() else {}
-    result = promote(verification, runtime, run_id=os.environ.get("GITHUB_RUN_ID", ""))
-    raise SystemExit(0 if result["overall"] in {"PASS", "PASS_WITH_HOLDS"} else 1)

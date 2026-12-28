@@ -11,136 +11,27 @@ permissions:
   contents: read
 
 jobs:
-  durable-crash-recovery:
+  vnext-model-free:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Product E2E Python dependencies
-        run: python -m pip install --disable-pip-version-check PyYAML
-      - name: Run durable crash/recovery conformance
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
+      - name: Require actual vNext fixture and migration regressions
         run: |
-          PYTHONPATH="$PWD" python scripts/product_e2e_durable_crash_recovery.py
-      - name: Publish crash/recovery evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: aios-durable-crash-recovery-${{ github.run_id }}
-          path: artifacts/conformance/durable-crash-recovery.json
-          if-no-files-found: error
-          retention-days: 3
-      - name: Require durable crash/recovery conformance
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          result = json.loads(Path("artifacts/conformance/durable-crash-recovery.json").read_text())
-          assert result["status"] == "PASS", result
-          assert result["durable_state_before_resume"] == "DISPATCHED", result
-          assert result["resume_state"] == "OBSERVED_SUCCESS", result
-          assert result["same_attempt_identity"] is True, result
-          assert result["duplicate_retry"] is False, result
-          assert result["evidence_refs"] and result["verification_refs"], result
-          print(json.dumps({"DURABLE_CRASH_RECOVERY_PASS": True}, sort_keys=True))
-          PY
-
-  product-e2e:
+          python -m pytest -q tests/dr_reset tests/test_central_workload_runner.py tests/test_workload_receipt_durability.py
+          python -m scripts.dr_reset_reference_demo
+  registered-domain-qualification:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install Product E2E Python dependencies
-        run: python -m pip install --disable-pip-version-check PyYAML
-
-      - name: Checkout registered workloads
+      - name: Report unmigrated registered capabilities
         run: |
-          git clone --depth 1 --no-checkout https://github.com/yanhul/try.git "$RUNNER_TEMP/try"
-          # Pin the registered TRY workload to the reviewed immutable main SHA.
-          # Update this pin only after the new TRY revision passes its own strict gates.
-          TRY_AUTHORITY_SHA="c667122241aa2574fa274c9c7035dd6c7cdecd06"
-          git -C "$RUNNER_TEMP/try" fetch --depth 1 origin "$TRY_AUTHORITY_SHA"
-          git -C "$RUNNER_TEMP/try" checkout --detach "$TRY_AUTHORITY_SHA"
-          test "$(git -C "$RUNNER_TEMP/try" rev-parse HEAD)" = "$TRY_AUTHORITY_SHA"
-          echo "TRY_AUTHORITY_SHA=$TRY_AUTHORITY_SHA"
-          git clone --depth 1 --no-checkout https://github.com/yanhul/android-ai-assistant.git "$RUNNER_TEMP/android-ai-assistant"
-          git -C "$RUNNER_TEMP/android-ai-assistant" fetch --depth 1 origin refs/heads/aios-conformance/android:refs/remotes/origin/aios-conformance/android
-          git -C "$RUNNER_TEMP/android-ai-assistant" checkout --detach refs/remotes/origin/aios-conformance/android
-          test "$(git -C "$RUNNER_TEMP/android-ai-assistant" rev-parse HEAD)" = "56b1bcf7fd2d4cede6e151e981a4b9063a464d28"
-          git clone --depth 1 --no-checkout https://github.com/yanhul/RX50.git "$RUNNER_TEMP/RX50"
-          git -C "$RUNNER_TEMP/RX50" fetch --depth 1 origin refs/heads/aios-conformance/rx50:refs/remotes/origin/aios-conformance/rx50
-          git -C "$RUNNER_TEMP/RX50" checkout --detach refs/remotes/origin/aios-conformance/rx50
-          test "$(git -C "$RUNNER_TEMP/RX50" rev-parse HEAD)" = "040e462ef63bc03fe4d5448a6dbf68dde0e4f6eb"
-      - name: Run live registered-workload conformance
-        run: |
-          python scripts/run_3_workload_conformance.py             --root yanhul/try "$RUNNER_TEMP/try"             --root yanhul/android-ai-assistant "$RUNNER_TEMP/android-ai-assistant"             --root yanhul/RX50 "$RUNNER_TEMP/RX50"
-      - name: Checkout MiniMind capability provider
-        run: |
-          git clone --depth 1 --no-checkout https://github.com/jingyaogong/minimind.git "$RUNNER_TEMP/minimind"
-          git -C "$RUNNER_TEMP/minimind" fetch --depth 1 origin 6fc918beb68a0d8c40452338df6319fe168014ba
-          git -C "$RUNNER_TEMP/minimind" checkout --detach 6fc918beb68a0d8c40452338df6319fe168014ba
-      - name: Check MiniMind capability
-        env:
-          MINIMIND_ROOT: ${{ runner.temp }}/minimind
-          MINIMIND_EXPECTED_REV: 6fc918beb68a0d8c40452338df6319fe168014ba
-        run: python scripts/check_minimind_capability.py --root "$RUNNER_TEMP/minimind"
-      - name: Publish E2E evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: aios-product-e2e-${{ github.run_id }}
-          path: artifacts/conformance/*.json
-          if-no-files-found: error
-          retention-days: 3
-      - name: Require registered workload conformance
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          root = Path("artifacts/conformance")
-          expected = {
-              "yanhul__try.json",
-              "yanhul__android-ai-assistant.json",
-              "yanhul__RX50.json",
-          }
-          files = {p.name for p in root.glob("*.json")}
-          assert files == expected, (files, expected)
-          results = {p.name: json.loads(p.read_text()) for p in root.glob("*.json")}
-          invalid = {}
-          rx50 = results["yanhul__RX50.json"]
-          rx50_blocked_is_valid = (
-              rx50.get("status") == "BLOCKED"
-              and rx50.get("reason") == "physical evidence required before engineering promotion"
-              and {"requirements_coverage", "contradiction_check"}.issubset(
-                  set(rx50.get("verification_refs", []))
-              )
-              and "physical_evidence" not in rx50.get("verification_refs", [])
-          )
-          for name, obj in results.items():
-              if name == "yanhul__RX50.json":
-                  rx50_pass_is_valid = (
-                      obj.get("status") == "PASS"
-                      and "physical_evidence" in obj.get("evidence_refs", [])
-                      and "physical_evidence" in obj.get("verification_refs", [])
-                  )
-                  if rx50_blocked_is_valid or rx50_pass_is_valid:
-                      continue
-                  invalid[name] = obj.get("status")
-                  continue
-              if obj.get("status") == "PASS":
-                  continue
-              invalid[name] = obj.get("status")
-          assert not invalid, f"unexpected product conformance outcomes: {invalid}"
-          missing_evidence = {
-              name: obj.get("status") for name, obj in results.items()
-              if not obj.get("evidence_refs") or not obj.get("verification_refs")
-          }
-          assert not missing_evidence, f"product result missing evidence/verification: {missing_evidence}"
-          summary = {name: obj["status"] for name, obj in sorted(results.items())}
-          print(json.dumps({"REGISTERED_WORKLOAD_CONFORMANCE_PASS": summary}, sort_keys=True))
-          PY
+          echo 'BLOCKED: TRY/Android/RX50 live workloads require qualified signed vNext adapters'
+          echo 'Fixture conformance is not registered-workload conformance'
+          exit 2

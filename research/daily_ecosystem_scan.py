@@ -4,6 +4,15 @@ Discovery is advisory. It emits source-backed records only; it never mutates
 AIOS policy, source workloads, or promotion state.
 """
 from __future__ import annotations
+
+# DR-RESET: operational CLI retired before any legacy imports.
+if __name__ == "__main__":
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]))
+    from core.vnext_retirement import blocked as _blocked
+    raise SystemExit(_blocked("research/daily_ecosystem_scan.py"))
+
 import hashlib, json, os, urllib.parse, urllib.request
 from pathlib import Path
 
@@ -51,6 +60,3 @@ def scan() -> dict:
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(result, indent=2, sort_keys=True)+"\n", encoding="utf-8")
     return result
-
-if __name__ == "__main__":
-    scan()

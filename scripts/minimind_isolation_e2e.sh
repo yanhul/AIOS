@@ -29,6 +29,9 @@ rm -rf "$LOGS"; mkdir -p "$LOGS"; chmod 0777 "$LOGS"
 rm -rf "$BASE" "$NEG"
 install -d -o root -g root -m 0755 "$BASE" "$BASE/lib" "$BASE/bin" "$BASE/etc" "$NEG"
 cp -r "$SRC/adapters" "$SRC/core" "$BASE/lib/"
+# This existing dedicated-UID CI test exercises the immutable *historical*
+# signer fixture, not the retired operational MiniMind entrypoint.
+install -o root -g root -m 0644 "$SRC/tests/legacy_reference/minimind_workload_entry.py" "$BASE/lib/adapters/minimind/workload_entry.py"
 [ -d "$SRC/contracts" ] && cp -r "$SRC/contracts" "$BASE/lib/"
 find "$BASE/lib" -name __pycache__ -prune -exec rm -rf {} +
 chown -R root:root "$BASE/lib"; chmod -R go-w,a+rX "$BASE/lib"

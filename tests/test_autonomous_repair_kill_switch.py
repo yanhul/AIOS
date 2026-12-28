@@ -17,7 +17,7 @@ def _names(value):
 
 def test_autonomous_repair_entrypoint_is_hard_disabled():
     workflow = yaml.safe_load(
-        (ROOT / ".github/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
+        (ROOT / "tests/legacy_reference/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
     )
     jobs = workflow["jobs"]
     # Do not let workflow_run or workflow_dispatch reach TRY while the independent
@@ -27,7 +27,7 @@ def test_autonomous_repair_entrypoint_is_hard_disabled():
 
 def test_every_autonomous_repair_job_is_downstream_of_disabled_entrypoint():
     workflow = yaml.safe_load(
-        (ROOT / ".github/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
+        (ROOT / "tests/legacy_reference/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
     )
     jobs = workflow["jobs"]
     assert "propose1" in jobs

@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_repair_trigger_is_enabled_for_same_repo_main_prs_only():
-    workflow = (ROOT / ".github/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / "tests/legacy_reference/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
     assert "workflow_run:" in workflow
     assert "      - CI" in workflow
     assert "      - G4A CI" in workflow
@@ -23,8 +23,8 @@ def test_repair_trigger_is_enabled_for_same_repo_main_prs_only():
 
 
 def test_autonomous_repair_publishes_its_exact_candidate_branch():
-    workflow = (ROOT / ".github/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
-    publisher = (ROOT / "scripts/ci_repair_publish.py").read_text(encoding="utf-8")
+    workflow = (ROOT / "tests/legacy_reference/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
+    publisher = (ROOT / "tests/legacy_reference/ci_repair_publish.py").read_text(encoding="utf-8")
     block = workflow.split("      - name: Push verified candidate branch", 1)[1]
     assert 'branch="$(git branch --show-current)"' in block
     assert 'branch="$SOURCE_BRANCH"' not in block
@@ -35,7 +35,7 @@ def test_autonomous_repair_publishes_its_exact_candidate_branch():
 
 
 def test_each_repair_iteration_restarts_ci_and_remains_reviewable():
-    workflow = (ROOT / ".github/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / "tests/legacy_reference/workflows/ci-autonomous-repair.yml").read_text(encoding="utf-8")
     block = workflow.split("      - name: Push verified candidate branch", 1)[1]
     assert 'gh workflow run CI --repo' in block
     assert 'gh workflow run "G4A CI" --repo' in block

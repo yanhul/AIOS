@@ -366,7 +366,7 @@ sandbox = pytest.mark.skipif(
 def _runner_repo(tmp_path, monkeypatch, test_body, patch):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from scripts.ci_repair_run_trusted_tests import main  # noqa: F401 - import check
+    from tests.legacy_reference.ci_repair_run_trusted_tests import main  # noqa: F401 - import check
     root = tmp_path / "work"
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -402,7 +402,7 @@ def _runner_repo(tmp_path, monkeypatch, test_body, patch):
 
 
 def _run_main(root):
-    from scripts import ci_repair_run_trusted_tests as runner
+    from tests.legacy_reference import ci_repair_run_trusted_tests as runner
     assert runner.main() == 0
     return json.loads((root / "repair-test-result.json").read_text(encoding="utf-8"))
 

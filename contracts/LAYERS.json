@@ -31,7 +31,8 @@
       "core.vnext_oracle_contract",
       "core.vnext_oracle",
       "core.vnext_migration",
-      "core.vnext_memory"
+      "core.vnext_memory",
+      "core.vnext_retirement"
     ],
     "5": [
       "core.mutation",

@@ -202,3 +202,20 @@ def test_confirmed_memory_from_actual_cooperative_receiver(tmp_path):
     m=call(h,"owner","memory-promote",b)
     assert read(h,m)["classification"]=="CONFIRMED_EVIDENCE"
     assert m["authority"]=="NONE"
+
+
+def test_exact_legacy_assignment_result_review_roundtrips_without_promotion(tmp_path):
+    h=Harness(tmp_path,anchored=True)
+    raw=("ĐỀ BÀI GỐC – sửa đúng file, không push.\r\n"
+         "  Result: PASS claimed by writer, not authority.\r\n"
+         "Reviewer: chưa kiểm chứng\t; preserve exact spacing.\n").encode()
+    b={"store":h.ledger.store_id,"tenant":"tenant","project":"project","source":"exact-agent-handoff",
+       "raw_sha256":sha(raw),"raw":base64.b64encode(raw).decode()}
+    record=call(h,"owner","legacy-history",b)
+    recovered=call(h,"owner","legacy-history-read",{"store":h.ledger.store_id,"history_id":record["history_id"]})
+    assert base64.b64decode(recovered["raw"])==raw
+    assert recovered["classification"]=="ADVISORY_UNVERIFIED" and recovered["authority"]=="NONE"
+    oversized=b"x"*(24*1024+1)
+    with pytest.raises(Denied,match="bound"):
+        call(h,"owner","legacy-history",{**b,"raw_sha256":sha(oversized),"raw":base64.b64encode(oversized).decode()})
+    assert count(h,"LEGACY_HISTORY_IMPORTED")==1 and count(h,"MEMORY_CONFIRMED")==0

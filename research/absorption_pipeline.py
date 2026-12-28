@@ -1,5 +1,14 @@
 """Governed research -> adaptation -> verification intake."""
 from __future__ import annotations
+
+# DR-RESET: operational CLI retired before any legacy imports.
+if __name__ == "__main__":
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]))
+    from core.vnext_retirement import blocked as _blocked
+    raise SystemExit(_blocked("research/absorption_pipeline.py"))
+
 import hashlib,json,os
 from pathlib import Path
 DEFAULT_SCAN=Path("research/artifacts/daily-scan.json")
@@ -29,6 +38,3 @@ def verify(candidates, *, run_id=None):
  result={"schema_version":2,"kind":"AIOS_ABSORPTION_VERIFICATION","records":rs}
  out=_path("AIOS_ABSORPTION_VERIFY",DEFAULT_VERIFY)
  out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(result,indent=2,sort_keys=True)+"\n"); return result
-if __name__=="__main__":
- scan=_path("AIOS_RESEARCH_SCAN",DEFAULT_SCAN)
- verify(build(json.loads(scan.read_text(encoding="utf-8")))["candidates"])

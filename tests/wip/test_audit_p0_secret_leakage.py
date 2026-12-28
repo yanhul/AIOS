@@ -263,12 +263,12 @@ def test_retired_legacy_runners_have_no_spawn_or_authority_import(relative):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(("relative", "spawn_count"), [
-    ("scripts/ci_repair_apply.py", 1),
-    ("scripts/ci_repair_apply_attempt.py", 1),
-    ("scripts/ci_repair_propose.py", 3),
-    ("scripts/ci_repair_publish.py", 1),
+    ("tests/legacy_reference/ci_repair_apply.py", 1),
+    ("tests/legacy_reference/ci_repair_apply_attempt.py", 1),
+    ("tests/legacy_reference/ci_repair_propose.py", 3),
+    ("tests/legacy_reference/ci_repair_publish.py", 1),
     ("scripts/test_audit_gate.py", 1),
-    ("scripts/run_pcb_eda_schematic_durable.py", 2),
+    ("tests/legacy_reference/run_pcb_eda_schematic_durable.py", 2),
     ("scripts/product_e2e_durable_crash_recovery.py", 1),
 ])
 def test_internal_subprocesses_use_scrubbed_environment(relative, spawn_count):

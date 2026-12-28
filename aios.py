@@ -2,7 +2,7 @@
 
 Usage:
     python aios.py inspect RX50
-    python aios.py snapshot RX50 [--id SNAP-...]
+    python aios.py snapshot RX50  # retired legacy writer; BLOCKED
 """
 
 import os

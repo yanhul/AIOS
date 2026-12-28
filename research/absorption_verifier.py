@@ -4,6 +4,15 @@ Verification is current-run only. Trusted evidence attestations bind the
 source, collected-evidence, and independent-test digests into one record.
 """
 from __future__ import annotations
+
+# DR-RESET: operational CLI retired before any legacy imports.
+if __name__ == "__main__":
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0,str(_Path(__file__).resolve().parents[1]))
+    from core.vnext_retirement import blocked as _blocked
+    raise SystemExit(_blocked("research/absorption_verifier.py"))
+
 import hashlib, json, os, re, subprocess, sys
 from core.process_env import child_process_environment
 from pathlib import Path
@@ -139,11 +148,3 @@ def verify(data: dict, *, run_id: str, tests_passed: bool = False,
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
-
-
-if __name__ == "__main__":
-    data = json.loads(_path("AIOS_ABSORPTION_EXECUTOR_OUT", DEFAULT_INPUT).read_text(encoding="utf-8"))
-    current_run = os.environ.get("GITHUB_RUN_ID", "")
-    tests_passed, test_digest = run_independent_tests()
-    result = verify(data, run_id=current_run, tests_passed=tests_passed, test_digest=test_digest)
-    raise SystemExit(0 if result["overall"] == "PASS" else 1)

@@ -2,6 +2,15 @@
 """Thin AIOS adapter for the reusable Altium Audit Kit."""
 from __future__ import annotations
 
+# Unmigrated engineering adapter; direct CLI cannot dispatch an effect.
+if __name__ == "__main__":
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0,str(_Path(__file__).resolve().parents[2]))
+    from core.vnext_retirement import blocked as _blocked
+    raise SystemExit(_blocked("adapters/pcb_eda/adapter.py"))
+
+
 import argparse
 import errno
 import json
@@ -326,7 +335,3 @@ def main() -> int:
         }
         print(json.dumps(result, sort_keys=True, separators=(",", ":")))
         return 3
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

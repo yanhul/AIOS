@@ -287,7 +287,7 @@ def test_cross_process_sign_then_verify_and_runtime_cannot_sign(tmp_path, monkey
     aios = tmp_path / "aios"; aios.mkdir()
     c, p = _authority_dir(str(aios))  # permit recorded unattested
     key_file = tmp_path / "authority-signing.pem"
-    script = str(ROOT / "scripts" / "aios_authority_signer.py")
+    script = str(ROOT / "tests" / "legacy_reference" / "aios_authority_signer.py")
     gen = subprocess.run([sys.executable, script, "keygen", "--out", str(key_file)], env=_env(),
                          capture_output=True, text=True, check=True)
     entry = json.loads(gen.stdout)
@@ -321,7 +321,7 @@ def test_cross_process_sign_then_verify_and_runtime_cannot_sign(tmp_path, monkey
 
 
 def test_signer_cli_fails_closed_without_key(tmp_path):
-    out = subprocess.run([sys.executable, str(ROOT / "scripts" / "aios_authority_signer.py"), "sign",
+    out = subprocess.run([sys.executable, str(ROOT / "tests" / "legacy_reference" / "aios_authority_signer.py"), "sign",
                           "--aios-dir", str(tmp_path), "--permit-id", "PT-x"], env=_env(),
                          capture_output=True, text=True)
     assert out.returncode == 2 and "BLOCKED" in out.stderr
@@ -334,7 +334,7 @@ def test_migrate_reissues_legacy_attestations(tmp_path, monkeypatch):
     path = _att_path(str(aios), p); path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"algorithm": "HMAC-SHA256", "permit_id": p["permit_id"]}))
     key_file = tmp_path / "k.pem"
-    script = str(ROOT / "scripts" / "aios_authority_signer.py")
+    script = str(ROOT / "tests" / "legacy_reference" / "aios_authority_signer.py")
     subprocess.run([sys.executable, script, "keygen", "--out", str(key_file)], env=_env(), check=True,
                    capture_output=True)
     out = subprocess.run([sys.executable, script, "migrate", "--aios-dir", str(aios)],
