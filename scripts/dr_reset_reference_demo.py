@@ -32,7 +32,7 @@ def main():
         contract = dict(version=VERSION, store=ledger.store_id, owner="owner", tenant="demo", project="fixture",
                         mission="demo", node="one", worker="worker", issuer="issuer",
                         capability=CAPABILITY, manifest=MANIFEST, policy=POLICY,
-                        target="local-counter", receiver="local", receiver_instance=None, action="increment", source=digest("demo"), oracle_suite=None, oracle_runner=None,
+                        target="local-counter", receiver="local", receiver_instance=None, action="increment", source=digest("demo"), proposal_input=None, oracle_suite=None, oracle_runner=None,
                         cost_usd=0, max_attempts=1, expires=200)
         permit = dict(id="demo-permit", contract=digest(contract), worker="worker",
                       issuer_epoch=1, permit_epoch=1, expires=180)

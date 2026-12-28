@@ -17,11 +17,11 @@ from core.vnext_ledger import Ledger
 
 
 class Harness:
-    def __init__(self, tmp_path, anchored=False, cooperative=False, artifact=None):
+    def __init__(self, tmp_path, anchored=False, cooperative=False, artifact=None, timon=False):
         self.path = tmp_path / "ledger.sqlite"
         self.keys = {n: Ed25519PrivateKey.generate() for n in
                      ("owner", "issuer", "worker", "other_worker", "broker", "oracle", "witness")}
-        if cooperative:
+        if cooperative or timon:
             self.keys["receiver"]=Ed25519PrivateKey.generate()
         self.principals = {n: Principal("worker" if n == "other_worker" else n,
                                        k.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
@@ -43,7 +43,7 @@ class Harness:
         self.contract = dict(version=VERSION, store=self.ledger.store_id, owner="owner", tenant="tenant", project="project",
                              mission="mission", node="one", worker="worker", issuer="issuer",
                              capability=CAPABILITY, manifest=MANIFEST, policy=POLICY,
-                             target="counter", receiver="local", receiver_instance=None, action="increment", source="a"*64, oracle_suite=None, oracle_runner=None,
+                             target="counter", receiver="local", receiver_instance=None, action="increment", source="a"*64, proposal_input=None, oracle_suite=None, oracle_runner=None,
                              cost_usd=0, max_attempts=1, expires=200)
         if cooperative:
             from core.vnext_authority import COOPERATIVE_CAPABILITY,COOPERATIVE_MANIFEST
@@ -52,6 +52,15 @@ class Harness:
                                           self.keys["receiver"],provision=True)
             self.contract.update(capability=COOPERATIVE_CAPABILITY,manifest=COOPERATIVE_MANIFEST,
                                  receiver="receiver",receiver_instance=self.receiver.instance)
+        if timon:
+            from core.vnext_authority import TIMON_CAPABILITY,TIMON_MANIFEST
+            from core.vnext_timon_stage import TimonProposalReceiver,BEFORE
+            from core.vnext_oracle_contract import artifact_tree
+            self.receiver=TimonProposalReceiver(self.kernel,tmp_path/"receiver.sqlite","receiver",
+                                                 self.keys["receiver"],provision=True)
+            self.contract.update(capability=TIMON_CAPABILITY,manifest=TIMON_MANIFEST,
+                receiver="receiver",receiver_instance=self.receiver.instance,target="candidate.py",
+                action="propose",proposal_input=artifact_tree(BEFORE))
         if artifact is not None:
             self.contract.update(source=artifact["tree"],oracle_suite=artifact["suite"],oracle_runner=artifact["runner"])
         self.cd = self.kernel.register(self.sign("owner","contract",self.contract))

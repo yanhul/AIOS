@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AIOS DR-RESET B2 reference request",
+  "title": "AIOS DR-RESET B3 reference request",
   "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes.",
   "$defs": {
     "contract": {
@@ -28,7 +28,8 @@
         "oracle_runner",
         "cost_usd",
         "max_attempts",
-        "expires"
+        "expires",
+        "proposal_input"
       ],
       "properties": {
         "owner": {
@@ -77,17 +78,19 @@
         "capability": {
           "enum": [
             "fixture.counter",
-            "fixture.cooperative-counter"
+            "fixture.cooperative-counter",
+            "fixture.timon-proposal"
           ]
         },
         "manifest": {
           "enum": [
             "818793a0790437d10a0884b87ddcdfcb706aba661fc3e9b9d0a53d6d56ecaf8e",
-            "c7258194cfb1dd4c6737d1dfd13c4e6e8845fec4e2f50f40783fe181166053cb"
+            "c7258194cfb1dd4c6737d1dfd13c4e6e8845fec4e2f50f40783fe181166053cb",
+            "d77598f249b939910400e0751514399a10c7770d48d8a6d39594e2e691e03370"
           ]
         },
         "policy": {
-          "const": "367b2baa9c2131cdbdb03e7911930c26f67670d652ae1571034428de529e5002"
+          "const": "5212bfd518077583f3fbef419494e869759d28f40f6928e77219dab9be54491f"
         },
         "receiver_instance": {
           "oneOf": [
@@ -101,7 +104,10 @@
           ]
         },
         "action": {
-          "const": "increment"
+          "enum": [
+            "increment",
+            "propose"
+          ]
         },
         "source": {
           "type": "string",
@@ -139,6 +145,17 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "proposal_input": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -260,46 +277,147 @@
       }
     },
     "receipt": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "store",
-        "effect",
-        "operation",
-        "submission",
-        "evidence",
-        "receiver_instance",
-        "outcome"
-      ],
-      "properties": {
-        "store": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "store",
+            "effect",
+            "operation",
+            "submission",
+            "evidence",
+            "receiver_instance",
+            "outcome"
+          ],
+          "properties": {
+            "store": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "effect": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "operation": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "submission": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "evidence": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "receiver_instance": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "outcome": {
+              "const": "OBSERVED_SUCCESS"
+            }
+          }
         },
-        "effect": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "operation": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "submission": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "evidence": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "receiver_instance": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "outcome": {
-          "const": "OBSERVED_SUCCESS"
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "store",
+            "effect",
+            "operation",
+            "submission",
+            "evidence",
+            "receiver_instance",
+            "outcome",
+            "proposal"
+          ],
+          "properties": {
+            "store": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "effect": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "operation": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "submission": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "evidence": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "receiver_instance": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "outcome": {
+              "const": "OBSERVED_SUCCESS"
+            },
+            "proposal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mission",
+                "input_tree",
+                "candidate_tree",
+                "route",
+                "route_digest",
+                "result_digest",
+                "base_commit",
+                "total_cost_usd",
+                "free_only",
+                "turn_complete"
+              ],
+              "properties": {
+                "mission": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f-]{36}$"
+                },
+                "input_tree": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "candidate_tree": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "route": {
+                  "const": "opencode/deepseek-v4.1-flash-free"
+                },
+                "route_digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "result_digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "base_commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "total_cost_usd": {
+                  "const": 0
+                },
+                "free_only": {
+                  "const": true
+                },
+                "turn_complete": {
+                  "const": true
+                }
+              }
+            }
+          }
         }
-      }
+      ]
     },
     "revoke": {
       "type": "object",

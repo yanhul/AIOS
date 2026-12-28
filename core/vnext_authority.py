@@ -22,7 +22,9 @@ CAPABILITY = "fixture.counter"
 MANIFEST = hashlib.sha256(b"aios.dr-reset.v2:fixture.counter:transactional:zero-cost").hexdigest()
 COOPERATIVE_CAPABILITY = "fixture.cooperative-counter"
 COOPERATIVE_MANIFEST = hashlib.sha256(b"aios.dr-reset.v2:fixture.cooperative-counter:receiver-fenced:zero-cost").hexdigest()
-POLICY = hashlib.sha256(b"B2:only two synthetic counter fixtures; one attempt; zero USD; no retries").hexdigest()
+TIMON_CAPABILITY = "fixture.timon-proposal"
+TIMON_MANIFEST = hashlib.sha256(b"aios.dr-reset.v2:timon:0a18594:opencode/deepseek-v4.1-flash-free:proposal-only").hexdigest()
+POLICY = hashlib.sha256(b"B3:synthetic counters and staged Timon proposal only; one attempt; zero USD; no retries").hexdigest()
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -210,7 +212,7 @@ class Kernel:
 
     def register(self, envelope):
         owner, contract, signed_contract = self._signed(envelope, "owner", "contract")
-        exact(contract, "version store owner tenant project mission node worker issuer capability manifest policy receiver receiver_instance target action source oracle_suite oracle_runner cost_usd max_attempts expires")
+        exact(contract, "version store owner tenant project mission node worker issuer capability manifest policy receiver receiver_instance target action source proposal_input oracle_suite oracle_runner cost_usd max_attempts expires")
         if contract["owner"] != owner or contract["version"] != VERSION or contract["store"] != self.ledger.store_id:
             raise Denied("contract identity")
         for key in ("tenant", "project", "mission", "node", "worker", "issuer", "receiver", "target"):
@@ -221,17 +223,24 @@ class Kernel:
             raise Denied("incomplete oracle binding")
         if contract["oracle_suite"] is not None:
             hex_digest(contract["oracle_suite"]);hex_digest(contract["oracle_runner"])
-            if contract["capability"]!=COOPERATIVE_CAPABILITY:
+            if contract["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY):
                 raise Denied("artifact oracle requires cooperative fixture")
         for key in ("cost_usd", "max_attempts", "expires"):
             integer(contract[key])
-        if (contract["policy"],contract["action"],contract["cost_usd"],contract["max_attempts"]) != (POLICY,"increment",0,1):
-            raise Denied("unsupported policy / budget / action")
+        if (contract["policy"],contract["cost_usd"],contract["max_attempts"]) != (POLICY,0,1):
+            raise Denied("unsupported policy / budget")
+        if contract["capability"]==TIMON_CAPABILITY:
+            if contract["action"]!="propose" or contract["target"]!="candidate.py" or contract["oracle_suite"] is None:
+                raise Denied("Timon is a bounded synthetic proposal only")
+            hex_digest(contract["proposal_input"])
+        elif contract["action"]!="increment" or contract["proposal_input"] is not None:
+            raise Denied("unsupported action")
         if contract["capability"] == CAPABILITY:
             if contract["manifest"]!=MANIFEST or contract["receiver"]!="local" or contract["receiver_instance"] is not None:
                 raise Denied("unsupported local fixture manifest/receiver")
-        elif contract["capability"] == COOPERATIVE_CAPABILITY:
-            if self.anchor is None or contract["manifest"]!=COOPERATIVE_MANIFEST or self.principals.get(
+        elif contract["capability"] in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY):
+            manifest=COOPERATIVE_MANIFEST if contract["capability"]==COOPERATIVE_CAPABILITY else TIMON_MANIFEST
+            if self.anchor is None or contract["manifest"]!=manifest or self.principals.get(
                     contract["receiver"],Principal("",b"")).role!="receiver":
                 raise Denied("cooperative fixture requires anchored registered receiver")
             hex_digest(contract["receiver_instance"])
@@ -456,7 +465,7 @@ class Kernel:
             if row is None:
                 raise Denied("unknown effect")
             c=self._load(db,row["contract"])
-            if c["capability"]!=COOPERATIVE_CAPABILITY or self.anchor is None:
+            if c["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY) or self.anchor is None:
                 raise Denied("wrong cooperative capability")
             if row["state"]!="CLAIMED":
                 # No new submission grant on resume/duplicate/lost response.
@@ -469,8 +478,10 @@ class Kernel:
                 submission={"version":VERSION,"store":self.ledger.store_id,"effect":effect,
                             "contract":row["contract"],"permit":p["id"],"permit_digest":digest(p),
                             "issuer":c["issuer"],"receiver":c["receiver"],"receiver_instance":c["receiver_instance"],"broker":broker,
-                            "target":c["target"],"capability":COOPERATIVE_CAPABILITY,
-                            "manifest":COOPERATIVE_MANIFEST,"attempt":1,"cost_usd":0}
+                            "target":c["target"],"capability":c["capability"],
+                            "manifest":c["manifest"],"attempt":1,"cost_usd":0}
+                if c["capability"]==TIMON_CAPABILITY:
+                    submission.update(proposal_input=c["proposal_input"],source=c["source"])
                 submission["operation"]=digest(submission)
                 self._proof(db,effect,"submit",proof)
                 db.execute("UPDATE effects SET state='SUBMITTING',submission=? WHERE id=?",
@@ -479,8 +490,17 @@ class Kernel:
                 return {"state":"SUBMITTING","submission":submission}
         raise denial
 
-    @contextmanager
     def cooperative_receiver_gate(self,envelope,receiver,instance):
+        return self._receiver_gate(envelope,receiver,instance,COOPERATIVE_CAPABILITY)
+
+    def stage_proposal_gate(self,envelope,receiver,instance):
+        # Local authorization at CLI launch only. Timon does not provide a
+        # cooperative AIOS epoch fence at actual remote model acceptance.
+        # The capability is explicitly restricted to a synthetic proposal.
+        return self._receiver_gate(envelope,receiver,instance,TIMON_CAPABILITY)
+
+    @contextmanager
+    def _receiver_gate(self,envelope,receiver,instance,capability):
         """Synthetic same-host cooperative receiver admission, not an Internet API.
 
         Freeze the exact authoritative submission, freshly recheck W, and hold
@@ -501,7 +521,7 @@ class Kernel:
                 c=self._load(db,row["contract"])
                 submission=json.loads(row["submission"])
                 if (c["capability"],c["receiver"],c["receiver_instance"],submission["operation"],submission["broker"])!=(
-                        COOPERATIVE_CAPABILITY,receiver,instance,request["operation"],broker):
+                        capability,receiver,instance,request["operation"],broker):
                     raise Denied("receiver submission binding")
                 p=json.loads(db.execute("SELECT body FROM permits WHERE id=?",(row["permit"],)).fetchone()["body"])
                 deadlines=[]
@@ -543,7 +563,8 @@ class Kernel:
 
     def receive_cooperative(self,envelope):
         receiver,receipt,signed=self._signed(envelope,"receiver","receipt")
-        exact(receipt,"store effect operation submission evidence outcome receiver_instance")
+        exact(receipt,"store effect operation submission evidence outcome receiver_instance proposal"
+              if "proposal" in receipt else "store effect operation submission evidence outcome receiver_instance")
         for key in ("store","effect","operation","submission","evidence","receiver_instance"):
             hex_digest(receipt[key])
         if receipt["outcome"]!="OBSERVED_SUCCESS":
@@ -553,9 +574,27 @@ class Kernel:
             if row is None or row["submission"] is None:
                 raise Denied("no prior submission")
             sub=json.loads(row["submission"])
+            facts={"operation":sub["operation"],"submission":sub}
+            if sub["capability"]==TIMON_CAPABILITY:
+                proof=receipt.get("proposal")
+                exact(proof,"mission input_tree candidate_tree route route_digest result_digest base_commit total_cost_usd free_only turn_complete")
+                identifier(proof["mission"])
+                for key in ("input_tree","candidate_tree","route_digest","result_digest"):
+                    hex_digest(proof[key])
+                if (proof["input_tree"],proof["candidate_tree"],proof["route"],proof["total_cost_usd"],
+                    proof["free_only"],proof["turn_complete"])!=(sub["proposal_input"],sub["source"],
+                        "opencode/deepseek-v4.1-flash-free",0,True,True):
+                    raise Denied("Timon proposal evidence mismatch")
+                if type(proof["total_cost_usd"]) is not int or proof["free_only"] is not True or proof["turn_complete"] is not True:
+                    raise Denied("unverified free route")
+                if type(proof["base_commit"]) is not str or not re.fullmatch("[0-9a-f]{40}",proof["base_commit"]):
+                    raise Denied("invalid fixture baseline")
+                facts["proposal"]=proof
+            elif "proposal" in receipt:
+                raise Denied("unexpected proposal receipt")
             if (receipt["store"],receipt["operation"],receipt["submission"],receiver,receipt["receiver_instance"],receipt["evidence"])!=(
                     self.ledger.store_id,sub["operation"],digest(sub),sub["receiver"],sub["receiver_instance"],
-                    digest({"operation":sub["operation"],"submission":sub})):
+                    digest(facts)):
                 raise Denied("receiver receipt binding")
             if self.anchor is None or not self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],
                     receiver,sub["receiver_instance"],digest(sub)):

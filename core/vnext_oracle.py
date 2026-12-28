@@ -36,17 +36,27 @@ class ArtifactOracle:
         self._receiver=receiver
         self._receiver_key=Ed25519PublicKey.from_public_bytes(receiver_key)
 
-    def _observe_receiver(self,effect,operation):
+    def _observe_receiver(self,effect,operation,data):
         """Independent read-only fixture evidence, never use a caller PASS."""
         with sqlite3.connect(self._receiver_db.as_uri()+"?mode=ro",uri=True) as db:
             row=db.execute("SELECT submission,receipt FROM applied WHERE operation=?",(operation,)).fetchone()
+            actual_artifact=None
+            if row is not None and "proposal" in json.loads(row[1])["body"]:
+                actual_artifact=db.execute("SELECT data,proof FROM proposal_artifacts WHERE operation=?",(operation,)).fetchone()
         if row is None:
             raise ValueError("receiver evidence missing")
         sub,receipt=map(json.loads,row)
         if (sub["effect"],sub["operation"],sub["receiver"])!=(effect,operation,self._receiver):
             raise ValueError("receiver evidence identity")
         body=receipt["body"]
-        evidence=hash_json({"operation":operation,"submission":sub})
+        facts={"operation":operation,"submission":sub}
+        if "proposal" in body:
+            if actual_artifact is None or actual_artifact[0]!=data or json.loads(actual_artifact[1])!=body["proposal"]:
+                raise ValueError("actual proposal artifact mismatch")
+            if artifact_tree(data)!=body["proposal"]["candidate_tree"]:
+                raise ValueError("proposal tree mismatch")
+            facts["proposal"]=body["proposal"]
+        evidence=hash_json(facts)
         if (receipt["signer"],receipt["kind"],body["store"],body["effect"],body["operation"],
             body["submission"],body["receiver_instance"],body["evidence"],body["outcome"])!=(
                 self._receiver,"receipt",sub["store"],effect,operation,hash_json(sub),sub["receiver_instance"],evidence,"OBSERVED_SUCCESS"):
@@ -63,7 +73,7 @@ class ArtifactOracle:
             raise ValueError("unregistered or mismatched exact artifact tree")
         if runner_manifest()!=self._runner:
             raise ValueError("runner identity changed")
-        receipt,evidence=self._observe_receiver(effect,operation)
+        receipt,evidence=self._observe_receiver(effect,operation,data)
         results=[]
         # The registered fixtures are known, bounded, synthetic source only;
         # never extend the allowlist from a candidate-supplied manifest.
@@ -86,7 +96,7 @@ class ArtifactOracle:
                 if artifact_tree(candidate.read_bytes())!=tree:
                     raise ValueError("snapshot changed during test")
                 results.append(result)
-        if self._observe_receiver(effect,operation)!=(receipt,evidence):
+        if self._observe_receiver(effect,operation,data)!=(receipt,evidence):
             raise ValueError("receiver evidence changed during verification")
         passed=all(r["status"]=="COMPLETED" and r["exit"]==0 and r["stdout"]==case["expected"]
                    for r,case in zip(results,self._suite["cases"]))

@@ -1,0 +1,96 @@
+"""Model-free proposal adapter qualification: one launch, actual artifact oracle."""
+import json
+import sqlite3
+import pytest
+from core.vnext_authority import Denied,digest
+from core.vnext_oracle import ArtifactOracle,runner_manifest
+from core.vnext_oracle_contract import artifact_tree,hash_json
+from core.vnext_timon_stage import AFTER,BEFORE,MODEL,ROUTE,verify_timon_evidence
+from scripts.dr_reset_timon_stage import SUITE
+from tests.dr_reset.test_reference_kernel import Harness
+from tests.dr_reset.test_cooperative_receiver import begin,unknown
+
+MID="11111111-2222-4333-8444-555555555555"
+
+
+def valid_result():
+    return {"id":MID,"status":"running","turn_complete":True,"turn_active":False,
+            "total_cost_usd":0,"events":[{"type":"result","payload":{"is_error":False,
+            "stop_reason":"end_turn","total_cost_usd":0}}]}
+
+def valid_lines():
+    return [f"{ROUTE} model={MODEL} credential=anonymous cost=no-billable-credential"]
+
+
+class FixtureClient:
+    def __init__(self,fault=None):
+        self.fault=fault;self.launches=0;self.stops=0
+    def prepare(self,sub):return "b"*40
+    def launch(self,sub):
+        self.launches+=1
+        return object()
+    def mission_id(self,proc):
+        if self.fault=="unknown_spawn":raise Denied("spawn response unknown")
+        return MID
+    def observe(self,mission,base):
+        if self.fault=="timeout":raise Denied("poll timeout")
+        data=BEFORE if self.fault=="wrong_artifact" else AFTER
+        proof=verify_timon_evidence(valid_result(),mission,valid_lines(),1)
+        return data,{**proof,"mission":mission,"input_tree":artifact_tree(BEFORE),
+                    "candidate_tree":artifact_tree(data),"base_commit":base}
+    def stop(self):self.stops+=1
+
+
+def setup(tmp_path):
+    h=Harness(tmp_path,anchored=True,timon=True,artifact={
+       "tree":artifact_tree(AFTER),"suite":hash_json(SUITE),"runner":hash_json(runner_manifest())})
+    sub,req=begin(h)
+    return h,sub,req
+
+
+def test_timon_fixture_stage_one_launch_typed_receipt_and_independent_oracle(tmp_path):
+    h,sub,req=setup(tmp_path); client=FixtureClient()
+    receipt=h.receiver.run(req,sub,client)
+    assert client.launches==1
+    assert h.kernel.receive_cooperative(receipt)=="OBSERVED"
+    oracle=ArtifactOracle({artifact_tree(AFTER)},SUITE,"oracle",h.keys["oracle"],
+        receiver_db=h.receiver.filename,receiver="receiver",receiver_key=h.principals["receiver"].key)
+    signed=oracle.verify(AFTER,expected_tree=artifact_tree(AFTER),effect=h.effect,operation=sub["operation"])
+    assert h.kernel.finalize_artifact(signed)=="PASS"
+    with pytest.raises(Denied):
+        h.receiver.run(req,sub,client)
+    assert client.launches==1
+
+
+@pytest.mark.parametrize("fault",["unknown_spawn","timeout","wrong_artifact"])
+def test_unknown_timeout_and_wrong_output_never_respawn_or_accept(tmp_path,fault):
+    h,sub,req=setup(tmp_path);client=FixtureClient(fault)
+    with pytest.raises(Denied):
+        h.receiver.run(req,sub,client)
+    assert client.launches==1
+    assert unknown(h,sub)=="UNKNOWN_AFTER_SEND"
+    with pytest.raises(Denied):
+        h.receiver.run(req,sub,client)
+    assert client.launches==1 and h.receiver.lookup(sub["operation"]) is None
+
+
+def test_revoked_before_timon_local_launch_zero_launch(tmp_path):
+    h,sub,req=setup(tmp_path);client=FixtureClient()
+    h.revoke()
+    with pytest.raises(Denied):
+        h.receiver.run(req,sub,client)
+    assert client.launches==0
+
+
+@pytest.mark.parametrize("change",["wrong_status","active","unknown_cost","paid","error","wrong_route","no_route","nonfree"])
+def test_timon_turn_and_route_evidence_not_just_exit_code(change):
+    r=valid_result();lines=valid_lines();free=1
+    if change=="wrong_status":r["status"]="queued"
+    if change=="active":r["turn_active"]=True
+    if change=="unknown_cost":r["total_cost_usd"]=None
+    if change=="paid":r["total_cost_usd"]=0.01
+    if change=="error":r["events"][0]["payload"]["is_error"]=True
+    if change=="wrong_route":lines=["codex paid"]
+    if change=="no_route":lines=[]
+    if change=="nonfree":free=0
+    with pytest.raises(Denied):verify_timon_evidence(r,MID,lines,free)
