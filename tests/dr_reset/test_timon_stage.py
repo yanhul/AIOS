@@ -94,3 +94,29 @@ def test_timon_turn_and_route_evidence_not_just_exit_code(change):
     if change=="no_route":lines=[]
     if change=="nonfree":free=0
     with pytest.raises(Denied):verify_timon_evidence(r,MID,lines,free)
+
+
+def test_operator_bus_only_for_systemctl_never_worker_env(tmp_path,monkeypatch):
+    import os
+    import stat
+    from types import SimpleNamespace
+    from pathlib import Path
+    from core.vnext_timon_stage import TimonCLI
+    for name in ("repo","state","workspace","private-home"):
+        (tmp_path/name).mkdir()
+    cli=TimonCLI(tmp_path/"repo",tmp_path/"state",tmp_path/"workspace",tmp_path/"private-home")
+    bus=Path(f"/run/user/{os.getuid()}/bus")
+    original=Path.lstat
+    def lstat(path):
+        if path==bus:return SimpleNamespace(st_mode=stat.S_IFSOCK,st_uid=os.getuid())
+        return original(path)
+    seen={}
+    def run(args,**kwargs):
+        seen.update(kwargs["env"])
+        assert args[0]=="/usr/bin/systemctl"
+        return SimpleNamespace(returncode=0,stdout=b"123\n")
+    monkeypatch.setattr(Path,"lstat",lstat)
+    monkeypatch.setattr("subprocess.run",run)
+    assert cli._manager_pid()==123
+    assert seen["DBUS_SESSION_BUS_ADDRESS"]=="unix:path="+str(bus)
+    assert "DBUS_SESSION_BUS_ADDRESS" not in cli.env and "XDG_RUNTIME_DIR" not in cli.env

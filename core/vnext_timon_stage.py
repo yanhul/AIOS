@@ -99,12 +99,29 @@ class TimonCLI:
                 items.append((str(path.relative_to(root)),stat.S_IMODE(st.st_mode),hash_bytes(path.read_bytes())))
         return digest(items)
 
+    def _manager_pid(self):
+        # The trusted operator's local systemd manager needs its user bus.
+        # Supply only the verified socket path for this one command; never
+        # inherit the operator environment or pass the bus to agent commands.
+        runtime=Path(f"/run/user/{os.getuid()}")
+        bus=runtime/"bus"
+        info=bus.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid():
+            raise Denied("user manager bus not owned by operator")
+        manager_env={**self.env,"XDG_RUNTIME_DIR":str(runtime),
+                     "DBUS_SESSION_BUS_ADDRESS":"unix:path="+str(bus)}
+        p=subprocess.run(["/usr/bin/systemctl","--user","show",self.unit,"-p","MainPID","--value"],
+                         capture_output=True,timeout=20,env=manager_env)
+        if p.returncode!=0:
+            raise Denied("trusted local user manager unavailable")
+        return int(p.stdout.strip())
+
     def preflight(self):
         if self._git("rev-parse","HEAD",cwd=self.repo)!=TIMON_SHA or self._git("rev-parse","HEAD^{tree}",cwd=self.repo)!=TIMON_TREE:
             raise Denied("Timon exact source mismatch")
         self._git("diff","--quiet","HEAD",cwd=self.repo)
         # Explicitly verify the deployed user-service, not old port 3000.
-        pid=int(self._run(["systemctl","--user","show",self.unit,"-p","MainPID","--value"]).stdout.strip())
+        pid=self._manager_pid()
         if pid<=0:
             raise Denied("Timon service inactive")
         env=dict(x.split(b"=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
