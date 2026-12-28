@@ -4,8 +4,16 @@ from pathlib import Path
 import sqlite3
 import os
 import stat
+import hashlib
+import json
+import secrets
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS metadata(
+    name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS proofs(
+    digest TEXT PRIMARY KEY, subject TEXT NOT NULL, kind TEXT NOT NULL,
+    envelope TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS contracts(
     digest TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS permits(
@@ -16,8 +24,8 @@ CREATE TABLE IF NOT EXISTS revoked(
 CREATE TABLE IF NOT EXISTS effects(
     id TEXT PRIMARY KEY, contract TEXT NOT NULL REFERENCES contracts(digest),
     permit TEXT NOT NULL REFERENCES permits(id), worker TEXT NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('CLAIMED','CANCELLED_BEFORE_SEND','OBSERVED','TERMINAL')),
-    receipt TEXT, decision TEXT);
+    state TEXT NOT NULL CHECK(state IN ('CLAIMED','CANCELLED_BEFORE_SEND','SUBMITTING','UNKNOWN_AFTER_SEND','OBSERVED','TERMINAL')),
+    receipt TEXT, decision TEXT, submission TEXT);
 CREATE TABLE IF NOT EXISTS fixture_sends(
     effect TEXT PRIMARY KEY REFERENCES effects(id), request TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events(
@@ -39,15 +47,21 @@ class Ledger:
             os.close(fd)
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 2):
                 raise ValueError("unsupported ledger schema")
             if version == 0 and db.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone():
                 raise ValueError("refuse to open a non-vNext ledger")
-            for statement in SCHEMA.strip().split(";"):
-                if statement.strip():
-                    db.execute(statement)
-            db.execute("PRAGMA user_version=1")
+            if version == 0:
+                for statement in SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                db.execute("INSERT INTO metadata VALUES('store_id',?)", (secrets.token_hex(32),))
+            store = db.execute("SELECT value FROM metadata WHERE name='store_id'").fetchone()
+            if store is None or len(store[0]) != 64:
+                raise ValueError("missing store identity")
+            self.store_id = store[0]
+            db.execute("PRAGMA user_version=2")
 
     @contextmanager
     def transaction(self):
@@ -80,3 +94,40 @@ class Ledger:
         if changed != 1:
             raise RuntimeError("fixture state conflict")
         Ledger.append(db, "OBSERVED", effect, receipt_json)
+
+    @staticmethod
+    def record_proof(db, subject, kind, envelope):
+        data = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                          allow_nan=False)
+        proof = hashlib.sha256(data.encode()).hexdigest()
+        previous = db.execute("SELECT subject,kind,envelope FROM proofs WHERE digest=?",(proof,)).fetchone()
+        if previous is not None:
+            if tuple(previous) != (subject,kind,data):
+                raise ValueError("proof identity collision")
+        else:
+            db.execute("INSERT INTO proofs VALUES(?,?,?,?)",(proof,subject,kind,data))
+        return proof
+
+    @staticmethod
+    def state_digest(db):
+        """Reference snapshot of the whole committed/candidate state, not event labels alone.
+
+        O(n) scan is deliberate in this small model-free implementation. Schema,
+        row values and SQLite sequence are included in canonical order.
+        """
+        tables = ("metadata","proofs","contracts","permits","revoked","effects",
+                  "fixture_sends","events","sqlite_sequence")
+        objects = [tuple(row) for row in db.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name")]
+        actual = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if actual != set(tables):
+            raise ValueError("unexpected ledger schema")
+        rows = {}
+        for name in tables:
+            cols = len(db.execute(f"PRAGMA table_info({name})").fetchall())
+            order = ",".join(str(i) for i in range(1,cols+1))
+            rows[name] = [tuple(row) for row in db.execute(f"SELECT * FROM {name} ORDER BY {order}")]
+        value = {"version":db.execute("PRAGMA user_version").fetchone()[0],
+                 "schema":objects,"rows":rows}
+        return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),
+                                         ensure_ascii=True).encode()).hexdigest()

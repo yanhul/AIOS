@@ -28,10 +28,11 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="aios-vnext-fixture-") as root:
         path = Path(root) / "ledger.sqlite"
-        contract = dict(version=VERSION, owner="owner", tenant="demo", project="fixture",
+        ledger=Ledger(path)
+        contract = dict(version=VERSION, store=ledger.store_id, owner="owner", tenant="demo", project="fixture",
                         mission="demo", node="one", worker="worker", issuer="issuer",
                         capability=CAPABILITY, manifest=MANIFEST, policy=POLICY,
-                        target="local-counter", action="increment", source=digest("demo"),
+                        target="local-counter", receiver="local", receiver_instance=None, action="increment", source=digest("demo"), oracle_suite=None, oracle_runner=None,
                         cost_usd=0, max_attempts=1, expires=200)
         permit = dict(id="demo-permit", contract=digest(contract), worker="worker",
                       issuer_epoch=1, permit_epoch=1, expires=180)
@@ -41,7 +42,7 @@ def main():
                 issuer=issuer, permit=permit_id, issuer_epoch=1, permit_epoch=1,
                 permit_digest=digest(permit), status="ACTIVE", observed_at=100, challenge=challenge))
 
-        kernel = Kernel(Ledger(path), principals, witness, clock=lambda:100)
+        kernel = Kernel(ledger, principals, witness, clock=lambda:100)
         endpoint = ReferenceEndpoint(kernel)
 
         def send(role, kind, body, **extra):

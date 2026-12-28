@@ -53,4 +53,12 @@ class ReferenceEndpoint:
             return self.kernel.revoke(request)
         if kind == "decision":
             return self.kernel.finalize(request)
+        if kind == "artifact-decision":
+            return self.kernel.finalize_artifact(request)
+        if kind == "submit":
+            return self.kernel.begin_cooperative(request)
+        if kind == "unknown":
+            return self.kernel.mark_unknown(request)
+        if kind == "receipt":
+            return self.kernel.receive_cooperative(request)
         raise Denied("unsupported request kind")

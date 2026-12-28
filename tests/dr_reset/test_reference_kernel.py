@@ -17,10 +17,12 @@ from core.vnext_ledger import Ledger
 
 
 class Harness:
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, anchored=False, cooperative=False, artifact=None):
         self.path = tmp_path / "ledger.sqlite"
         self.keys = {n: Ed25519PrivateKey.generate() for n in
                      ("owner", "issuer", "worker", "other_worker", "broker", "oracle", "witness")}
+        if cooperative:
+            self.keys["receiver"]=Ed25519PrivateKey.generate()
         self.principals = {n: Principal("worker" if n == "other_worker" else n,
                                        k.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
                            for n,k in self.keys.items()}
@@ -30,13 +32,28 @@ class Harness:
         self.w_clock = None
         self.w_fail = False
         self.ledger = Ledger(self.path)
+        self.anchor = None
+        if anchored:
+            from core.vnext_anchor import FixtureAnchor
+            self.anchor = FixtureAnchor(tmp_path/"independent-witness.sqlite")
+            with self.ledger.transaction() as db:
+                self.anchor.bootstrap(self.ledger.store_id,self.ledger.state_digest(db))
         self.kernel = self.new_kernel()
         self.broker = FixtureBroker(self.kernel)
-        self.contract = dict(version=VERSION, owner="owner", tenant="tenant", project="project",
+        self.contract = dict(version=VERSION, store=self.ledger.store_id, owner="owner", tenant="tenant", project="project",
                              mission="mission", node="one", worker="worker", issuer="issuer",
                              capability=CAPABILITY, manifest=MANIFEST, policy=POLICY,
-                             target="counter", action="increment", source="a"*64,
+                             target="counter", receiver="local", receiver_instance=None, action="increment", source="a"*64, oracle_suite=None, oracle_runner=None,
                              cost_usd=0, max_attempts=1, expires=200)
+        if cooperative:
+            from core.vnext_authority import COOPERATIVE_CAPABILITY,COOPERATIVE_MANIFEST
+            from core.vnext_receiver import FixtureReceiver
+            self.receiver=FixtureReceiver(self.kernel,tmp_path/"receiver.sqlite","receiver",
+                                          self.keys["receiver"],provision=True)
+            self.contract.update(capability=COOPERATIVE_CAPABILITY,manifest=COOPERATIVE_MANIFEST,
+                                 receiver="receiver",receiver_instance=self.receiver.instance)
+        if artifact is not None:
+            self.contract.update(source=artifact["tree"],oracle_suite=artifact["suite"],oracle_runner=artifact["runner"])
         self.cd = self.kernel.register(self.sign("owner","contract",self.contract))
         self.effect = self.kernel.effect_id(self.contract)
         self.permit = dict(id="p1", contract=self.cd, worker="worker", issuer_epoch=1,
@@ -56,7 +73,7 @@ class Harness:
             observed_at=self.time if self.w_clock is None else self.w_clock))
 
     def new_kernel(self):
-        return Kernel(Ledger(self.path), self.principals, self.witness, clock=lambda: self.time)
+        return Kernel(Ledger(self.path), self.principals, self.witness, clock=lambda: self.time, anchor=self.anchor)
 
     def claim(self, worker="worker", body=None, permit=None):
         return self.kernel.claim(self.sign(worker,"claim", body if body is not None else

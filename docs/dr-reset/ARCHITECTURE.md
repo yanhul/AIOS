@@ -1,6 +1,7 @@
 # DR-RESET v1 — B0/B1 reference baseline
 
 Status: **model-free development reference, not a production replacement**.
+This documents B0/B1; [B2 recovery and verifier](B2-RECOVERY.md) supersedes the fixture schema and extends the same six layers without changing legacy production paths.
 Base: `e0eabdd148012f74e206dbfd948b66304de4d4f1`. Legacy paths remain unchanged.
 The vNext API is opt-in, uses a new versioned database, and cannot dispatch
 legacy adapters, models, Git, network, shell or other external operations.

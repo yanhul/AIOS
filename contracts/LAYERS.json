@@ -26,7 +26,10 @@
       "core.trusted_test_evidence",
       "core.try_operation_receipt",
       "core.verification",
-      "core.vnext_authority"
+      "core.vnext_authority",
+      "core.vnext_anchor",
+      "core.vnext_oracle_contract",
+      "core.vnext_oracle"
     ],
     "5": [
       "core.mutation",
@@ -60,7 +63,8 @@
       "adapters",
       "adapters.*",
       "core.vnext_broker",
-      "core.vnext_endpoint"
+      "core.vnext_endpoint",
+      "core.vnext_receiver"
     ],
     "X": [
       "core",

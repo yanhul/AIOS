@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AIOS DR-RESET B1 reference request",
-  "description": "Structural schema; runtime enforces signatures, role, authority, safe clock, policy, and state.",
+  "title": "AIOS DR-RESET B2 reference request",
+  "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes.",
   "$defs": {
     "contract": {
       "type": "object",
@@ -14,13 +14,18 @@
         "node",
         "worker",
         "issuer",
+        "receiver",
         "target",
         "version",
+        "store",
         "capability",
         "manifest",
         "policy",
+        "receiver_instance",
         "action",
         "source",
+        "oracle_suite",
+        "oracle_runner",
         "cost_usd",
         "max_attempts",
         "expires"
@@ -54,21 +59,46 @@
           "type": "string",
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
         },
+        "receiver": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
         "target": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
         },
         "version": {
-          "const": "aios.dr-reset.v1"
+          "const": "aios.dr-reset.v2"
+        },
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "capability": {
-          "const": "fixture.counter"
+          "enum": [
+            "fixture.counter",
+            "fixture.cooperative-counter"
+          ]
         },
         "manifest": {
-          "const": "3b7354ec97f8959a482b720e097290f86a62a443a824150433c7b6a3613ea610"
+          "enum": [
+            "818793a0790437d10a0884b87ddcdfcb706aba661fc3e9b9d0a53d6d56ecaf8e",
+            "c7258194cfb1dd4c6737d1dfd13c4e6e8845fec4e2f50f40783fe181166053cb"
+          ]
         },
         "policy": {
-          "const": "b2b544041db3b38912e49b93081952827de9a24047c8ca5c129f1fcccd172a52"
+          "const": "367b2baa9c2131cdbdb03e7911930c26f67670d652ae1571034428de529e5002"
+        },
+        "receiver_instance": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "action": {
           "const": "increment"
@@ -76,6 +106,28 @@
         "source": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "oracle_suite": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "oracle_runner": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "cost_usd": {
           "const": 0
@@ -158,6 +210,97 @@
         }
       }
     },
+    "submit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effect"
+      ],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "unknown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "operation"
+      ],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "receiver-send": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "operation"
+      ],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "effect",
+        "operation",
+        "submission",
+        "evidence",
+        "receiver_instance",
+        "outcome"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "submission": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "evidence": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receiver_instance": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "outcome": {
+          "const": "OBSERVED_SUCCESS"
+        }
+      }
+    },
     "revoke": {
       "type": "object",
       "additionalProperties": false,
@@ -199,6 +342,200 @@
         "evidence": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "result": {
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        }
+      }
+    },
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "cases"
+      ],
+      "properties": {
+        "version": {
+          "const": "fixture-v1"
+        },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "input",
+              "expected"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+              },
+              "input": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "expected": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "python_sha256",
+        "python_version",
+        "command",
+        "environment",
+        "timeout_ms"
+      ],
+      "properties": {
+        "version": {
+          "const": "fixture-blackbox-v1"
+        },
+        "scope": {
+          "const": "registered-fixtures-only"
+        },
+        "python_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "python_version": {
+          "type": "string"
+        },
+        "command": {
+          "const": [
+            "python",
+            "-I",
+            "-S",
+            "candidate.py"
+          ]
+        },
+        "environment": {
+          "const": {
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "HOME": "<temporary>"
+          }
+        },
+        "timeout_ms": {
+          "const": 2000
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "exit",
+        "stdout",
+        "stderr",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "exit": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stdout": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stderr": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "COMPLETED",
+            "TIMEOUT"
+          ]
+        }
+      }
+    },
+    "artifact-decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "receipt",
+        "evidence",
+        "tree",
+        "suite",
+        "runner",
+        "results",
+        "result"
+      ],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receipt": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "evidence": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "suite": {
+          "$ref": "#/$defs/suite"
+        },
+        "runner": {
+          "$ref": "#/$defs/runner"
+        },
+        "results": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/result"
+          }
         },
         "result": {
           "enum": [
@@ -366,6 +703,110 @@
         }
       }
     },
+    "submitEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "submit"
+        },
+        "body": {
+          "$ref": "#/$defs/submit"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "unknownEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "unknown"
+        },
+        "body": {
+          "$ref": "#/$defs/unknown"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "receiver-sendEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "receiver-send"
+        },
+        "body": {
+          "$ref": "#/$defs/receiver-send"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "receiptEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "receipt"
+        },
+        "body": {
+          "$ref": "#/$defs/receipt"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
     "revokeEnvelope": {
       "type": "object",
       "additionalProperties": false,
@@ -411,6 +852,32 @@
         },
         "body": {
           "$ref": "#/$defs/decision"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "artifact-decisionEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "artifact-decision"
+        },
+        "body": {
+          "$ref": "#/$defs/artifact-decision"
         },
         "signature": {
           "type": "string",
@@ -478,6 +945,42 @@
       ],
       "properties": {
         "request": {
+          "$ref": "#/$defs/submitEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/unknownEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/receiptEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
           "$ref": "#/$defs/revokeEnvelope"
         }
       }
@@ -491,6 +994,18 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/decisionEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/artifact-decisionEnvelope"
         }
       }
     },

@@ -1,9 +1,10 @@
-"""L6: DR-RESET B1 reference authorization, synthetic transactional effects only.
+"""L6: DR-RESET B2 reference authorization, synthetic local/cooperative effects only.
 
 This is an in-process trusted-service reference API, NOT an OS security boundary.
 No legacy adapter, raw shell, network provider or arbitrary callable is accepted.
 """
 from dataclasses import dataclass
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import re
@@ -13,11 +14,15 @@ from types import MappingProxyType
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from core.vnext_ledger import Ledger
+from core.vnext_anchor import AnchorDenied
+from core.vnext_oracle_contract import check_decision
 
-VERSION = "aios.dr-reset.v1"
+VERSION = "aios.dr-reset.v2"
 CAPABILITY = "fixture.counter"
-MANIFEST = hashlib.sha256(b"aios.dr-reset.v1:fixture.counter:transactional:zero-cost").hexdigest()
-POLICY = hashlib.sha256(b"B1:only fixture.counter; one attempt; zero USD; no retries").hexdigest()
+MANIFEST = hashlib.sha256(b"aios.dr-reset.v2:fixture.counter:transactional:zero-cost").hexdigest()
+COOPERATIVE_CAPABILITY = "fixture.cooperative-counter"
+COOPERATIVE_MANIFEST = hashlib.sha256(b"aios.dr-reset.v2:fixture.cooperative-counter:receiver-fenced:zero-cost").hexdigest()
+POLICY = hashlib.sha256(b"B2:only two synthetic counter fixtures; one attempt; zero USD; no retries").hexdigest()
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -69,12 +74,14 @@ class Kernel:
     synthetic freshness window. Production is not implemented.
     """
     def __init__(self, ledger: Ledger, principals, witness, *, clock=None,
-                 fixture_freshness=5):
+                 fixture_freshness=5, anchor=None):
         self.ledger = ledger
+        self.anchor = anchor
         self.principals = MappingProxyType(dict(principals))
         roles = {"owner", "issuer", "worker", "broker", "oracle", "witness"}
-        if not self.principals or {p.role for p in self.principals.values()} != roles:
-            raise Denied("all six principal roles required")
+        actual_roles={p.role for p in self.principals.values()}
+        if not roles <= actual_roles <= roles|{"receiver"}:
+            raise Denied("required principal roles missing or unsupported")
         for name, p in self.principals.items():
             identifier(name)
             if type(p) is not Principal or type(p.key) is not bytes or len(p.key) != 32:
@@ -88,6 +95,24 @@ class Kernel:
         self.witness = witness
         self.clock = clock or (lambda: int(time.time()))
         self.freshness = fixture_freshness
+        self.trust_digest = digest({name:{"role":p.role,"key":p.key.hex()}
+                                    for name,p in self.principals.items()})
+        # Existing authorities are bound to exact pinned role keys. Reopening
+        # with a replacement key under the same identifier is not key rotation.
+        with self.ledger.transaction() as db:
+            row=db.execute("SELECT value FROM metadata WHERE name='trust_registry'").fetchone()
+            if row is not None and row[0]!=self.trust_digest:
+                raise Denied("trust registry mismatch")
+        if row is None:
+            with self._transaction() as db:
+                current=db.execute("SELECT value FROM metadata WHERE name='trust_registry'").fetchone()
+                if current is not None:
+                    if current[0]!=self.trust_digest:
+                        raise Denied("trust registry mismatch")
+                else:
+                    if db.execute("SELECT 1 FROM contracts").fetchone():
+                        raise Denied("refuse to adopt existing authority")
+                    db.execute("INSERT INTO metadata VALUES('trust_registry',?)",(self.trust_digest,))
 
     def _signed(self, envelope, role, kind):
         exact(envelope, "signer kind body signature")
@@ -112,7 +137,68 @@ class Kernel:
         except (InvalidSignature, TypeError, ValueError) as exc:
             raise Denied("invalid signature") from exc
         # Return a detached snapshot of precisely the bytes verified.
-        return signer, json.loads(encoded)["body"]
+        return signer, json.loads(encoded)["body"], {"signer": signer, "kind": kind, "body": json.loads(encoded)["body"], "signature": signature}
+
+    @contextmanager
+    def _transaction(self, *, negative=False, admissions=None):
+        """L6 reserves an independent head and fences the actual L5 commit.
+
+        Lock order: local ledger -> independent anchor. Direct trusted negatives
+        release the independent journal lock before acquiring the local ledger.
+        Never mistake reserve for send; hold the independent fence through the
+        local commit. Pending + old state blocks; pending + exact new state
+        can recover without executing the effect again.
+        """
+        committed = False
+        anchored = self.anchor is not None
+        admissions = [] if admissions is None else admissions
+        try:
+            with ExitStack() as fences:
+                with self.ledger.transaction() as db:
+                    if anchored:
+                        pre = self.ledger.state_digest(db)
+                        try:
+                            self.anchor.verify(self.ledger.store_id, pre)
+                        except (AnchorDenied, OSError) as exc:
+                            if not negative:
+                                raise Denied("independent anchor unavailable or divergent") from exc
+                            anchored = False
+                        seq = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
+                    yield db
+                    if anchored:
+                        candidate = self.ledger.state_digest(db)
+                        if candidate != pre:
+                            try:
+                                self.anchor.reserve(self.ledger.store_id,pre,candidate)
+                                fences.enter_context(self.anchor.fence(
+                                    self.ledger.store_id,pre,candidate,
+                                    [(issuer,permit) for issuer,permit,_ in admissions]))
+                            except (AnchorDenied, OSError) as exc:
+                                kinds = {r[0] for r in db.execute("SELECT kind FROM events WHERE seq>?",(seq,))}
+                                if admissions or not (kinds and kinds <= {"REVOKED","CANCELLED_BEFORE_SEND"}):
+                                    raise Denied("anchor reservation or commit fence failed") from exc
+                                # Negative-only local write may proceed even if
+                                # anchor unavailable. Divergence blocks ACTIVE.
+                    if any(self._now() >= deadline for _,_,deadline in admissions):
+                        raise Denied("authority expired at commit gate")
+                # L5 has committed while any independent fence is still held.
+                committed = True
+        except (AnchorDenied,OSError) as exc:
+            if committed:
+                raise Denied("anchor finalization uncertain; reconcile") from exc
+            raise Denied("anchor transaction failed") from exc
+
+    def _proof(self,db,subject,kind,envelope):
+        return self.ledger.record_proof(db,subject,kind,envelope)
+
+    def _remember_negative(self,domain,subject,envelope):
+        if self.anchor is not None:
+            try:
+                self.anchor.record_negative(self.ledger.store_id,domain,subject,envelope)
+            except (AnchorDenied,OSError):
+                # Local REVOKE remains immediately effective. An unavailable
+                # independent store cannot authorize a fresh ACTIVE transition.
+                pass
 
     def _now(self):
         value = self.clock()
@@ -123,37 +209,54 @@ class Kernel:
         self.ledger.append(db, kind, subject, canonical(payload))
 
     def register(self, envelope):
-        owner, contract = self._signed(envelope, "owner", "contract")
-        exact(contract, "version owner tenant project mission node worker issuer capability manifest policy target action source cost_usd max_attempts expires")
-        if contract["owner"] != owner or contract["version"] != VERSION:
+        owner, contract, signed_contract = self._signed(envelope, "owner", "contract")
+        exact(contract, "version store owner tenant project mission node worker issuer capability manifest policy receiver receiver_instance target action source oracle_suite oracle_runner cost_usd max_attempts expires")
+        if contract["owner"] != owner or contract["version"] != VERSION or contract["store"] != self.ledger.store_id:
             raise Denied("contract identity")
-        for key in ("tenant", "project", "mission", "node", "worker", "issuer", "target"):
+        for key in ("tenant", "project", "mission", "node", "worker", "issuer", "receiver", "target"):
             identifier(contract[key])
-        for key in ("source", "manifest", "policy"):
+        for key in ("store","source", "manifest", "policy"):
             hex_digest(contract[key])
+        if (contract["oracle_suite"] is None)!=(contract["oracle_runner"] is None):
+            raise Denied("incomplete oracle binding")
+        if contract["oracle_suite"] is not None:
+            hex_digest(contract["oracle_suite"]);hex_digest(contract["oracle_runner"])
+            if contract["capability"]!=COOPERATIVE_CAPABILITY:
+                raise Denied("artifact oracle requires cooperative fixture")
         for key in ("cost_usd", "max_attempts", "expires"):
             integer(contract[key])
-        if (contract["capability"], contract["manifest"], contract["policy"],
-            contract["action"], contract["cost_usd"], contract["max_attempts"]) != (
-                CAPABILITY, MANIFEST, POLICY, "increment", 0, 1):
-            raise Denied("unsupported capability / budget / action")
+        if (contract["policy"],contract["action"],contract["cost_usd"],contract["max_attempts"]) != (POLICY,"increment",0,1):
+            raise Denied("unsupported policy / budget / action")
+        if contract["capability"] == CAPABILITY:
+            if contract["manifest"]!=MANIFEST or contract["receiver"]!="local" or contract["receiver_instance"] is not None:
+                raise Denied("unsupported local fixture manifest/receiver")
+        elif contract["capability"] == COOPERATIVE_CAPABILITY:
+            if self.anchor is None or contract["manifest"]!=COOPERATIVE_MANIFEST or self.principals.get(
+                    contract["receiver"],Principal("",b"")).role!="receiver":
+                raise Denied("cooperative fixture requires anchored registered receiver")
+            hex_digest(contract["receiver_instance"])
+            if self.anchor.receiver_identity(self.ledger.store_id,contract["receiver"])!=contract["receiver_instance"]:
+                raise Denied("cooperative receiver instance is not provisioned")
+        else:
+            raise Denied("unsupported capability")
         if self.principals.get(contract["worker"], Principal("", b"")).role != "worker":
             raise Denied("unknown worker")
         if self.principals.get(contract["issuer"], Principal("", b"")).role != "issuer":
             raise Denied("unknown issuer")
         cd = digest(contract)
-        with self.ledger.transaction() as db:
+        with self._transaction() as db:
             if contract["expires"] <= self._now():
                 raise Denied("expired contract")
             if not db.execute("SELECT 1 FROM contracts WHERE digest=?", (cd,)).fetchone():
                 db.execute("INSERT INTO contracts VALUES(?,?)", (cd, canonical(contract)))
+                self._proof(db,cd,"contract",signed_contract)
                 self._event(db, "CONTRACT", cd, contract)
         return cd
 
     @staticmethod
     def effect_id(contract):
         return digest({key: contract[key] for key in
-                       ("tenant", "project", "mission", "node", "capability", "target", "action")})
+                       ("store","tenant", "project", "mission", "node", "capability", "receiver", "receiver_instance", "target", "action")})
 
     def _load(self, db, cd):
         row = db.execute("SELECT body FROM contracts WHERE digest=?", (cd,)).fetchone()
@@ -162,7 +265,7 @@ class Kernel:
         return json.loads(row["body"])
 
     def _permit(self, envelope, contract, cd):
-        issuer, p = self._signed(envelope, "issuer", "permit")
+        issuer, p, signed_permit = self._signed(envelope, "issuer", "permit")
         exact(p, "id contract worker issuer_epoch permit_epoch expires")
         identifier(p["id"])
         for key in ("issuer_epoch", "permit_epoch", "expires"):
@@ -172,13 +275,20 @@ class Kernel:
         if (issuer != contract["issuer"] or p["contract"] != cd
             or p["worker"] != contract["worker"] or p["expires"] > contract["expires"]):
             raise Denied("permit binding")
-        return p
+        return p,signed_permit
 
-    def _active(self, db, contract, permit):
+    def _active(self, db, contract, permit, deadlines=None, *, persist=True):
         now = self._now()
         if min(contract["expires"], permit["expires"]) <= now:
             raise Denied("expired authority")
         issuer = contract["issuer"]
+        if self.anchor is not None:
+            try:
+                negative = self.anchor.is_negative(self.ledger.store_id,issuer,permit["id"])
+            except (AnchorDenied,OSError) as exc:
+                raise Denied("independent revocation journal unavailable") from exc
+            if negative:
+                raise Denied("independent revocation")
         if db.execute("SELECT 1 FROM revoked WHERE (domain='issuer' AND subject=?) OR (domain='permit' AND subject=?)",
                       (issuer, permit["id"])).fetchone():
             raise Denied("revoked")
@@ -189,7 +299,7 @@ class Kernel:
             result = self.witness(issuer, permit["id"], challenge)
         except Exception as exc:
             raise Denied("witness unavailable") from exc
-        witness_signer, w = self._signed(result, "witness", "checkpoint")
+        witness_signer, w, signed_witness = self._signed(result, "witness", "checkpoint")
         exact(w, "issuer permit issuer_epoch permit_epoch permit_digest status observed_at challenge")
         for key in ("issuer_epoch", "permit_epoch", "observed_at"):
             integer(w[key])
@@ -200,6 +310,8 @@ class Kernel:
         if w["status"] in ("PERMIT_REVOKED", "ISSUER_REVOKED"):
             domain, subject = (("permit", permit["id"]) if w["status"] == "PERMIT_REVOKED"
                                else ("issuer", issuer))
+            self._remember_negative(domain,subject,signed_witness)
+            self._proof(db,subject,"checkpoint",signed_witness)
             self._record_revoke(db, domain, subject, witness_signer)
             return Denied("witness revoked")
         if (w["issuer_epoch"], w["permit_epoch"], w["permit_digest"], w["status"]) != (
@@ -210,19 +322,28 @@ class Kernel:
         if not 0 <= now - w["observed_at"] <= self.freshness or min(
                 contract["expires"], permit["expires"]) <= now:
             raise Denied("stale/future witness or expired authority")
+        if persist:
+            self._proof(db,permit["id"],"checkpoint",signed_witness)
+        if deadlines is not None:
+            deadlines.append(min(contract["expires"],permit["expires"],w["observed_at"]+self.freshness+1))
 
     def claim(self, envelope, permit_envelope):
-        worker, request = self._signed(envelope, "worker", "claim")
+        worker, request, signed_claim = self._signed(envelope, "worker", "claim")
         exact(request, "contract effect")
         hex_digest(request["contract"])
         hex_digest(request["effect"])
-        with self.ledger.transaction() as db:
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
             c = self._load(db, request["contract"])
-            p = self._permit(permit_envelope, c, request["contract"])
+            p,signed_permit = self._permit(permit_envelope, c, request["contract"])
             if worker != c["worker"] or request["effect"] != self.effect_id(c):
                 raise Denied("worker/effect mismatch")
-            denial = self._active(db, c, p)
+            deadlines=[]
+            denial = self._active(db, c, p, deadlines)
             if denial is None:
+                admissions.append((c["issuer"],p["id"],deadlines[0]))
+                self._proof(db,p["id"],"permit",signed_permit)
+                self._proof(db,request["effect"],"claim",signed_claim)
                 return self._claim_locked(db, request, worker, p)
         raise denial
 
@@ -241,7 +362,7 @@ class Kernel:
             raise Denied("permit collision")
         db.execute("INSERT OR IGNORE INTO permits VALUES(?,?,?)",
                    (p["id"], digest(p), canonical(p)))
-        db.execute("INSERT INTO effects VALUES(?,?,?,?,'CLAIMED',NULL,NULL)",
+        db.execute("INSERT INTO effects(id,contract,permit,worker,state,receipt,decision) VALUES(?,?,?,?,'CLAIMED',NULL,NULL)",
                    (request["effect"], request["contract"], p["id"], worker))
         self._event(db, "CLAIMED", request["effect"], request)
         return "CLAIMED"
@@ -272,18 +393,20 @@ class Kernel:
         role = self.principals.get(envelope["signer"], Principal("", b"")).role
         if role not in ("owner", "witness"):
             raise Denied("wrong principal role")
-        actor, request = self._signed(envelope, role, "revoke")
+        actor, request, signed_revoke = self._signed(envelope, role, "revoke")
         exact(request, "domain subject")
         domain, subject = request["domain"], request["subject"]
         identifier(subject)
         if domain not in ("permit", "issuer"):
             raise Denied("unknown revocation domain")
-        with self.ledger.transaction() as db:
+        self._remember_negative(domain,subject,signed_revoke)
+        with self._transaction(negative=True) as db:
+            self._proof(db,subject,"revoke",signed_revoke)
             self._record_revoke(db, domain, subject, actor)
 
-    def _prepare_fixture_send(self, db, envelope):
+    def _prepare_fixture_send(self, db, envelope, admissions):
         """Trusted broker transaction entry; no external provider dispatch."""
-        broker, request = self._signed(envelope, "broker", "send")
+        broker, request, signed_send = self._signed(envelope, "broker", "send")
         exact(request, "effect")
         effect = request["effect"]
         hex_digest(effect)
@@ -293,11 +416,16 @@ class Kernel:
         if row["state"] != "CLAIMED":
             return row, None, None
         c = self._load(db, row["contract"])
+        if c["capability"]!=CAPABILITY:
+            raise Denied("wrong broker capability")
         p = json.loads(db.execute("SELECT body FROM permits WHERE id=?", (row["permit"],)).fetchone()["body"])
-        denial = self._active(db, c, p)
+        deadlines = []
+        denial = self._active(db, c, p, deadlines)
         if denial is not None:
             return row, None, denial
-        return row, {"version": VERSION, "effect": effect, "contract": row["contract"],
+        admissions.append((c["issuer"],p["id"],deadlines[0]))
+        self._proof(db,effect,"send",signed_send)
+        return row, {"version": VERSION, "store":self.ledger.store_id,"effect": effect, "contract": row["contract"],
                      "permit": row["permit"], "worker": row["worker"], "broker": broker,
                      "capability": CAPABILITY, "manifest": MANIFEST,
                      "target": c["target"], "action": c["action"], "attempt": 1,
@@ -305,8 +433,9 @@ class Kernel:
 
     def dispatch_fixture(self, envelope):
         """Validate a broker request; atomic local fixture commit, never external send."""
-        with self.ledger.transaction() as db:
-            row, request, denial = self._prepare_fixture_send(db, envelope)
+        admissions = []
+        with self._transaction(admissions=admissions) as db:
+            row, request, denial = self._prepare_fixture_send(db, envelope, admissions)
             if denial is None:
                 if request is None:
                     return row["state"]
@@ -316,30 +445,179 @@ class Kernel:
         # A witnessed negative transition has been committed, not rolled back.
         raise denial
 
+    def begin_cooperative(self,envelope):
+        """Durably freeze the one operation; this is NOT provider execution."""
+        broker,request,proof=self._signed(envelope,"broker","submit")
+        exact(request,"effect")
+        effect=request["effect"]; hex_digest(effect)
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(effect,)).fetchone()
+            if row is None:
+                raise Denied("unknown effect")
+            c=self._load(db,row["contract"])
+            if c["capability"]!=COOPERATIVE_CAPABILITY or self.anchor is None:
+                raise Denied("wrong cooperative capability")
+            if row["state"]!="CLAIMED":
+                # No new submission grant on resume/duplicate/lost response.
+                return {"state":row["state"],"submission":None}
+            p=json.loads(db.execute("SELECT body FROM permits WHERE id=?",(row["permit"],)).fetchone()["body"])
+            deadlines=[]
+            denial=self._active(db,c,p,deadlines)
+            if denial is None:
+                admissions.append((c["issuer"],p["id"],deadlines[0]))
+                submission={"version":VERSION,"store":self.ledger.store_id,"effect":effect,
+                            "contract":row["contract"],"permit":p["id"],"permit_digest":digest(p),
+                            "issuer":c["issuer"],"receiver":c["receiver"],"receiver_instance":c["receiver_instance"],"broker":broker,
+                            "target":c["target"],"capability":COOPERATIVE_CAPABILITY,
+                            "manifest":COOPERATIVE_MANIFEST,"attempt":1,"cost_usd":0}
+                submission["operation"]=digest(submission)
+                self._proof(db,effect,"submit",proof)
+                db.execute("UPDATE effects SET state='SUBMITTING',submission=? WHERE id=?",
+                           (canonical(submission),effect))
+                self._event(db,"SUBMITTING",effect,submission)
+                return {"state":"SUBMITTING","submission":submission}
+        raise denial
+
+    @contextmanager
+    def cooperative_receiver_gate(self,envelope,receiver,instance):
+        """Synthetic same-host cooperative receiver admission, not an Internet API.
+
+        Freeze the exact authoritative submission, freshly recheck W, and hold
+        both local and independent negative-writer fences through receiver DB
+        commit. No state transition or provider call is made by this method.
+        """
+        broker,request,_=self._signed(envelope,"broker","receiver-send")
+        exact(request,"effect operation")
+        hex_digest(request["effect"]);hex_digest(request["operation"])
+        if self.anchor is None:
+            raise Denied("receiver needs independent anchor")
+        try:
+            with self._transaction() as db:
+                head=self.ledger.state_digest(db)
+                row=db.execute("SELECT * FROM effects WHERE id=?",(request["effect"],)).fetchone()
+                if row is None or row["state"]!="SUBMITTING":
+                    raise Denied("no active one-shot submission; reconcile only")
+                c=self._load(db,row["contract"])
+                submission=json.loads(row["submission"])
+                if (c["capability"],c["receiver"],c["receiver_instance"],submission["operation"],submission["broker"])!=(
+                        COOPERATIVE_CAPABILITY,receiver,instance,request["operation"],broker):
+                    raise Denied("receiver submission binding")
+                p=json.loads(db.execute("SELECT body FROM permits WHERE id=?",(row["permit"],)).fetchone()["body"])
+                deadlines=[]
+                denial=self._active(db,c,p,deadlines,persist=False)
+                if denial is None:
+                    self.anchor.reserve_receiver(self.ledger.store_id,submission["operation"],
+                                                 receiver,instance,digest(submission))
+                    with self.anchor.receiver_fence(self.ledger.store_id,head,c["issuer"],p["id"],
+                                                    submission["operation"],receiver,instance,digest(submission)):
+                        self.check_receiver_deadline(deadlines[0])
+                        yield submission,deadlines[0]
+            if denial is not None:
+                raise denial
+        except (AnchorDenied,OSError) as exc:
+            raise Denied("receiver fence unavailable or revoked") from exc
+
+    def check_receiver_deadline(self,deadline):
+        integer(deadline)
+        if self._now()>=deadline:
+            raise Denied("authority expired at receiver")
+
+    def mark_unknown(self,envelope):
+        broker,request,proof=self._signed(envelope,"broker","unknown")
+        exact(request,"effect operation")
+        hex_digest(request["effect"]);hex_digest(request["operation"])
+        with self._transaction() as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(request["effect"],)).fetchone()
+            if row is None or row["submission"] is None:
+                raise Denied("no submission")
+            sub=json.loads(row["submission"])
+            if (sub["broker"],sub["operation"])!=(broker,request["operation"]):
+                raise Denied("unknown binding")
+            if row["state"]=="SUBMITTING":
+                self._proof(db,row["id"],"unknown",proof)
+                db.execute("UPDATE effects SET state='UNKNOWN_AFTER_SEND' WHERE id=?",(row["id"],))
+                self._event(db,"UNKNOWN_AFTER_SEND",row["id"],request)
+                return "UNKNOWN_AFTER_SEND"
+            return row["state"]
+
+    def receive_cooperative(self,envelope):
+        receiver,receipt,signed=self._signed(envelope,"receiver","receipt")
+        exact(receipt,"store effect operation submission evidence outcome receiver_instance")
+        for key in ("store","effect","operation","submission","evidence","receiver_instance"):
+            hex_digest(receipt[key])
+        if receipt["outcome"]!="OBSERVED_SUCCESS":
+            raise Denied("unsupported fixture observation")
+        with self._transaction() as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(receipt["effect"],)).fetchone()
+            if row is None or row["submission"] is None:
+                raise Denied("no prior submission")
+            sub=json.loads(row["submission"])
+            if (receipt["store"],receipt["operation"],receipt["submission"],receiver,receipt["receiver_instance"],receipt["evidence"])!=(
+                    self.ledger.store_id,sub["operation"],digest(sub),sub["receiver"],sub["receiver_instance"],
+                    digest({"operation":sub["operation"],"submission":sub})):
+                raise Denied("receiver receipt binding")
+            if self.anchor is None or not self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],
+                    receiver,sub["receiver_instance"],digest(sub)):
+                raise Denied("receiver receipt lacks one-shot reservation")
+            raw=canonical(signed)
+            if row["state"] in ("OBSERVED","TERMINAL"):
+                if row["receipt"]!=raw:
+                    raise Denied("conflicting receipt")
+                return row["state"]
+            if row["state"] not in ("SUBMITTING","UNKNOWN_AFTER_SEND"):
+                raise Denied("not receivable")
+            self._proof(db,row["id"],"receipt",signed)
+            db.execute("UPDATE effects SET state='OBSERVED',receipt=? WHERE id=?",(raw,row["id"]))
+            self._event(db,"OBSERVED",row["id"],signed)
+            return "OBSERVED"
+
     def finalize(self, envelope):
-        oracle, decision = self._signed(envelope, "oracle", "decision")
-        exact(decision, "effect receipt evidence result")
-        for key in ("effect", "receipt", "evidence"):
+        return self._finalize(envelope,artifact=False)
+
+    def finalize_artifact(self,envelope):
+        return self._finalize(envelope,artifact=True)
+
+    def _finalize(self,envelope,artifact):
+        kind="artifact-decision" if artifact else "decision"
+        oracle,decision,signed_decision=self._signed(envelope,"oracle",kind)
+        exact(decision,"effect receipt evidence result tree suite runner results" if artifact
+              else "effect receipt evidence result")
+        for key in ("effect","receipt","evidence"):
             hex_digest(decision[key])
-        if decision["result"] not in ("PASS", "FAIL"):
+        if decision["result"] not in ("PASS","FAIL"):
             raise Denied("nonterminal decision")
-        with self.ledger.transaction() as db:
-            row = db.execute("SELECT * FROM effects WHERE id=?", (decision["effect"],)).fetchone()
-            if row is None or row["state"] not in ("OBSERVED", "TERMINAL"):
+        with self._transaction() as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(decision["effect"],)).fetchone()
+            if row is None or row["state"] not in ("OBSERVED","TERMINAL"):
                 raise Denied("missing observed effect")
-            receipt = json.loads(row["receipt"])
-            if decision["receipt"] != digest(receipt):
+            contract=self._load(db,row["contract"])
+            if artifact!=(contract["oracle_suite"] is not None):
+                raise Denied("wrong acceptance contract: artifact evidence required or unsupported")
+            receipt=json.loads(row["receipt"])
+            if decision["receipt"]!=digest(receipt):
                 raise Denied("receipt mismatch")
-            actual = db.execute("SELECT request FROM fixture_sends WHERE effect=?",
-                                (decision["effect"],)).fetchone()
-            if actual is None or decision["evidence"] != digest(json.loads(actual["request"])):
-                raise Denied("missing or mismatched fixture evidence")
-            value = canonical({"oracle": oracle, **decision})
-            if row["state"] == "TERMINAL":
-                if value != row["decision"]:
+            if row["submission"] is None:
+                actual=db.execute("SELECT request FROM fixture_sends WHERE effect=?",
+                                  (decision["effect"],)).fetchone()
+                if actual is None or decision["evidence"]!=digest(json.loads(actual["request"])):
+                    raise Denied("missing or mismatched fixture evidence")
+            else:
+                receiver_receipt=receipt["body"]
+                if decision["evidence"]!=receiver_receipt["evidence"]:
+                    raise Denied("cooperative evidence mismatch")
+            if artifact:
+                try:
+                    check_decision(decision,contract["source"],contract["oracle_suite"],contract["oracle_runner"])
+                except (ValueError,TypeError,KeyError) as exc:
+                    raise Denied("invalid exact artifact oracle evidence") from exc
+            value=canonical({"oracle":oracle,**decision})
+            if row["state"]=="TERMINAL":
+                if value!=row["decision"]:
                     raise Denied("conflicting terminal decision")
                 return decision["result"]
+            self._proof(db,decision["effect"],kind,signed_decision)
             db.execute("UPDATE effects SET state='TERMINAL',decision=? WHERE id=?",
-                       (value, decision["effect"]))
-            self._event(db, "TERMINAL", decision["effect"], json.loads(value))
+                       (value,decision["effect"]))
+            self._event(db,"TERMINAL",decision["effect"],json.loads(value))
             return decision["result"]
