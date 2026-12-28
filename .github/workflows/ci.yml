@@ -51,7 +51,8 @@ jobs:
         with:
           gradle-version: "8.10"
       - name: Install test dependencies
-        run: python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/CI-TEST-LOCK.txt
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/CI-TEST-LOCK.txt
       - name: Six-layer boundary gate (strict against reviewed baseline)
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
       - name: Run test suite
@@ -80,7 +81,8 @@ jobs:
         with:
           python-version: "3.12.16"
       - name: Install test dependencies
-        run: python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/CI-TEST-LOCK.txt
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/CI-TEST-LOCK.txt
       - name: Provision dedicated-UID boundary and run OS-level adversarial tests
         run: sudo bash scripts/minimind_isolation_e2e.sh "$GITHUB_WORKSPACE" "$(command -v python)"
       - name: Upload isolation evidence
@@ -135,7 +137,8 @@ jobs:
         with:
           python-version: "3.12.16"
       - name: Install hash-pinned reference runtime dependencies
-        run: python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt
       - name: Exercise actual separate Linux UIDs, peer sockets and witness custody
         run: |
           set -o pipefail
