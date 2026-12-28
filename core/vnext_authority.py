@@ -498,6 +498,10 @@ class Kernel:
                 if decision["result"] not in ("PASS", "FAIL"):
                     raise Denied("invalid stored terminal decision")
                 result.update(decision=digest(decision), result=decision["result"])
+                if decision.get("reason")=="EXACT_OUTPUT_MISMATCH":
+                    result["rejection"]="EXACT_OUTPUT_MISMATCH"
+                    result["actual_sha256"]=decision["actual_sha256"]
+                    result["expected_sha256"]=decision["expected_sha256"]
             return result
 
     def _prepare_fixture_send(self, db, envelope, admissions):
@@ -824,3 +828,68 @@ class Kernel:
             db.execute("UPDATE effects SET state='TERMINAL',decision=? WHERE id=?",(value,row["id"]))
             self._event(db,"TERMINAL",row["id"],json.loads(value))
             return b["result"]
+
+    def reject_repo_writer(self,envelope):
+        """Reconcile a proven *rejected* existing B9 result; never launch."""
+        from core import vnext_repo_review
+        oracle,b,decision_signed=self._signed(envelope,"oracle","repo-writer-rejection")
+        exact(b,"effect rejection actual_sha256 result")
+        hex_digest(b["effect"]);hex_digest(b["actual_sha256"])
+        if b["result"]!="FAIL":raise Denied("negative review cannot pass")
+        receiver,r,receipt_signed=self._signed(b["rejection"],"receiver","repo-doc-rejected-receipt")
+        exact(r,"store effect operation submission receiver_instance evidence outcome proposal")
+        for k in ("store","effect","operation","submission","receiver_instance","evidence"):hex_digest(r[k])
+        if r["outcome"]!="OBSERVED_REJECTED":raise Denied("wrong rejected receipt outcome")
+        proof=r["proposal"]
+        exact(proof,"mission review_id source_base_commit workspace_base_commit input_sha256 expected_sha256 actual_sha256 route route_digest result_digest live_result_digest total_cost_usd free_only turn_complete turn_proof git_verification reason")
+        identifier(proof["mission"])
+        if not re.fullmatch("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",proof["mission"]):
+            raise Denied("invalid stopped mission identity")
+        for k in ("review_id","input_sha256","expected_sha256","actual_sha256","route_digest","result_digest","live_result_digest"):hex_digest(proof[k])
+        vnext_repo_review.oid(proof["workspace_base_commit"]);vnext_repo_review.oid(proof["source_base_commit"])
+        if (proof["route"],proof["total_cost_usd"],proof["free_only"],proof["turn_complete"],proof["turn_proof"],proof["git_verification"],proof["reason"])!=(
+                "opencode/deepseek-v4.1-flash-free",0,True,True,"result-before-scoped-stop","exact-inventory+opencode-marker","EXACT_OUTPUT_MISMATCH"):
+            raise Denied("unproven completed rejected free result")
+        if type(proof["total_cost_usd"]) is not int or proof["free_only"] is not True or proof["turn_complete"] is not True:
+            raise Denied("invalid rejected free-route evidence")
+        with self._transaction() as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(b["effect"],)).fetchone()
+            if row is None or row["state"] not in ("UNKNOWN_AFTER_SEND","TERMINAL") or row["submission"] is None:
+                raise Denied("negative reconciliation requires existing unknown submission")
+            c=self._load(db,row["contract"]);sub=json.loads(row["submission"])
+            if c["capability"]!=REPO_DOC_CAPABILITY or self.anchor is None:
+                raise Denied("wrong repo writer rejection capability")
+            if (sub["store"],sub["effect"],sub["contract"],sub["permit"],sub["capability"],sub["receiver"],sub["receiver_instance"],
+                sub["review_id"],sub["proposal_input"],sub["source"])!=(
+                    self.ledger.store_id,row["id"],row["contract"],row["permit"],c["capability"],c["receiver"],c["receiver_instance"],
+                    c["mission"],c["proposal_input"],c["source"]) or digest({k:v for k,v in sub.items() if k!="operation"})!=sub["operation"]:
+                raise Denied("original writer submission lineage mismatch")
+            rec=vnext_repo_review._plan(self,db,c["mission"]);plan=rec["plan"]
+            if oracle!=plan["oracle"]:raise Denied("wrong independent rejection oracle")
+            if (r["store"],r["effect"],r["operation"],r["submission"],receiver,r["receiver_instance"],r["evidence"])!=(
+                    self.ledger.store_id,row["id"],sub["operation"],digest(sub),sub["receiver"],sub["receiver_instance"],
+                    digest({"operation":sub["operation"],"submission":sub,"proposal":proof,"outcome":"OBSERVED_REJECTED"})):
+                raise Denied("rejected receipt submission binding")
+            if (proof["review_id"],proof["source_base_commit"],proof["input_sha256"],proof["expected_sha256"],proof["actual_sha256"])!=(
+                    c["mission"],plan["base_commit"],c["proposal_input"],c["source"],b["actual_sha256"]) or proof["actual_sha256"]==c["source"]:
+                raise Denied("rejected artifact identity mismatch")
+            if not self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],receiver,sub["receiver_instance"],digest(sub)):
+                raise Denied("rejected receipt lacks one-shot reservation")
+            receipt_raw=canonical(receipt_signed)
+            decision={"oracle":oracle,"effect":row["id"],"receipt":digest(receipt_signed),
+                      "evidence":digest(decision_signed),"result":"FAIL","reason":"EXACT_OUTPUT_MISMATCH",
+                      "actual_sha256":b["actual_sha256"],"expected_sha256":c["source"]}
+            value=canonical(decision)
+            if row["state"]=="TERMINAL":
+                if row["receipt"]!=receipt_raw or row["decision"]!=value:
+                    raise Denied("conflicting negative reconciliation")
+                return "FAIL"
+            # Facts about a past submission may be recorded after expiry or
+            # revoke. No new admission and no grant, only one FAIL terminal.
+            self._proof(db,row["id"],"repo-doc-rejected-receipt",receipt_signed)
+            self._proof(db,row["id"],"repo-writer-rejection",decision_signed)
+            db.execute("UPDATE effects SET state='TERMINAL',receipt=?,decision=? WHERE id=?",
+                       (receipt_raw,value,row["id"]))
+            self._event(db,"REPO_WRITER_REJECTED",row["id"],{"receipt":digest(receipt_signed),"reason":"EXACT_OUTPUT_MISMATCH"})
+            self._event(db,"TERMINAL",row["id"],decision)
+            return "FAIL"

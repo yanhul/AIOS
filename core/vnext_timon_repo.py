@@ -150,3 +150,124 @@ def assemble_candidate(source_git_dir,output_git_dir,plan,data):
     if len(obs["changes"])!=1 or obs["changes"][0]["after"]["sha256"]!=sha(data):
         raise Denied("reconstructed proposal scope mismatch")
     return candidate,obs
+
+
+def read_stopped_rejection(client,mission,operation):
+    """Read exact stopped B9 mission and actual rejected artifact, no launch.
+
+    Uses a trusted controller baseline and the actual persisted Timon result
+    after scoped stop. If correlation, strict route, complete turn or
+    workspace integrity is absent, reconciliation remains UNKNOWN.
+    """
+    import re
+    import sqlite3
+    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_timon_evidence
+    if type(mission) is not str or not MISSION.fullmatch(mission):
+        raise Denied("missing exact stopped mission")
+    if not re.fullmatch("[0-9a-f]{64}",operation):raise Denied("invalid operation")
+    agent="aios-dr-reset-"+operation[:12]
+    # Historical readback: require the exact pinned CLI, never run doctor,
+    # create, spawn, wait, stop or provider model discovery.
+    if client._git("rev-parse","HEAD",cwd=client.repo)!=TIMON_SHA or client._git("rev-parse","HEAD^{tree}",cwd=client.repo)!=TIMON_TREE:
+        raise Denied("wrong pinned Timon CLI")
+    client._git("diff","--quiet","HEAD",cwd=client.repo)
+    result=json.loads(client._run([client.cli,"status",mission],timeout=20).stdout)
+    if result.get("agent_name")!=agent or result.get("backend_override")!="opencode" or result.get("model_override")!=MODEL:
+        raise Denied("wrong stopped mission route or agent")
+    lines=[];stops=[]
+    for log in sorted((client.state/"tmp").glob("daemon-*.log")):
+        with log.open(errors="replace") as fh:
+            for line in fh:
+                if f"[strict-route:{mission[:8]}]" in line:lines.append(line.rstrip("\n"))
+                if f"[stop] agent {agent} by daemon:" in line:stops.append(line.rstrip("\n"))
+    if len(stops)!=1:raise Denied("missing unique scoped stop")
+    with sqlite3.connect((client.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
+        row=db.execute("SELECT free_only FROM missions WHERE id=? AND agent_name=?",(mission,agent)).fetchone()
+    evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0])
+    # Earlier durable turn proof must refer to the same successful live turn,
+    # not just the same mission label. Current stopped status is independently
+    # evaluated above; the stopped result digest may legitimately differ.
+    live=json.loads((client.home/"turn-evidence.json").read_text())
+    for k in ("mission","route","route_digest","free_only","turn_complete","total_cost_usd"):
+        expected=mission if k=="mission" else evidence[k]
+        if live.get(k)!=expected:raise Denied("prior live turn proof mismatch")
+    if live.get("turn_proof")!="live-turn-complete" or not re.fullmatch("[0-9a-f]{64}",live.get("result_digest","")):
+        raise Denied("missing durable live turn proof")
+    baseline=json.loads((client.home/"fixture-baseline.json").read_text())
+    base=baseline["base"]
+    if not re.fullmatch("[0-9a-f]{40}",base):raise Denied("invalid recorded workspace baseline")
+    if {p.name for p in client.workspace.iterdir()}!={".git","candidate.md"} or client._git_metadata(base)!=baseline["git_metadata"]:
+        raise Denied("workspace metadata differs from trusted baseline")
+    if client._git("rev-parse","HEAD")!=base or client._git("--no-optional-locks","status","--porcelain","--untracked-files=all")!="M candidate.md" or client._git("remote"):
+        raise Denied("unexpected workspace or Git state")
+    if client._run(["git","-C",client.workspace,"show","HEAD:candidate.md"]).stdout!=client.before:
+        raise Denied("wrong actual public input baseline")
+    p=client.workspace/"candidate.md"
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>MAX_DOC:
+            raise Denied("unsafe rejected artifact")
+        with os.fdopen(fd,"rb",closefd=False) as f:data=f.read(MAX_DOC+1)
+        if len(data)!=info.st_size:raise Denied("rejected artifact changed during read")
+    finally:os.close(fd)
+    if data==client.after:raise Denied("not an exact-output rejection")
+    proof={**evidence,"mission":mission,"review_id":digest(client.plan),
+           "source_base_commit":client.plan["base_commit"],"workspace_base_commit":base,
+           "input_sha256":sha(client.before),"expected_sha256":sha(client.after),"actual_sha256":sha(data),
+           "live_result_digest":live["result_digest"],"git_verification":"exact-inventory+opencode-marker",
+           "reason":"EXACT_OUTPUT_MISMATCH"}
+    return data,proof
+
+
+def reconcile_rejected(receiver,sub,client):
+    """Persist a negative artifact in the existing receiver store; no spawn.
+
+    Separate from the success artifact/applied tables. An existing negative
+    record is replayable only if the same signed proof and actual bytes match.
+    """
+    import sqlite3
+    from core.vnext_authority import VERSION
+    if sub["capability"]!=REPO_DOC_CAPABILITY or sub["receiver_instance"]!=receiver.instance:
+        raise Denied("wrong rejected receiver")
+    op=sub["operation"]
+    with sqlite3.connect(receiver.filename.as_uri()+"?mode=ro",uri=True) as db:
+        row=db.execute("SELECT mission,state FROM timon_attempts WHERE operation=?",(op,)).fetchone()
+    if row is None or row[1] not in ("UNKNOWN","REJECTED") or not row[0] or receiver.lookup(op) is not None:
+        raise Denied("missing eligible unknown writer operation")
+    data,proof=read_stopped_rejection(client,row[0],op)
+    if (proof["review_id"],proof["input_sha256"],proof["expected_sha256"],proof["actual_sha256"])!=(
+            sub["review_id"],sub["proposal_input"],sub["source"],sha(data)) or sha(data)==sub["source"]:
+        raise Denied("rejection differs from exact writer contract")
+    body={"store":sub["store"],"effect":sub["effect"],"operation":op,"submission":digest(sub),
+          "receiver_instance":receiver.instance,"outcome":"OBSERVED_REJECTED","proposal":proof,
+          "evidence":digest({"operation":op,"submission":sub,"proposal":proof,"outcome":"OBSERVED_REJECTED"})}
+    env={"signer":receiver.receiver,"kind":"repo-doc-rejected-receipt","body":body}
+    receipt={**env,"signature":receiver.key.sign(canonical({"version":VERSION,**env}).encode()).hex()}
+    with sqlite3.connect(receiver.filename) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS rejected_artifacts(operation TEXT PRIMARY KEY,submission TEXT NOT NULL,data BLOB NOT NULL,receipt TEXT NOT NULL)")
+        prior=db.execute("SELECT submission,data,receipt FROM rejected_artifacts WHERE operation=?",(op,)).fetchone()
+        if prior is not None:
+            if prior!=(canonical(sub),data,canonical(receipt)):raise Denied("conflicting negative artifact evidence")
+            return receipt
+        changed=db.execute("UPDATE timon_attempts SET state='REJECTED' WHERE operation=? AND mission=? AND state='UNKNOWN'",
+                           (op,row[0])).rowcount
+        if changed!=1:raise Denied("rejected writer state changed")
+        db.execute("INSERT INTO rejected_artifacts VALUES(?,?,?,?)",(op,canonical(sub),data,canonical(receipt)))
+    return receipt
+
+
+def independently_observe_rejection(kernel,receiver_db,sub,receipt,client):
+    """Independent reference oracle checks exact signed negative and bytes."""
+    import sqlite3
+    signer,body,signed=kernel._signed(receipt,"receiver","repo-doc-rejected-receipt")
+    if signer!=sub["receiver"] or body["operation"]!=sub["operation"]:
+        raise Denied("wrong rejected receiver evidence")
+    data,proof=read_stopped_rejection(client,body["proposal"]["mission"],sub["operation"])
+    with sqlite3.connect(Path(receiver_db).as_uri()+"?mode=ro",uri=True) as db:
+        row=db.execute("SELECT submission,data,receipt FROM rejected_artifacts WHERE operation=?",(sub["operation"],)).fetchone()
+    if row is None or row!=(canonical(sub),data,canonical(signed)) or body["proposal"]!=proof:
+        raise Denied("independent rejected artifact evidence mismatch")
+    if sha(data)==sub["source"] or sha(data)!=body["proposal"]["actual_sha256"]:
+        raise Denied("independent rejected hash mismatch")
+    return {"effect":sub["effect"],"rejection":signed,"actual_sha256":sha(data),"result":"FAIL"}
