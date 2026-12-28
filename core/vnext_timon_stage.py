@@ -12,6 +12,8 @@ import sqlite3
 import stat
 import subprocess
 import time
+from datetime import datetime
+import configparser
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 from core.vnext_authority import VERSION,Denied,TIMON_CAPABILITY,canonical,digest
 from core.vnext_oracle_contract import artifact_tree,hash_bytes
@@ -51,11 +53,24 @@ def require_approved_workspace(workspace,roots):
     raise Denied("workspace outside operator-approved retaining-route roots")
 
 
-def verify_timon_evidence(result,mission,lines,free_only):
-    if (result.get("id")!=mission or result.get("interrupted_reason") or
-        result.get("status") not in ("completed","running") or
-        result.get("turn_complete") is not True or result.get("turn_active") is not False):
+def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None):
+    if result.get("id")!=mission or result.get("turn_active") is not False:
         raise Denied("Timon turn not proven complete")
+    if stopped_after is None:
+        if result.get("interrupted_reason") or result.get("status") not in ("completed","running") or result.get("turn_complete") is not True:
+            raise Denied("Timon turn not proven complete")
+        turn_proof="live-turn-complete"
+    else:
+        if result.get("status")!="terminated" or result.get("interrupted_reason")!="killed" or result.get("turn_complete") is not True:
+            raise Denied("not a confirmed scoped post-turn stop")
+        try:
+            stop_ms=int(datetime.fromisoformat(stopped_after.split()[0].replace("Z","+00:00")).timestamp()*1000)
+            ended=int(result["ended_at"])
+        except (ValueError,TypeError,KeyError) as exc:
+            raise Denied("missing stop timing evidence") from exc
+        if abs(ended-stop_ms)>5000:
+            raise Denied("stop timestamp mismatch")
+        turn_proof="result-before-scoped-stop"
     if type(result.get("total_cost_usd")) not in (int,float) or result["total_cost_usd"]!=0 or free_only!=1:
         raise Denied("unknown/paid or non-free mission")
     outcome=[]
@@ -69,6 +84,8 @@ def verify_timon_evidence(result,mission,lines,free_only):
         if e.get("type")=="result":
             if not isinstance(p,dict) or p.get("is_error") is not False:
                 raise Denied("Timon provider returned error")
+            if stopped_after is not None and (type(e.get("timestamp")) is not int or e["timestamp"]>stop_ms):
+                raise Denied("result not before scoped stop")
             outcome.append(p)
     if not outcome or not any(p.get("stop_reason")=="end_turn" and
         type(p.get("total_cost_usd")) in (int,float) and p["total_cost_usd"]==0 for p in outcome):
@@ -76,7 +93,7 @@ def verify_timon_evidence(result,mission,lines,free_only):
     if not lines or any(ROUTE not in line or f"model={MODEL} credential=anonymous cost=no-billable-credential" not in line for line in lines):
         raise Denied("missing or conflicting strict route")
     return {"route":MODEL,"route_digest":digest(lines),"result_digest":digest(result),
-            "total_cost_usd":0,"free_only":True,"turn_complete":True}
+            "total_cost_usd":0,"free_only":True,"turn_complete":True,"turn_proof":turn_proof}
 
 
 class TimonCLI:
@@ -105,7 +122,7 @@ class TimonCLI:
     def _git(self,*args,cwd=None):
         return self._run(["git","-C",str(cwd or self.workspace),*args]).stdout.decode().strip()
 
-    def _git_metadata(self):
+    def _git_metadata(self,base=None):
         root=self.workspace/".git"
         if not stat.S_ISDIR(root.lstat().st_mode) or root.is_symlink():
             raise Denied("unexpected Git metadata path")
@@ -117,7 +134,16 @@ class TimonCLI:
             if stat.S_ISREG(st.st_mode):
                 if st.st_nlink!=1 or st.st_size>2_000_000:
                     raise Denied("unexpected Git metadata file")
-                items.append((str(path.relative_to(root)),stat.S_IMODE(st.st_mode),hash_bytes(path.read_bytes())))
+                rel=str(path.relative_to(root))
+                data=path.read_bytes()
+                if rel=="opencode":
+                    # OpenCode v1.19.5 writes the Git project ID here (root
+                    # commit in an otherwise remote-less single-commit fixture).
+                    # Do not allow any other cache file or unexpected content.
+                    if base is None or data!=base.encode():
+                        raise Denied("unexpected OpenCode project marker")
+                    continue
+                items.append((rel,stat.S_IMODE(st.st_mode),hash_bytes(data)))
         return digest(items)
 
     def _manager_pid(self):
@@ -176,7 +202,8 @@ class TimonCLI:
         self._git("add","candidate.py")
         self._git("-c","user.name=AIOS fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture")
         base=self._git("rev-parse","HEAD")
-        self.git_metadata=self._git_metadata()
+        self.git_metadata=self._git_metadata(base)
+        (self.home/"fixture-baseline.json").write_text(canonical({"base":base,"git_metadata":self.git_metadata}))
         self.agent="aios-dr-reset-"+sub["operation"][:12]
         result=self._run([self.cli,"agent","create",self.agent,"--role","coder","--backend","opencode",
                            "--model",MODEL,"--cwd",self.workspace,"--permission-mode","acceptEdits",
@@ -249,13 +276,14 @@ class TimonCLI:
         with sqlite3.connect(dbpath,uri=True) as db:
             row=db.execute("SELECT free_only FROM missions WHERE id=?",(mission,)).fetchone()
         evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0])
+        (self.home/"turn-evidence.json").write_text(canonical({"mission":mission,**evidence}))
         # Stop the scoped agent before inspecting mutable output.
         self.stop()
         path=self.workspace/"candidate.py"
         info=path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
             raise Denied("candidate is not a single regular file")
-        if {p.name for p in self.workspace.iterdir()}!={".git","candidate.py"} or self._git_metadata()!=self.git_metadata:
+        if {p.name for p in self.workspace.iterdir()}!={".git","candidate.py"} or self._git_metadata(base)!=self.git_metadata:
             raise Denied("unexpected files or Git metadata changes")
         if self._git("rev-parse","HEAD")!=base or self._git("--no-optional-locks","status","--porcelain","--untracked-files=all")!="M candidate.py" or self._git("remote"):
             raise Denied("unexpected Git or workspace changes")
@@ -263,7 +291,89 @@ class TimonCLI:
         if data!=AFTER:
             raise Denied("candidate exact bytes not accepted")
         return data,{**evidence,"mission":mission,"input_tree":artifact_tree(BEFORE),
-                     "candidate_tree":artifact_tree(data),"base_commit":base}
+                     "candidate_tree":artifact_tree(data),"base_commit":base,
+                     "git_verification":"exact-inventory+opencode-marker"}
+
+    def recover_stopped_proposal(self,mission,agent,operation):
+        """Read-only recovery of the SAME completed turn, no spawn or model.
+
+        Earlier staging builds retained the initial Git inventory digest only
+        in memory. Where that digest was lost, independently prove semantic
+        single-commit state and name that weaker mode explicitly in the receipt.
+        """
+        self.preflight()
+        if not MISSION.fullmatch(mission) or agent!="aios-dr-reset-"+operation[:12]:
+            raise Denied("wrong recovery mission identity")
+        result=json.loads(self._run([self.cli,"status",mission],timeout=20).stdout)
+        if result.get("agent_name")!=agent or result.get("backend_override")!="opencode" or result.get("model_override")!=MODEL:
+            raise Denied("wrong recovery route/agent")
+        lines=[];stops=[]
+        for log in sorted((self.state/"tmp").glob("daemon-*.log")):
+            with log.open(errors="replace") as fh:
+                for line in fh:
+                    if f"[strict-route:{mission[:8]}]" in line:lines.append(line.rstrip("\n"))
+                    if f"[stop] agent {agent} by daemon:" in line:stops.append(line.rstrip("\n"))
+        if len(stops)!=1:
+            raise Denied("no unique scoped stop evidence")
+        with sqlite3.connect((self.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
+            row=db.execute("SELECT free_only FROM missions WHERE id=? AND agent_name=?",(mission,agent)).fetchone()
+        evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0])
+        base=self._semantic_git()
+        baseline=self.home/"fixture-baseline.json"
+        mode="semantic-recovery-opencode-marker"
+        if baseline.exists():
+            saved=json.loads(baseline.read_text())
+            if saved!={"base":base,"git_metadata":self._git_metadata(base)}:
+                raise Denied("persisted baseline metadata differs")
+            mode="exact-inventory+opencode-marker"
+        data=(self.workspace/"candidate.py").read_bytes()
+        if data!=AFTER:
+            raise Denied("recovered artifact differs")
+        return data,{**evidence,"mission":mission,"input_tree":artifact_tree(BEFORE),
+                     "candidate_tree":artifact_tree(data),"base_commit":base,"git_verification":mode}
+
+    def _semantic_git(self):
+        if {p.name for p in self.workspace.iterdir()}!={".git","candidate.py"}:
+            raise Denied("unexpected workspace entries")
+        git=self.workspace/".git"; candidate=self.workspace/"candidate.py"
+        if git.is_symlink() or not git.is_dir() or candidate.is_symlink() or not candidate.is_file() or candidate.stat().st_nlink!=1:
+            raise Denied("unsafe workspace paths")
+        # Check config and hooks *before* invoking Git on agent-owned metadata.
+        for p in git.rglob("*"):
+            if p.is_symlink() or (p.is_file() and p.stat().st_nlink!=1):
+                raise Denied("unsafe Git metadata")
+        cfg=configparser.RawConfigParser()
+        cfg.read_string((git/"config").read_text())
+        if cfg.sections()!=["core"] or dict(cfg["core"])!={"repositoryformatversion":"0","filemode":"true","bare":"false","logallrefupdates":"true"}:
+            raise Denied("unexpected Git config")
+        if any(not f.name.endswith(".sample") or not f.is_file() for f in (git/"hooks").iterdir()):
+            raise Denied("unexpected Git hook")
+        # Only normal initial repository metadata, three loose objects and
+        # exact project marker. No custom refs, hooks, worktrees or alternates.
+        fixed={"COMMIT_EDITMSG","HEAD","config","description","index","info/exclude",
+               "logs/HEAD","logs/refs/heads/main","refs/heads/main","opencode"}
+        meta={str(p.relative_to(git)) for p in git.rglob("*") if p.is_file()}
+        extra={p for p in meta-fixed if not re.fullmatch(r"hooks/[a-zA-Z0-9_-]+\.sample|objects/[0-9a-f]{2}/[0-9a-f]{38}",p)}
+        if extra or not fixed<=meta:
+            raise Denied("unexpected Git metadata path")
+        base=self._git("rev-parse","HEAD")
+        if not re.fullmatch("[0-9a-f]{40}",base) or (git/"opencode").read_bytes()!=base.encode():
+            raise Denied("invalid OpenCode project marker")
+        if self._git("rev-list","--all","--count")!="1" or self._git("for-each-ref","--format=%(refname) %(objectname)")!=f"refs/heads/main {base}":
+            raise Denied("unexpected history or refs")
+        tree=self._git("ls-tree","-r","HEAD")
+        if not re.fullmatch(r"100644 blob [0-9a-f]{40}\tcandidate\.py",tree):
+            raise Denied("unexpected baseline tree")
+        if self._run(["git","-C",self.workspace,"show","HEAD:candidate.py"]).stdout!=BEFORE:
+            raise Denied("unexpected baseline bytes")
+        objects=dict(line.split(": ",1) for line in self._git("count-objects","-v").splitlines())
+        if any(objects.get(k)!=v for k,v in {"count":"3","in-pack":"0","packs":"0","garbage":"0"}.items()):
+            raise Denied("unexpected Git objects")
+        self._git("fsck","--full","--no-reflogs")
+        self._git("diff","--cached","--quiet")
+        if self._git("--no-optional-locks","status","--porcelain","--untracked-files=all")!="M candidate.py" or self._git("remote"):
+            raise Denied("unexpected Git status or remotes")
+        return base
 
     def stop(self):
         if self.created:
@@ -303,20 +413,7 @@ class TimonProposalReceiver(FixtureReceiver):
             with sqlite3.connect(self.filename) as db:
                 db.execute("UPDATE timon_attempts SET mission=?,state='OBSERVING' WHERE operation=?",(mission,op))
             data,proof=client.observe(mission,base)
-            if artifact_tree(data)!=sub["source"]:
-                raise Denied("actual proposal tree differs")
-            body={"store":sub["store"],"effect":sub["effect"],"operation":op,
-                  "submission":digest(sub),"receiver_instance":self.instance,
-                  "evidence":digest({"operation":op,"submission":sub,"proposal":proof}),
-                  "outcome":"OBSERVED_SUCCESS","proposal":proof}
-            payload={"version":VERSION,"signer":self.receiver,"kind":"receipt","body":body}
-            receipt={"signer":self.receiver,"kind":"receipt","body":body,
-                     "signature":self.key.sign(canonical(payload).encode()).hex()}
-            with sqlite3.connect(self.filename) as db:
-                db.execute("INSERT INTO applied VALUES(?,?,?)",(op,canonical(sub),canonical(receipt)))
-                db.execute("INSERT INTO proposal_artifacts VALUES(?,?,?)",(op,data,canonical(proof)))
-                db.execute("UPDATE timon_attempts SET state='OBSERVED' WHERE operation=?",(op,))
-            return receipt
+            return self._store_proposal(sub,data,proof)
         except BaseException as exc:
             with sqlite3.connect(self.filename) as db:
                 if isinstance(exc,SpawnUncertain):
@@ -327,3 +424,35 @@ class TimonProposalReceiver(FixtureReceiver):
             raise
         finally:
             client.stop()
+
+
+    def _store_proposal(self,sub,data,proof):
+        op=sub["operation"]
+        if artifact_tree(data)!=sub["source"]:
+            raise Denied("actual proposal tree differs")
+        body={"store":sub["store"],"effect":sub["effect"],"operation":op,
+              "submission":digest(sub),"receiver_instance":self.instance,
+              "evidence":digest({"operation":op,"submission":sub,"proposal":proof}),
+              "outcome":"OBSERVED_SUCCESS","proposal":proof}
+        payload={"version":VERSION,"signer":self.receiver,"kind":"receipt","body":body}
+        receipt={"signer":self.receiver,"kind":"receipt","body":body,
+                 "signature":self.key.sign(canonical(payload).encode()).hex()}
+        with sqlite3.connect(self.filename) as db:
+            db.execute("INSERT INTO applied VALUES(?,?,?)",(op,canonical(sub),canonical(receipt)))
+            db.execute("INSERT INTO proposal_artifacts VALUES(?,?,?)",(op,data,canonical(proof)))
+            db.execute("UPDATE timon_attempts SET state='OBSERVED' WHERE operation=?",(op,))
+        return receipt
+
+    def reconcile_existing(self,sub,client):
+        op=sub["operation"]
+        if sub["capability"]!=TIMON_CAPABILITY or sub["receiver_instance"]!=self.instance:
+            raise Denied("wrong reconciliation receiver")
+        prior=self.lookup(op)
+        if prior is not None:
+            return prior
+        with sqlite3.connect(self.filename.as_uri()+"?mode=ro",uri=True) as db:
+            row=db.execute("SELECT mission,state FROM timon_attempts WHERE operation=?",(op,)).fetchone()
+        if row is None or row[1]!="UNKNOWN" or not isinstance(row[0],str):
+            raise Denied("no correlated unknown existing mission")
+        data,proof=client.recover_stopped_proposal(row[0],"aios-dr-reset-"+op[:12],op)
+        return self._store_proposal(sub,data,proof)

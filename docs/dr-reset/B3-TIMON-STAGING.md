@@ -71,3 +71,32 @@ B3 scope does not qualify production multi-principal service isolation, actual
 Git source integration / arbitrary candidate execution, or current provider
 availability beyond the single observed run. B4 legacy migration and B5
 production service/W/oracle qualification remain distinct gates.
+
+
+### Read-only recovery of a completed proposal
+
+OpenCode 1.19.5 [project resolution and cache implementation](https://github.com/anomalyco/opencode/blob/v1.19.5/packages/core/src/project.ts#L105-L125)
+writes the project ID to the Git common directory's `opencode` file. For this
+remote-less one-root-commit synthetic fixture, the only permitted metadata
+addition is a regular non-linked `.git/opencode` whose bytes equal the exact
+base commit ID. All other Git metadata must match the initial inventory.
+The adapter persists that initial inventory digest and typed turn evidence
+before cleanup, to survive observer failure.
+
+An already-known successful turn that was subsequently stopped can be
+reconciled using **only status reads of the same durable mission ID**. The
+stored successful zero-cost result must precede the unique scoped stop event.
+The independent read-only Git semantic inspection confirms the original
+one-commit history, exact baseline file, three loose Git objects, no new refs
+or remote, no active hooks, exact scoped marker, one expected changed file
+and no other files. Where an earlier staging build retained the full metadata
+digest only in memory, the signed receipt explicitly states
+`semantic-recovery-opencode-marker`, not byte-identical metadata proof. It
+does not promote this weaker evidence to a general production workspace
+integrity guarantee. The actual candidate is still checked by the independent
+fixture oracle before terminal PASS. This recovery does not create another
+model request or grant authority to resend a SUBMITTING/UNKNOWN proposal.
+
+`python -m scripts.dr_reset_timon_reconcile --root <existing-stage-root>
+--workspace <existing-approved-fixture-workspace> --timon-repo <pinned-service-source>
+--timon-state <dedicated-service-state>`

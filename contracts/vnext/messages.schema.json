@@ -374,7 +374,9 @@
                 "base_commit",
                 "total_cost_usd",
                 "free_only",
-                "turn_complete"
+                "turn_complete",
+                "turn_proof",
+                "git_verification"
               ],
               "properties": {
                 "mission": {
@@ -412,6 +414,18 @@
                 },
                 "turn_complete": {
                   "const": true
+                },
+                "turn_proof": {
+                  "enum": [
+                    "live-turn-complete",
+                    "result-before-scoped-stop"
+                  ]
+                },
+                "git_verification": {
+                  "enum": [
+                    "exact-inventory+opencode-marker",
+                    "semantic-recovery-opencode-marker"
+                  ]
                 }
               }
             }

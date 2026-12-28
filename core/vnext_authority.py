@@ -577,7 +577,7 @@ class Kernel:
             facts={"operation":sub["operation"],"submission":sub}
             if sub["capability"]==TIMON_CAPABILITY:
                 proof=receipt.get("proposal")
-                exact(proof,"mission input_tree candidate_tree route route_digest result_digest base_commit total_cost_usd free_only turn_complete")
+                exact(proof,"mission input_tree candidate_tree route route_digest result_digest base_commit total_cost_usd free_only turn_complete turn_proof git_verification")
                 identifier(proof["mission"])
                 for key in ("input_tree","candidate_tree","route_digest","result_digest"):
                     hex_digest(proof[key])
@@ -589,6 +589,8 @@ class Kernel:
                     raise Denied("unverified free route")
                 if type(proof["base_commit"]) is not str or not re.fullmatch("[0-9a-f]{40}",proof["base_commit"]):
                     raise Denied("invalid fixture baseline")
+                if proof["turn_proof"] not in ("live-turn-complete","result-before-scoped-stop") or proof["git_verification"] not in ("exact-inventory+opencode-marker","semantic-recovery-opencode-marker"):
+                    raise Denied("unsupported proposal evidence mode")
                 facts["proposal"]=proof
             elif "proposal" in receipt:
                 raise Denied("unexpected proposal receipt")
