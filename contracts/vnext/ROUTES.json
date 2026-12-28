@@ -1,5 +1,5 @@
 {
-  "version": "B4-reference-1",
+  "version": "B5-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -16,7 +16,8 @@
     "memory-read",
     "legacy-history",
     "legacy-history-read",
-    "legacy-proposal"
+    "legacy-proposal",
+    "evidence-read"
   ],
   "fixture_capabilities": [
     "fixture.counter",
@@ -91,6 +92,7 @@
     "core/vnext_authority.py",
     "core/vnext_broker.py",
     "core/vnext_endpoint.py",
+    "core/vnext_ipc.py",
     "core/vnext_ledger.py",
     "core/vnext_memory.py",
     "core/vnext_migration.py",
@@ -98,12 +100,18 @@
     "core/vnext_oracle_contract.py",
     "core/vnext_receiver.py",
     "core/vnext_retirement.py",
+    "core/vnext_service.py",
     "core/vnext_timon_stage.py",
+    "core/vnext_witness_ipc.py",
     "docs/dr-reset/ARCHITECTURE.md",
     "docs/dr-reset/B2-RECOVERY.md",
     "docs/dr-reset/B3-TIMON-STAGING.md",
     "docs/dr-reset/B4-LEGACY-MIGRATION.md",
+    "docs/dr-reset/B5-QUALIFICATION.md",
+    "docs/dr-reset/systemd/aios-fixture-kernel.service",
+    "docs/dr-reset/systemd/aios-fixture-witness.service",
     "scripts/__init__.py",
+    "scripts/dr_reset_fixture_service.py",
     "scripts/dr_reset_reference_demo.py",
     "scripts/dr_reset_timon_reconcile.py",
     "scripts/dr_reset_timon_stage.py"

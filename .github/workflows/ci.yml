@@ -27,7 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - name: Checkout pinned Harness Gateway v5 CLI for cross-repository retry tests
         run: |
           mkdir -p "$RUNNER_TEMP/harness-gateway"
@@ -35,21 +37,21 @@ jobs:
           git -C "$RUNNER_TEMP/harness-gateway" remote add origin https://github.com/yanhul/harness-gateway.git
           git -C "$RUNNER_TEMP/harness-gateway" fetch --depth 1 origin ec6a2b5ed78f5229c4081237886717510f8c9d66
           git -C "$RUNNER_TEMP/harness-gateway" checkout --detach FETCH_HEAD
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          python-version: "3.12"
-      - uses: actions/setup-java@v4
+          python-version: "3.12.16"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
           packages: platform-tools
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: "8.10"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pytest PyYAML cryptography
+        run: python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/CI-TEST-LOCK.txt
       - name: Six-layer boundary gate (strict against reviewed baseline)
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
       - name: Run test suite
@@ -71,17 +73,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          python-version: "3.12"
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12.16"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pytest cryptography
+        run: python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/CI-TEST-LOCK.txt
       - name: Provision dedicated-UID boundary and run OS-level adversarial tests
         run: sudo bash scripts/minimind_isolation_e2e.sh "$GITHUB_WORKSPACE" "$(command -v python)"
       - name: Upload isolation evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: minimind-key-isolation-${{ github.run_id }}
           path: /tmp/aios-isolation-logs/
@@ -96,10 +100,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          python-version: "3.12"
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12.16"
       - name: Checkout MiniMind capability provider
         run: |
           git clone --depth 1 --no-checkout https://github.com/jingyaogong/minimind.git "$RUNNER_TEMP/minimind"
@@ -114,3 +120,31 @@ jobs:
           flag=""; [ "$REQUIRE" = true ] && flag="--require-available"
           python scripts/check_minimind_capability.py --root "$RUNNER_TEMP/minimind" $flag
 
+
+  vnext-os-qualification:
+    name: vnext-os-qualification (reference only)
+    # Disposable GitHub Linux runner, never an arbitrary PR or shared VPS.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dot/aios-dr-reset'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12.16"
+      - name: Install hash-pinned reference runtime dependencies
+        run: python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt
+      - name: Exercise actual separate Linux UIDs, peer sockets and witness custody
+        run: |
+          set -o pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e | tee "$RUNNER_TEMP/b5-linux-reference.json"
+      - name: Publish model-free Linux evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vnext-linux-reference-${{ github.run_id }}
+          path: ${{ runner.temp }}/b5-linux-reference.json
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,64 @@
+# B5: Linux reference qualification and packaging
+
+Status: **MODEL-FREE REFERENCE ONLY; production HOLD.** The six logical
+layers are unchanged; the fixture splits the kernel, witness and role keys
+across actual OS principals rather than merely labelling in-process keys.
+
+## Reproducible gate
+
+The review-branch GitHub Actions Linux job provisions eight distinct,
+non-root UIDs on a disposable hosted runner. It extracts the allowlisted
+reference ZIP, generates private Ed25519 keys under their respective role
+UIDs, provisions an independent witness database and a local fixture ledger,
+and starts two Unix socket services. SO_PEERCRED binds each request to the
+configured role UID, separate from envelope signature verification. Calls to
+the witness are kernel-only except signed negative operations of the owner
+and witness. A bounded frame, a bounded pool, strict JSON parsing and
+fail-closed error handling apply. No TCP, generic commands or model requests.
+
+The gate checks peer impersonation and private file access, a real local
+counter increment with oracle receipt and no duplicate dispatch, negative
+authority while the kernel is down, witness loss, restart, and rejection
+of an old ledger restored under the actual kernel UID. The witness keeps
+its own head. Tests report actual effect counts and explicitly label scope.
+
+## Supply chain and service examples
+
+Build with `python -m scripts.dr_reset_build_bundle --output <fresh.zip>`.
+The distribution lists and hashes its files and excludes historical runtime
+routes. Install the reference runtime on a disposable Linux x86-64 environment
+with Python 3.12.16 using the provided
+`pip install --require-hashes --only-binary=:all: -r contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt`.
+The hashes pin the approved wheel files, not all platforms. CI uses its
+separate hash-locked test dependency manifest and SHA-pinned actions.
+
+The two systemd examples are **not installed or qualified systemd units**.
+They require root-provisioned UID identities, root-owned immutable config
+and release files, independent private storage under each service account,
+and shared-group socket access (not shared key/data access). Set exact
+paths and bind principal IDs to actual UIDs. The operator must explicitly
+initialize the fresh ledger, sign the short-lived owner fixture grants,
+and initialize W with that exact genesis. Never reinitialize missing
+production authority data or delete stale sockets unless the process is
+confirmed stopped. Do not run the disposable root CI script on a shared VPS.
+The actual CI runs processes directly, not systemd.
+
+## Remaining gates and threat model
+
+* W is a separate UID and process **on the same runner**, not independently
+  administered production infrastructure. Root, the trusted release owner,
+  kernel compromise and separate issuer/witness key custody need distinct
+  production contracts. The fixture grant is pre-provisioned, bounded and
+  short-lived, not a production issuer lifecycle.
+* The witness fence is held across a live local socket session. Witness
+  process death or connection loss during local commit can interrupt the
+  fence; this does not prove global atomicity or revocation against an
+  external provider. Unknown effects must reconcile, never resend blindly.
+* The actual oracle here observes a deterministic local counter; B3's
+  separate Timon proposal is evidence of one staged coding run, not blanket
+  provider or repository publication authority.
+* External W/negative availability, provider-side acceptance fencing,
+  independent external F7 oracle, systemd deployment and host provenance,
+  domain adapters, operational rotation/backup/recovery and production
+  deployment approval remain HOLD. Retired routes remain blocked. No
+  migration of legacy receipts into new authority is permitted.

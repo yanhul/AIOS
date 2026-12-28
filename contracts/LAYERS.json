@@ -32,7 +32,8 @@
       "core.vnext_oracle",
       "core.vnext_migration",
       "core.vnext_memory",
-      "core.vnext_retirement"
+      "core.vnext_retirement",
+      "core.vnext_witness_ipc"
     ],
     "5": [
       "core.mutation",
@@ -68,7 +69,9 @@
       "core.vnext_broker",
       "core.vnext_endpoint",
       "core.vnext_receiver",
-      "core.vnext_timon_stage"
+      "core.vnext_timon_stage",
+      "core.vnext_ipc",
+      "core.vnext_service"
     ],
     "X": [
       "core",

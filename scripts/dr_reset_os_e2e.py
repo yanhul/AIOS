@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Real Linux peer-UID and witness custody qualification, disposable CI ONLY.
+
+No external provider, model call, Git write, or shared-host deployment. The
+existing source fixture is packed into a root-owned allowlisted reference
+distribution. Each role key is generated inside its actual role UID.
+"""
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+
+from core.vnext_authority import VERSION,CAPABILITY,MANIFEST,POLICY,Kernel,digest
+from scripts.dr_reset_build_bundle import build
+
+ROOT=Path(__file__).resolve().parents[1]
+ROLES=("owner","issuer","worker","broker","oracle","witness")
+ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"}
+
+
+def main():
+    if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID","")):
+        raise SystemExit("BLOCKED: only disposable GitHub Linux CI, never shared VPS")
+    if sys.platform!="linux":raise SystemExit("BLOCKED: Linux required")
+    base=Path(tempfile.mkdtemp(prefix="aios-b5-ci-",dir="/tmp"))
+    base.chmod(0o755)
+    tag=uuid.uuid4().hex[:8];group="a5g"+tag
+    users={};procs={};checks=[];created_group=False
+    python=str(Path(sys.executable).absolute())
+    lib=base/"lib"
+    def cmd(args,**kw):
+        return subprocess.run(args,check=True,env=ENV,capture_output=True,text=True,timeout=40,**kw)
+    def role_argv(role,source,*args):
+        return ["runuser","-u",users[role].pw_name,"--",python,"-I","-c",
+                "import sys;sys.path.insert(0,"+repr(str(lib))+");"+source,*map(str,args)]
+    def run(role,source,*args,data=None):
+        return cmd(role_argv(role,source,*args),input=data).stdout.strip()
+    def sign(role,kind,body):
+        code=("import json,sys;from pathlib import Path;from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey;"
+              "from core.vnext_authority import VERSION,canonical;"
+              "k=Ed25519PrivateKey.from_private_bytes(bytes.fromhex(Path(sys.argv[1]).read_text()));"
+              "b=json.load(sys.stdin);p={'version':VERSION,'signer':sys.argv[2],'kind':sys.argv[3],'body':b};"
+              "print(json.dumps({'signer':p['signer'],'kind':p['kind'],'body':b,'signature':k.sign(canonical(p).encode()).hex()}))")
+        return json.loads(run(role,code,dirs[role]/"key",role,kind,data=json.dumps(body)))
+    def ask(role,message,service="kernel"):
+        code="import json,sys;from core.vnext_service import request;print(json.dumps(request(sys.argv[1],int(sys.argv[2]),json.load(sys.stdin))))"
+        return json.loads(run(role,code,sockets[service],users[service].pw_uid,data=json.dumps(message)))
+    def ok(reply):
+        if reply.get("ok") is not True:raise AssertionError(reply)
+        return reply.get("value")
+    def no(reply):
+        if reply.get("ok") is not False:raise AssertionError("unexpected authority: "+str(reply))
+    def start(role):
+        source="import sys;from core.vnext_service import load_config,serve_"+role+";serve_"+role+"(load_config(sys.argv[1]))"
+        log=base/f"{role}.log"
+        with log.open("ab") as f:
+            p=subprocess.Popen(role_argv(role,source,config),env=ENV,stdout=f,stderr=f,start_new_session=True)
+        procs[role]=p
+        deadline=time.monotonic()+35
+        while time.monotonic()<deadline:
+            if p.poll() is not None:raise RuntimeError(role+" service failed: "+log.read_text(errors="replace")[-3000:])
+            if sockets[role].exists():return
+            time.sleep(.1)
+        raise RuntimeError(role+" socket never appeared: "+log.read_text(errors="replace")[-3000:])
+    def stop(role):
+        p=procs.pop(role,None)
+        if p is not None:
+            if p.poll() is None:
+                os.killpg(p.pid,signal.SIGTERM)
+                try:p.wait(timeout=8)
+                except subprocess.TimeoutExpired:os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=5)
+        path=sockets.get(role)
+        if path is not None and path.exists():
+            if not path.is_socket():raise AssertionError("unexpected non-socket at fixture endpoint")
+            path.unlink()
+    def snapshot(dest):
+        run("kernel","import sqlite3,sys,os;os.umask(0o077);a=sqlite3.connect(sys.argv[1]);b=sqlite3.connect(sys.argv[2]);a.backup(b);a.close();b.close()",ledger,dest)
+    def restore(src):
+        run("kernel","import sqlite3,sys;a=sqlite3.connect(sys.argv[1]);b=sqlite3.connect(sys.argv[2]);a.backup(b);a.close();b.close()",src,ledger)
+    def actual_count():
+        with sqlite3.connect(ledger.as_uri()+"?mode=ro",uri=True) as db:return db.execute("SELECT count(*) FROM fixture_sends").fetchone()[0]
+    dirs={};sockets={}
+    try:
+        cmd(["groupadd","--system",group]);created_group=True
+        gid=grp.getgrnam(group).gr_gid
+        for role in (*ROLES,"kernel","intruder"):
+            name="a5"+role[:3]+tag
+            cmd(["useradd","--system","--user-group","--no-create-home","--shell","/usr/sbin/nologin","--groups",group,name])
+            user=pwd.getpwnam(name);users[role]=user
+            directory=base/role;directory.mkdir(mode=0o700)
+            os.chown(directory,user.pw_uid,user.pw_gid);dirs[role]=directory
+        for role in ("kernel","witness"):
+            d=base/(role+"-socket");d.mkdir()
+            os.chown(d,users[role].pw_uid,gid);d.chmod(0o2750)
+            sockets[role]=d/"service.sock"
+        build(ROOT,base/"reference.zip")
+        lib.mkdir()
+        with zipfile.ZipFile(base/"reference.zip") as z:z.extractall(lib)
+        for p in lib.rglob("*"):p.chmod(0o755 if p.is_dir() else 0o644)
+        keys={}
+        keygen=("import os,sys;from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey;"
+                "from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat,PrivateFormat,NoEncryption;"
+                "k=Ed25519PrivateKey.generate();fd=os.open(sys.argv[1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);"
+                "os.write(fd,k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()).hex().encode());os.close(fd);"
+                "print(k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex())")
+        for role in ROLES:
+            keys[role]={"role":role,"uid":users[role].pw_uid,"key":run(role,keygen,dirs[role]/"key")}
+        checks.append("distinct role UIDs generated private keys")
+        ledger=dirs["kernel"]/"ledger.sqlite";anchor=dirs["witness"]/"anchor.sqlite"
+        genesis=json.loads(run("kernel","import json,sys;from core.vnext_service import kernel_init;print(json.dumps(kernel_init(sys.argv[1])))",ledger))
+        store=genesis["store"];now=int(time.time())
+        contracts=[];permits=[];grants=[];effects=[]
+        for n in (1,2):
+            c=dict(version=VERSION,store=store,owner="owner",tenant="public",project="fixture",
+                   mission=f"m{n}",node="one",worker="worker",issuer="issuer",capability=CAPABILITY,
+                   manifest=MANIFEST,policy=POLICY,receiver="local",receiver_instance=None,target="counter",
+                   action="increment",source="a"*64,proposal_input=None,oracle_suite=None,oracle_runner=None,
+                   cost_usd=0,max_attempts=1,expires=now+300)
+            p=dict(id=f"p{n}",contract=digest(c),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
+            grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=p["id"],permit_digest=digest(p),expires=now+270)))
+            contracts.append(c);permits.append(p);effects.append(Kernel.effect_id(c))
+        config=base/"fixture.json"
+        config.write_text(json.dumps({"mode":"B5_ISOLATED_FIXTURE","store":store,"initial_head":genesis["head"],
+            "principals":keys,"kernel_uid":users["kernel"].pw_uid,"witness":"witness",
+            "witness_key":str(dirs["witness"]/"key"),"anchor_db":str(anchor),"ledger":str(ledger),
+            "kernel_socket":str(sockets["kernel"]),"witness_socket":str(sockets["witness"]),"grant":grants}))
+        config.chmod(0o644)
+        run("witness","import sys;from core.vnext_service import witness_init,load_config;witness_init(load_config(sys.argv[1]))",config)
+        start("witness");start("kernel")
+        # The actual worker cannot read the trusted stores or any other key.
+        secrets=[ledger,anchor,*(dirs[r]/"key" for r in ("owner","issuer","broker","oracle","witness"))]
+        denied=json.loads(run("worker","import json,sys;r=[]\nfor p in sys.argv[1:]:\n try:\n  open(p,'rb').read();r.append(False)\n except PermissionError:r.append(True)\nprint(json.dumps(r))",*secrets))
+        assert denied==[True]*len(secrets)
+        checks.append("worker cannot read ledger anchor or five other keys")
+        check_read="import sys;open(sys.argv[1],'rb').read()"
+        for role,paths in (("kernel",[anchor,dirs["witness"]/"key"]),("witness",[ledger,dirs["owner"]/"key"]),("oracle",[ledger,dirs["broker"]/"key"])):
+            for path in paths:
+                try:run(role,check_read,path)
+                except subprocess.CalledProcessError as exc:
+                    assert "PermissionError" in exc.stderr, exc.stderr
+                else:raise AssertionError("unexpected private file access")
+        checks.append("kernel witness oracle have distinct key and storage custody")
+        no(ask("kernel",{"op":"checkpoint","args":["issuer","unknown","b"*64]},"witness"))
+        no(ask("kernel",{"op":"checkpoint","args":["issuer","p1","bad"]},"witness"))
+        checks.append("unprovisioned grants and malformed challenge rejected")
+        for c,p,e in zip(contracts,permits,effects):
+            assert ok(ask("owner",{"request":sign("owner","contract",c)}))==digest(c)
+            assert ok(ask("worker",{"request":sign("worker","claim",{"contract":digest(c),"effect":e}),
+                                   "permit":sign("issuer","permit",p)}))=="CLAIMED"
+        snap=dirs["kernel"]/"pre-effect.sqlite";snapshot(snap)
+        send1=sign("broker","send",{"effect":effects[0]})
+        no(ask("worker",{"request":send1}))
+        no(ask("intruder",{"request":send1}))
+        no(ask("worker",{"op":"checkpoint","args":["issuer","p1","b"*64]},"witness"))
+        assert actual_count()==0
+        checks.append("peer UID denies replay of another principal and W call")
+        assert ok(ask("broker",{"request":send1}))=="OBSERVED"
+        result=ok(ask("oracle",{"request":sign("oracle","evidence-read",{"store":store,"effect":effects[0]})}))
+        assert result["receipt"]["observed"]=="fixture.counter.inserted" and result["authority"]=="NONE"
+        decision={"effect":effects[0],"receipt":digest(result["receipt"]),"evidence":result["evidence"],"result":"PASS"}
+        assert ok(ask("oracle",{"request":sign("oracle","decision",decision)}))=="PASS"
+        assert ok(ask("broker",{"request":send1}))=="TERMINAL"
+        assert actual_count()==1
+        checks.append("actual one fixture effect and separate oracle signature")
+        # Stop kernel while the independent negative authority stays reachable.
+        stop("kernel")
+        revoke=sign("owner","revoke",{"domain":"permit","subject":"p2"})
+        no(ask("worker",{"op":"negative","args":[store,"permit","p2",revoke]},"witness"))
+        ok(ask("owner",{"op":"negative","args":[store,"permit","p2",revoke]},"witness"))
+        start("kernel")
+        denied_reply=ask("broker",{"request":sign("broker","send",{"effect":effects[1]})})
+        no(denied_reply);assert denied_reply["reason"]=="REVOKED"
+        assert ok(ask("broker",{"request":send1}))=="TERMINAL" and actual_count()==1
+        checks.append("independent owner negative while kernel down blocks second effect after restart")
+        stop("witness")
+        denied_reply=ask("broker",{"request":send1}); no(denied_reply)
+        assert denied_reply["reason"]=="ANCHOR_DENIED"
+        assert actual_count()==1
+        checks.append("independent W outage fails closed")
+        start("witness")
+        assert ok(ask("broker",{"request":send1}))=="TERMINAL"
+        stop("kernel")
+        restore(snap)
+        start("kernel")
+        denied_reply=ask("broker",{"request":send1}); no(denied_reply)
+        assert denied_reply["reason"]=="ANCHOR_DENIED"
+        assert actual_count()==0
+        checks.append("restored old ledger refused by independent retained witness head")
+        result={"status":"PASS_B5_LINUX_REFERENCE","production":"HOLD","actual_distinct_uids":len(users),
+                "checks":checks,"actual_effects_before_restore":1,"actual_effects_after_restore":0,
+                "external_model_calls":0,"scope":"isolated local counter + distinct UID signed socket IPC"}
+        print(json.dumps(result,sort_keys=True))
+    finally:
+        for role in list(procs):stop(role)
+        for user in reversed(list(users.values())):
+            subprocess.run(["userdel",user.pw_name],env=ENV,capture_output=True,timeout=10)
+        if created_group:subprocess.run(["groupdel",group],env=ENV,capture_output=True,timeout=10)
+        shutil.rmtree(base)
+
+
+if __name__=="__main__":
+    main()

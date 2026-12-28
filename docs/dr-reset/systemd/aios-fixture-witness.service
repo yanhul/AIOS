@@ -1,0 +1,24 @@
+# EXAMPLE ONLY. Not installed; requires explicit fixture provisioning.
+[Unit]
+Description=AIOS B5 isolated reference fixture witness
+[Service]
+Type=simple
+User=aios-witness
+Group=aios-fixture-ipc
+WorkingDirectory=/opt/aios-reference
+ExecStart=/opt/aios-reference/venv/bin/python -I -c "import sys;sys.path.insert(0,'/opt/aios-reference');from core.vnext_service import load_config,serve_witness;serve_witness(load_config('/etc/aios-reference/fixture.json'))"
+UMask=0077
+RuntimeDirectory=aios-fixture-witness
+RuntimeDirectoryMode=2750
+StateDirectory=aios-fixture-witness
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+TasksMax=64
+MemoryMax=256M
+Restart=no

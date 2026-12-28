@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AIOS DR-RESET B4 reference request",
-  "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes.",
+  "title": "AIOS DR-RESET B5 reference request",
+  "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes. evidence-read is a signed oracle-only local fixture service view.",
   "$defs": {
     "contract": {
       "type": "object",
@@ -1372,6 +1372,50 @@
           "pattern": "^[0-9a-f]{128}$"
         }
       }
+    },
+    "evidence-read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "effect"
+      ],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "evidence-readEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "evidence-read"
+        },
+        "body": {
+          "$ref": "#/$defs/evidence-read"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
     }
   },
   "oneOf": [
@@ -1544,6 +1588,18 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/legacy-proposalEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/evidence-readEnvelope"
         }
       }
     }
