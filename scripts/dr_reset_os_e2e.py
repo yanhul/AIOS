@@ -178,14 +178,15 @@ def main():
         revoke=sign("owner","revoke",{"domain":"permit","subject":"p2"})
         no(ask("worker",{"op":"negative","args":[store,"permit","p2",revoke]},"witness"))
         ok(ask("owner",{"op":"negative","args":[store,"permit","p2",revoke]},"witness"))
+        assert ok(ask("kernel",{"op":"is_negative","args":[store,"issuer","p2"]},"witness")) is True
         start("kernel")
         denied_reply=ask("broker",{"request":sign("broker","send",{"effect":effects[1]})})
-        no(denied_reply);assert denied_reply["reason"]=="REVOKED"
+        no(denied_reply);assert denied_reply["reason"]=="REVOKED", denied_reply
         assert ok(ask("broker",{"request":send1}))=="TERMINAL" and actual_count()==1
         checks.append("independent owner negative while kernel down blocks second effect after restart")
         stop("witness")
         denied_reply=ask("broker",{"request":send1}); no(denied_reply)
-        assert denied_reply["reason"]=="ANCHOR_DENIED"
+        assert denied_reply["reason"]=="ANCHOR_DENIED", denied_reply
         assert actual_count()==1
         checks.append("independent W outage fails closed")
         start("witness")
@@ -194,7 +195,7 @@ def main():
         restore(snap)
         start("kernel")
         denied_reply=ask("broker",{"request":send1}); no(denied_reply)
-        assert denied_reply["reason"]=="ANCHOR_DENIED"
+        assert denied_reply["reason"]=="ANCHOR_DENIED", denied_reply
         assert actual_count()==0
         checks.append("restored old ledger refused by independent retained witness head")
         result={"status":"PASS_B5_LINUX_REFERENCE","production":"HOLD","actual_distinct_uids":len(users),

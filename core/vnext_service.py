@@ -39,6 +39,16 @@ def registry(cfg):
     return principals,uids
 
 
+def denial_reason(message):
+    # Return only a stable public classification, never claim revocation from
+    # a stale/mismatched receipt or an unavailable independent journal.
+    if message in ("revoked","independent revocation"):
+        return "REVOKED"
+    if "anchor" in message or message in ("independent revocation journal unavailable","witness unavailable"):
+        return "ANCHOR_DENIED"
+    return "DENIED"
+
+
 class KernelService:
     def __init__(self,kernel,uids):
         self.kernel=kernel
@@ -67,7 +77,7 @@ class KernelService:
                     send_frame(s,{"ok":True,"value":result})
                 except Denied as exc:
                     message=str(exc)
-                    reason="ANCHOR_DENIED" if "anchor" in message else ("REVOKED" if "revok" in message else "DENIED")
+                    reason=denial_reason(message)
                     try:send_frame(s,{"ok":False,"error":"kernel request denied","reason":reason})
                     except (IPCError,OSError):pass
                 except (ValueError,TypeError,KeyError,AttributeError,OSError):

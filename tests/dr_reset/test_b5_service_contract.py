@@ -67,3 +67,13 @@ def test_qualification_job_is_reference_only():
     assert all(re.fullmatch(r"[a-f0-9]{40}",s) for s in re.findall(r"uses: [^@]+@([^\s]+)",y))
     assert "persist-credentials: false" in y
     assert "--require-hashes --only-binary=:all:" in y
+
+@pytest.mark.parametrize("message,expected",[
+    ("independent revocation","REVOKED"),("revoked","REVOKED"),
+    ("independent revocation journal unavailable","ANCHOR_DENIED"),
+    ("independent anchor unavailable or divergent","ANCHOR_DENIED"),
+    ("witness mismatch or revoked","DENIED"),("receiver fence unavailable or revoked","DENIED"),
+])
+def test_denial_classification(message,expected):
+    from core.vnext_service import denial_reason
+    assert denial_reason(message)==expected
