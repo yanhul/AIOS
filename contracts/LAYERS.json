@@ -29,7 +29,9 @@
       "core.vnext_authority",
       "core.vnext_anchor",
       "core.vnext_oracle_contract",
-      "core.vnext_oracle"
+      "core.vnext_oracle",
+      "core.vnext_migration",
+      "core.vnext_memory"
     ],
     "5": [
       "core.mutation",

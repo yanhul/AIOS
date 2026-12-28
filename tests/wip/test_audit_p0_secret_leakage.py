@@ -231,8 +231,6 @@ def test_site8_repair_worker_whitelist(sandbox):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("relative,marker", [
-    ("scripts/run_workload_adapter.py", "env = child_process_environment()"),
-    ("scripts/run_3_workload_conformance.py", "env=child_process_environment()"),
     ("scripts/check_minimind_capability.py", "env = child_process_environment()"),
     ("core/agent_repair_worker.py", "env=child_process_environment()"),
     ("adapters/pcb_eda/adapter.py", "run_bounded("),
@@ -247,6 +245,18 @@ def test_remaining_spawn_sites_use_scrubbed_boundary(relative, marker):
         )
     assert marker in source, f"{relative} no longer routes spawn through the scrubbed boundary"
 
+
+@pytest.mark.parametrize("relative",["scripts/run_workload_adapter.py","scripts/run_3_workload_conformance.py"])
+def test_retired_legacy_runners_have_no_spawn_or_authority_import(relative):
+    import ast
+    tree=ast.parse((REPO_ROOT/relative).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node,ast.Import):
+            assert not any(a.name in ("subprocess","os.system") for a in node.names)
+        if isinstance(node,ast.ImportFrom):
+            assert node.module not in ("subprocess","core.contract","core.effect_authority")
+        if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute):
+            assert node.func.attr not in ("system","popen","Popen","spawn","execv","execve")
 
 # ---------------------------------------------------------------------------
 # Internal Git / runner subprocesses: scrub deployment-held secrets too

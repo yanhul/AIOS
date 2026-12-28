@@ -43,7 +43,7 @@ def test_runner_rejects_undeclared_adapter(tmp_path):
     assert "does not match manifest adapter" in p.stdout
 
 
-def test_runner_rejects_non_json_adapter(tmp_path):
+def test_runner_never_runs_non_json_adapter(tmp_path):
     (tmp_path / "aios").mkdir()
     (tmp_path / "aios" / "workload.json").write_text(json.dumps(_manifest()))
     (tmp_path / "aios" / "adapter.py").write_text("print('not json')\n")
@@ -52,10 +52,13 @@ def test_runner_rejects_non_json_adapter(tmp_path):
         "--execution-id", "e1", "--cwd", str(tmp_path), "--problem", "p",
         "--", sys.executable, "aios/adapter.py"], capture_output=True, text=True)
     assert p.returncode != 0
-    assert "valid JSON" in p.stdout
+    proposal=json.loads(p.stdout)
+    assert proposal["status"]=="BLOCKED" and proposal["authority"]=="NONE"
+    assert proposal["classification"]=="UNMIGRATED_PROPOSAL"
+    assert "receipt_type" not in proposal
 
 
-def test_runner_accepts_pretty_json_python_adapter(tmp_path):
+def test_runner_only_proposes_declared_python_adapter(tmp_path):
     (tmp_path / "aios").mkdir()
     (tmp_path / "aios" / "workload.json").write_text(json.dumps(_manifest()))
     (tmp_path / "aios" / "adapter.py").write_text(
@@ -65,13 +68,16 @@ def test_runner_accepts_pretty_json_python_adapter(tmp_path):
         sys.executable, str(_runner()), "--workload-id", "yanhul/try",
         "--execution-id", "pretty", "--cwd", str(tmp_path), "--problem", "p",
         "--", sys.executable, "aios/adapter.py"], capture_output=True, text=True)
-    assert p.returncode == 0, p.stdout
-    receipt = json.loads(p.stdout)
-    assert receipt["status"] == "BLOCKED"
-    assert receipt["provenance"]["producer"] == "yanhul/try"
+    assert p.returncode == 2, p.stdout
+    proposal=json.loads(p.stdout)
+    assert proposal["status"]=="BLOCKED" and proposal["authority"]=="NONE"
+    assert proposal["proposal"]["workload"]=="yanhul/try"
+    import hashlib
+    assert proposal["proposal"]["adapter_sha256"]==hashlib.sha256((tmp_path/"aios/adapter.py").read_bytes()).hexdigest()
+    assert "permit_id" not in proposal and "receipt_type" not in proposal
 
 
-def test_runner_accepts_declared_shell_adapter(tmp_path):
+def test_runner_only_proposes_declared_shell_adapter(tmp_path):
     (tmp_path / "aios").mkdir()
     (tmp_path / "aios" / "workload.json").write_text(json.dumps(_manifest("aios/adapter.sh")))
     (tmp_path / "aios" / "adapter.sh").write_text(
@@ -82,5 +88,7 @@ def test_runner_accepts_declared_shell_adapter(tmp_path):
         sys.executable, str(_runner()), "--workload-id", "yanhul/try",
         "--execution-id", "shell", "--cwd", str(tmp_path), "--problem", "p",
         "--", "bash", "aios/adapter.sh"], capture_output=True, text=True)
-    assert p.returncode == 0, p.stdout
-    assert json.loads(p.stdout)["status"] == "BLOCKED"
+    assert p.returncode == 2, p.stdout
+    proposal=json.loads(p.stdout)
+    assert proposal["status"]=="BLOCKED" and proposal["proposal"]["adapter_path"]=="aios/adapter.sh"
+    assert proposal["authority"]=="NONE"

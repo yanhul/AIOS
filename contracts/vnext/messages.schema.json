@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AIOS DR-RESET B3 reference request",
+  "title": "AIOS DR-RESET B4 reference request",
   "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes.",
   "$defs": {
     "contract": {
@@ -1042,6 +1042,336 @@
           "pattern": "^[0-9a-f]{128}$"
         }
       }
+    },
+    "memory-promote": {
+      "type": "object",
+      "required": [
+        "store",
+        "effect",
+        "receipt",
+        "decision",
+        "expires",
+        "previous"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receipt": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "decision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "expires": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "previous": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "memory-promoteEnvelope": {
+      "type": "object",
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "memory-promote"
+        },
+        "body": {
+          "$ref": "#/$defs/memory-promote"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "memory-read": {
+      "type": "object",
+      "required": [
+        "store",
+        "memory_id",
+        "contract",
+        "permit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "memory_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "contract": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "permit": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        }
+      }
+    },
+    "memory-readEnvelope": {
+      "type": "object",
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "memory-read"
+        },
+        "body": {
+          "$ref": "#/$defs/memory-read"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "legacy-history": {
+      "type": "object",
+      "required": [
+        "store",
+        "tenant",
+        "project",
+        "source",
+        "raw_sha256",
+        "raw"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "tenant": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "project": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "raw_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "raw": {
+          "type": "string",
+          "maxLength": 32768
+        }
+      }
+    },
+    "legacy-historyEnvelope": {
+      "type": "object",
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "legacy-history"
+        },
+        "body": {
+          "$ref": "#/$defs/legacy-history"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "legacy-history-read": {
+      "type": "object",
+      "required": [
+        "store",
+        "history_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "history_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "legacy-history-readEnvelope": {
+      "type": "object",
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "legacy-history-read"
+        },
+        "body": {
+          "$ref": "#/$defs/legacy-history-read"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "legacy-proposal": {
+      "type": "object",
+      "required": [
+        "store",
+        "tenant",
+        "project",
+        "workload",
+        "execution",
+        "capability",
+        "catalog",
+        "input",
+        "adapter_path",
+        "manifest_sha256",
+        "adapter_sha256",
+        "manifest",
+        "adapter"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "tenant": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "project": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "workload": {
+          "type": "string"
+        },
+        "execution": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "capability": {
+          "type": "string"
+        },
+        "catalog": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "input": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "adapter_path": {
+          "type": "string"
+        },
+        "manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "adapter_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "manifest": {
+          "type": "string",
+          "maxLength": 16384
+        },
+        "adapter": {
+          "type": "string",
+          "maxLength": 32768
+        }
+      }
+    },
+    "legacy-proposalEnvelope": {
+      "type": "object",
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "legacy-proposal"
+        },
+        "body": {
+          "$ref": "#/$defs/legacy-proposal"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
     }
   },
   "oneOf": [
@@ -1154,6 +1484,66 @@
         },
         "permit": {
           "$ref": "#/$defs/permitEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/memory-promoteEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/memory-readEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/legacy-historyEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/legacy-history-readEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/legacy-proposalEnvelope"
         }
       }
     }

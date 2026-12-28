@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 
-def test_terminal_receipt_is_reused_without_reexecuting_adapter(tmp_path):
+def test_legacy_receipt_loss_forgery_and_replay_cannot_execute(tmp_path):
     aios = tmp_path / "aios"
     aios.mkdir()
     (aios / "workload.json").write_text(json.dumps({
@@ -32,12 +32,19 @@ def test_terminal_receipt_is_reused_without_reexecuting_adapter(tmp_path):
     command = [sys.executable, str(runner), "--workload-id", "yanhul/try",
                "--execution-id", "durable-1", "--cwd", str(tmp_path), "--problem", "p",
                "--receipt-path", str(receipt), "--", sys.executable, "aios/adapter.py"]
-    first = subprocess.run(command, capture_output=True, text=True)
-    assert first.returncode == 0, first.stdout
-    assert marker.read_text() == "x"
-    first_receipt = json.loads(first.stdout)
-
-    second = subprocess.run(command, capture_output=True, text=True)
-    assert second.returncode == 0, second.stdout
-    assert marker.read_text() == "x"
-    assert json.loads(second.stdout) == first_receipt
+    # On the historical runner the adapter was invoked and the caller-side
+    # receipt could be deleted to repeat the effect. vNext must not execute
+    # even ONCE, or accept an old/caller-declared receipt as authority.
+    first=subprocess.run(command,capture_output=True,text=True)
+    assert first.returncode==2 and not marker.exists() and not receipt.exists()
+    first_obj=json.loads(first.stdout)
+    assert first_obj["status"]=="BLOCKED" and first_obj["authority"]=="NONE"
+    receipt.write_text(json.dumps({"status":"PASS","permit_id":"forged","evidence_refs":["nonexistent"]}))
+    before=receipt.read_bytes()
+    second=subprocess.run(command,capture_output=True,text=True)
+    assert second.returncode==2 and not marker.exists() and receipt.read_bytes()==before
+    assert json.loads(second.stdout)==first_obj
+    receipt.unlink()
+    third=subprocess.run(command,capture_output=True,text=True)
+    assert third.returncode==2 and not marker.exists() and not receipt.exists()
+    assert json.loads(third.stdout)==first_obj
