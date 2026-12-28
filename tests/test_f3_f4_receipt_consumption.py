@@ -196,11 +196,18 @@ def test_wrong_key_and_malformed_signature_rejected(tmp_path):
     with pytest.raises(ProviderAuthenticationError, match="signature"):
         observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", wrong, now=T0 + 1)
     good = sign_observation(effect, _obs(effect), now=T0)
-    for bad_sig in ("", "zz", good["authentication"]["signature"][:-2] + "00", None):
+    signature = good["authentication"]["signature"]
+    # Replace the final byte by XORing a bit, never accidentally retain the
+    # valid signature when its suffix is already "00" (random receipt IDs).
+    tampered = signature[:-2] + f"{int(signature[-2:], 16) ^ 1:02x}"
+    assert tampered != signature
+    for bad_sig in ("", "zz", tampered, None):
         bad = {**good, "authentication": {**good["authentication"], "signature": bad_sig}}
         with pytest.raises(ProviderAuthenticationError):
             observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", bad, now=T0 + 1)
     assert _load(tmp_path, effect)["state"] == "DISPATCHED"
+    assert observe(str(tmp_path), effect["effect_id"], ACTOR, "OBSERVED_SUCCESS", good,
+                   now=T0 + 1)["state"] == "OBSERVED_SUCCESS"
 
 
 class _Crash(BaseException):
