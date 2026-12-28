@@ -76,6 +76,8 @@ class ReferenceEndpoint:
             return vnext_repo_review.register(self.kernel,request)
         if kind == "repo-review-observation":
             return vnext_repo_review.observe(self.kernel,request)
+        if kind == "repo-review-decision":
+            return vnext_repo_review.decide(self.kernel,request)
         if kind == "repo-review-status":
             return vnext_repo_review.status(self.kernel,request)
         if kind == "legacy-proposal":

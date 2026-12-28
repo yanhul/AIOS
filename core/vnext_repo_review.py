@@ -7,6 +7,7 @@ a permit, a publication request, or an external effect.
 import json
 import re
 from core.vnext_authority import Denied,digest,exact,hex_digest,identifier,integer
+from core.vnext_repo_decision import validate_decision
 
 MAX_SCOPE=32
 MAX_CHANGED_BYTES=1024*1024
@@ -165,6 +166,67 @@ def observe(kernel,envelope):
         return record
 
 
+def _observed(kernel,db,rec):
+    pid=rec["review_id"]
+    observed=_event(db,"REPO_REVIEW_OBSERVED",pid)
+    if observed is None:return None
+    proof=db.execute("SELECT envelope FROM proofs WHERE digest=? AND subject=? AND kind='repo-review-observation'",
+                     (observed["proof"],pid)).fetchone()
+    if proof is None:raise Denied("missing oracle observation proof")
+    signed=json.loads(proof["envelope"])
+    oracle,body,_=kernel._signed(signed,"oracle","repo-review-observation")
+    if oracle!=rec["plan"]["oracle"] or body!=observed["observation"] or digest(signed)!=observed["proof"]:
+        raise Denied("observation proof mismatch")
+    validate_observation(body,rec["plan"])
+    return observed
+
+
+def _decision_record(b,oracle,observed,signed,verdict):
+    return {"review_id":b["plan"],"oracle":oracle,"observation":observed["observation"],
+            "observation_proof":observed["proof"],"decision":b,"proof":digest(signed),
+            "status":"REVIEW_"+verdict+"_ONLY","verification":verdict,"authority":"NONE"}
+
+
+def _decision(kernel,db,rec,observed):
+    pid=rec["review_id"]
+    prior=_event(db,"REPO_REVIEW_DECISION",pid)
+    if prior is None:return None
+    proof=db.execute("SELECT envelope FROM proofs WHERE digest=? AND subject=? AND kind='repo-review-decision'",
+                     (prior["proof"],pid)).fetchone()
+    if proof is None:raise Denied("missing independent review decision proof")
+    signed=json.loads(proof["envelope"])
+    oracle,b,_=kernel._signed(signed,"oracle","repo-review-decision")
+    if oracle!=rec["plan"]["oracle"]:raise Denied("wrong independent review oracle")
+    verdict=validate_decision(b,rec["plan"],observed)
+    expected=_decision_record(b,oracle,observed,signed,verdict)
+    if prior!=expected:raise Denied("stored review decision proof mismatch")
+    return expected
+
+
+def decide(kernel,envelope):
+    oracle,b,signed=kernel._signed(envelope,"oracle","repo-review-decision")
+    if type(b) is not dict:raise Denied("invalid review decision")
+    hex_digest(b.get("plan"))
+    if kernel.anchor is None or b.get("store")!=kernel.ledger.store_id:
+        raise Denied("review decision requires exact anchored store")
+    with kernel._transaction() as db:
+        rec=_plan(kernel,db,b["plan"]);plan=rec["plan"]
+        if oracle!=plan["oracle"]:raise Denied("wrong independent review oracle")
+        observed=_observed(kernel,db,rec)
+        if observed is None:raise Denied("missing prior proposal observation")
+        verdict=validate_decision(b,plan,observed)
+        record=_decision_record(b,oracle,observed,signed,verdict)
+        prior=_decision(kernel,db,rec,observed)
+        if prior is not None:
+            if prior!=record:raise Denied("conflicting review decision")
+            return prior
+        if plan["expires"]<=kernel._now():raise Denied("expired review plan")
+        if kernel._proof(db,b["plan"],"repo-review-decision",signed)!=record["proof"]:
+            raise Denied("review decision proof mismatch")
+        kernel._event(db,"REPO_REVIEW_DECISION",b["plan"],record)
+        return record
+
+
 def status(kernel,envelope):
     owner,b,_=kernel._signed(envelope,"owner","repo-review-status")
     exact(b,"store plan");hex_digest(b["store"]);hex_digest(b["plan"])
@@ -173,14 +235,7 @@ def status(kernel,envelope):
     with kernel._transaction() as db:
         rec=_plan(kernel,db,b["plan"])
         if rec["owner"]!=owner:raise Denied("wrong review owner")
-        observed=_event(db,"REPO_REVIEW_OBSERVED",b["plan"])
+        observed=_observed(kernel,db,rec)
         if observed is None:return rec
-        proof=db.execute("SELECT envelope FROM proofs WHERE digest=? AND subject=? AND kind='repo-review-observation'",
-                         (observed["proof"],b["plan"])).fetchone()
-        if proof is None:raise Denied("missing oracle observation proof")
-        signed=json.loads(proof["envelope"])
-        oracle,body,_=kernel._signed(signed,"oracle","repo-review-observation")
-        if oracle!=rec["plan"]["oracle"] or body!=observed["observation"] or digest(signed)!=observed["proof"]:
-            raise Denied("observation proof mismatch")
-        validate_observation(body,rec["plan"])
-        return observed
+        decision=_decision(kernel,db,rec,observed)
+        return decision if decision is not None else observed

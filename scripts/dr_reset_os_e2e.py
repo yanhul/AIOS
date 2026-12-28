@@ -211,10 +211,18 @@ def main():
         git("add","-A")
         git("-c","user.name=CI reviewer","-c","user.email=review@example.invalid","commit","-qm","candidate")
         review_sha=git("rev-parse","HEAD")
+        import base64,hashlib
+        from core.vnext_repo_decision import ORCHESTRA_COMMIT,ORCHESTRA_TREE,ORACLE_DIGEST
+        # Typed B8 IPC fixture, not a claim that Orchestra executes here.
+        review_suite=json.dumps({"cases":[{"id":"fixture","argv":["/usr/bin/printf","after\n"],
+                "expected_stdout":"after\n","timeout_s":10}]},sort_keys=True,separators=(",",":")).encode()
+        review_runner={"orchestra_commit":ORCHESTRA_COMMIT,"orchestra_tree":ORCHESTRA_TREE,
+              "oracle_sha256":ORACLE_DIGEST,"dependency_inventory_sha256":"a"*64,
+              "adapter_sha256":"b"*64,"python_sha256":"c"*64}
         plan={"store":store,"tenant":"public","project":"fixture","repo":"yanhul/AIOS",
               "base_commit":review_base,"base_tree":review_tree,
               "scope":[{"path":"README.md","op":"modify"}],"max_changed_bytes":1024,
-              "oracle":"oracle","suite":"a"*64,"runner":"b"*64,"expires":int(time.time())+120}
+              "oracle":"oracle","suite":hashlib.sha256(review_suite).hexdigest(),"runner":digest(review_runner),"expires":int(time.time())+120}
         plan_envelope=sign("owner","repo-review-plan",plan)
         registered=ok(operator("owner","review-plan",plan_envelope))
         assert registered["status"]=="AWAITING_OBSERVATION" and registered["authority"]=="NONE"
@@ -231,6 +239,25 @@ def main():
         assert observation["observation"]["changes"][0]["after"]["sha256"]==hashlib.sha256(b"after\n").hexdigest()
         assert ok(operator("owner","review-status",sign("owner","repo-review-status",{"store":store,"plan":registered["review_id"]})))==observation
         checks.append("distinct oracle UID independently captures signed Git proposal; no test PASS or authority")
+        # Only the designated oracle role may record the typed result. Here
+        # the fixture observation is derived from actual expected test bytes;
+        # actual external Orchestra/runtime evidence is a separate VPS gate.
+        d={"store":store,"plan":registered["review_id"],"observation":observation["proof"],
+           "base_commit":review_base,"candidate_commit":review_sha,"candidate_tree":observation["observation"]["candidate_tree"],
+           "suite":base64.b64encode(review_suite).decode(),"runner":review_runner,
+           "evidence_id":"ev_ipc_fixture","report_sha256":"d"*64,"snapshot_sha256":"e"*64,
+           "source_read_only":True,"source_unchanged":True,
+           "cases":[{"id":"fixture","exit":0,"stdout_sha256":hashlib.sha256(b"after\n").hexdigest(),"sandboxed":True}],
+           "verdict":"PASS"}
+        decision_envelope=sign("oracle","repo-review-decision",d)
+        no(ask("worker",{"request":decision_envelope}))
+        false={**d,"cases":[{**d["cases"][0],"stdout_sha256":"0"*64}]}
+        no(ask("oracle",{"request":sign("oracle","repo-review-decision",false)}))
+        reviewed=ok(ask("oracle",{"request":decision_envelope}))
+        assert reviewed["status"]=="REVIEW_PASS_ONLY" and reviewed["authority"]=="NONE"
+        assert ok(operator("owner","review-status",sign("owner","repo-review-status",{"store":store,"plan":registered["review_id"]})))==reviewed
+        checks.append("distinct oracle UID typed review fixture; false PASS refused; no effect authority")
+
         # Stop kernel while the independent negative authority stays reachable.
         stop("kernel")
         revoke=sign("owner","revoke",{"domain":"permit","subject":"p2"})
