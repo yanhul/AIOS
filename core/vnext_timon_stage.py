@@ -264,7 +264,7 @@ class TimonCLI:
             raise SpawnUncertain("missing mission identity",self._correlate_read_only())
         return mission
 
-    def observe(self,mission,base):
+    def _observe_turn(self,mission):
         # Actual CLI polls ?view=status; its one full result remains local only.
         res=self._run([self.cli,"wait",mission,"--timeout=120","--json"],timeout=145,allow_fail=True)
         if res.returncode==3:
@@ -284,6 +284,10 @@ class TimonCLI:
         (self.home/"turn-evidence.json").write_text(canonical({"mission":mission,**evidence}))
         # Stop the scoped agent before inspecting mutable output.
         self.stop()
+        return evidence
+
+    def observe(self,mission,base):
+        evidence=self._observe_turn(mission)
         path=self.workspace/"candidate.py"
         info=path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
@@ -396,8 +400,13 @@ class TimonProposalReceiver(FixtureReceiver):
             db.execute("CREATE TABLE IF NOT EXISTS timon_attempts(operation TEXT PRIMARY KEY,mission TEXT,state TEXT NOT NULL,diagnostic TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS proposal_artifacts(operation TEXT PRIMARY KEY,data BLOB NOT NULL,proof TEXT NOT NULL)")
 
+    capability=TIMON_CAPABILITY
+
+    def launch_gate(self,request):
+        return self.kernel.stage_proposal_gate(request,self.receiver,self.instance)
+
     def run(self,request,sub,client):
-        if sub["capability"]!=TIMON_CAPABILITY or sub["receiver_instance"]!=self.instance:
+        if sub["capability"]!=self.capability or sub["receiver_instance"]!=self.instance:
             raise Denied("wrong proposal receiver")
         op=sub["operation"]
         with sqlite3.connect(self.filename) as db:
@@ -405,7 +414,7 @@ class TimonProposalReceiver(FixtureReceiver):
                 raise Denied("operation already attempted; no respawn")
         try:
             base=client.prepare(sub)
-            with self.kernel.stage_proposal_gate(request,self.receiver,self.instance) as (actual,deadline):
+            with self.launch_gate(request) as (actual,deadline):
                 if actual!=sub:
                     raise Denied("proposal binding mismatch")
                 self.kernel.check_receiver_deadline(deadline)
@@ -435,6 +444,10 @@ class TimonProposalReceiver(FixtureReceiver):
         op=sub["operation"]
         if artifact_tree(data)!=sub["source"]:
             raise Denied("actual proposal tree differs")
+        return self._commit_proposal(sub,data,proof)
+
+    def _commit_proposal(self,sub,data,proof):
+        op=sub["operation"]
         body={"store":sub["store"],"effect":sub["effect"],"operation":op,
               "submission":digest(sub),"receiver_instance":self.instance,
               "evidence":digest({"operation":op,"submission":sub,"proposal":proof}),

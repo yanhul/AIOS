@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AIOS DR-RESET B8 reference request",
+  "title": "AIOS DR-RESET B9 reference request",
   "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes. evidence-read is a signed oracle-only local fixture service view. Repo-review plan and oracle observation are advisory only; no effect or PASS. Repo-review-decision is a signed independent bounded review only, never effect authority.",
   "$defs": {
     "contract": {
@@ -79,18 +79,23 @@
           "enum": [
             "fixture.counter",
             "fixture.cooperative-counter",
-            "fixture.timon-proposal"
+            "fixture.timon-proposal",
+            "pilot.timon-aios-doc"
           ]
         },
         "manifest": {
           "enum": [
             "818793a0790437d10a0884b87ddcdfcb706aba661fc3e9b9d0a53d6d56ecaf8e",
             "c7258194cfb1dd4c6737d1dfd13c4e6e8845fec4e2f50f40783fe181166053cb",
-            "d77598f249b939910400e0751514399a10c7770d48d8a6d39594e2e691e03370"
+            "d77598f249b939910400e0751514399a10c7770d48d8a6d39594e2e691e03370",
+            "ef96f6bc52b6d489bbccbf2f773ec35078565e9664821f20b595ab04472311d6"
           ]
         },
         "policy": {
-          "const": "5212bfd518077583f3fbef419494e869759d28f40f6928e77219dab9be54491f"
+          "enum": [
+            "5212bfd518077583f3fbef419494e869759d28f40f6928e77219dab9be54491f",
+            "fb44d29fc26b378727365287c60b790ca3e5b90f6da8a17fae75cb939b1a4ebf"
+          ]
         },
         "receiver_instance": {
           "oneOf": [
@@ -362,72 +367,148 @@
               "const": "OBSERVED_SUCCESS"
             },
             "proposal": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "mission",
-                "input_tree",
-                "candidate_tree",
-                "route",
-                "route_digest",
-                "result_digest",
-                "base_commit",
-                "total_cost_usd",
-                "free_only",
-                "turn_complete",
-                "turn_proof",
-                "git_verification"
-              ],
-              "properties": {
-                "mission": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f-]{36}$"
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "mission",
+                    "input_tree",
+                    "candidate_tree",
+                    "route",
+                    "route_digest",
+                    "result_digest",
+                    "base_commit",
+                    "total_cost_usd",
+                    "free_only",
+                    "turn_complete",
+                    "turn_proof",
+                    "git_verification"
+                  ],
+                  "properties": {
+                    "mission": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f-]{36}$"
+                    },
+                    "input_tree": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "candidate_tree": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "route": {
+                      "const": "opencode/deepseek-v4.1-flash-free"
+                    },
+                    "route_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "result_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "base_commit": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{40}$"
+                    },
+                    "total_cost_usd": {
+                      "const": 0
+                    },
+                    "free_only": {
+                      "const": true
+                    },
+                    "turn_complete": {
+                      "const": true
+                    },
+                    "turn_proof": {
+                      "enum": [
+                        "live-turn-complete",
+                        "result-before-scoped-stop"
+                      ]
+                    },
+                    "git_verification": {
+                      "enum": [
+                        "exact-inventory+opencode-marker",
+                        "semantic-recovery-opencode-marker"
+                      ]
+                    }
+                  }
                 },
-                "input_tree": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
-                },
-                "candidate_tree": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
-                },
-                "route": {
-                  "const": "opencode/deepseek-v4.1-flash-free"
-                },
-                "route_digest": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
-                },
-                "result_digest": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
-                },
-                "base_commit": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{40}$"
-                },
-                "total_cost_usd": {
-                  "const": 0
-                },
-                "free_only": {
-                  "const": true
-                },
-                "turn_complete": {
-                  "const": true
-                },
-                "turn_proof": {
-                  "enum": [
-                    "live-turn-complete",
-                    "result-before-scoped-stop"
-                  ]
-                },
-                "git_verification": {
-                  "enum": [
-                    "exact-inventory+opencode-marker",
-                    "semantic-recovery-opencode-marker"
-                  ]
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "mission",
+                    "review_id",
+                    "source_base_commit",
+                    "workspace_base_commit",
+                    "input_sha256",
+                    "artifact_sha256",
+                    "route",
+                    "route_digest",
+                    "result_digest",
+                    "total_cost_usd",
+                    "free_only",
+                    "turn_complete",
+                    "turn_proof",
+                    "git_verification"
+                  ],
+                  "properties": {
+                    "mission": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+                    },
+                    "review_id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "source_base_commit": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{40}$"
+                    },
+                    "workspace_base_commit": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{40}$"
+                    },
+                    "input_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "artifact_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "route": {
+                      "const": "opencode/deepseek-v4.1-flash-free"
+                    },
+                    "route_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "result_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "total_cost_usd": {
+                      "const": 0
+                    },
+                    "free_only": {
+                      "const": true
+                    },
+                    "turn_complete": {
+                      "const": true
+                    },
+                    "turn_proof": {
+                      "const": "live-turn-complete"
+                    },
+                    "git_verification": {
+                      "const": "exact-inventory+opencode-marker"
+                    }
+                  }
                 }
-              }
+              ]
             }
           }
         }
@@ -1976,6 +2057,62 @@
           "pattern": "^[0-9a-f]{128}$"
         }
       }
+    },
+    "repo-writer-finalize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "receipt",
+        "review_proof",
+        "result"
+      ],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receipt": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "review_proof": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "result": {
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        }
+      }
+    },
+    "repo-writer-finalizeEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "repo-writer-finalize"
+        },
+        "body": {
+          "$ref": "#/$defs/repo-writer-finalize"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
     }
   },
   "oneOf": [
@@ -2220,6 +2357,18 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/repo-review-decisionEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/repo-writer-finalizeEnvelope"
         }
       }
     }
