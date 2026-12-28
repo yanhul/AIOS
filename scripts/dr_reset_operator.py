@@ -31,6 +31,11 @@ def invoke(config, command, envelope):
         if body["store"] != config["store"]:
             raise Denied("wrong store")
         return request(config["kernel_socket"], config["kernel_uid"], {"request": envelope})
+    if command in ("review-plan", "review-status"):
+        kind={"review-plan":"repo-review-plan","review-status":"repo-review-status"}[command]
+        if envelope["kind"]!=kind or type(body) is not dict or body.get("store")!=config["store"]:
+            raise Denied("wrong review operator message")
+        return request(config["kernel_socket"], config["kernel_uid"], {"request": envelope})
     if command not in ("revoke-kernel", "revoke-witness") or envelope["kind"] != "revoke":
         raise Denied("wrong operator message")
     exact(body, "domain subject")
@@ -45,7 +50,7 @@ def invoke(config, command, envelope):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness"))
+    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status"))
     p.add_argument("--config", required=True, type=Path)
     a = p.parse_args(argv)
     try:

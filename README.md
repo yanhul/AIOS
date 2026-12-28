@@ -1,7 +1,7 @@
 # AIOS — AI Operating System
 
 
-> **DR-RESET review branch:** vNext has one signed authority/ledger and a model-free/staged coding proposal path. Legacy operational executors, signer, publisher and live domain workflows are retired here; old tests are historical fixtures, not a deployment option. Run `python -m scripts.dr_reset_reference_demo` for the local model-free vertical slice. See [B4 migration](docs/dr-reset/B4-LEGACY-MIGRATION.md), [B6 signed operator status/revocation](docs/dr-reset/B6-OPERATOR.md) and [route inventory](contracts/vnext/ROUTES.json). Production remains HOLD; no merge/deploy or live domain authorization is implied.
+> **DR-RESET review branch:** vNext has one signed authority/ledger and a model-free/staged coding proposal path. Legacy operational executors, signer, publisher and live domain workflows are retired here; old tests are historical fixtures, not a deployment option. Run `python -m scripts.dr_reset_reference_demo` for the local model-free vertical slice. See [B4 migration](docs/dr-reset/B4-LEGACY-MIGRATION.md), [B6 signed operator status/revocation](docs/dr-reset/B6-OPERATOR.md), [B7 real-repo review intake](docs/dr-reset/B7-REPO-REVIEW.md) and [route inventory](contracts/vnext/ROUTES.json). Production remains HOLD; no merge/deploy or live domain authorization is implied.
 
 
 AIOS is the governed control, state, evidence, capability, and orchestration layer around autonomous AI workloads.

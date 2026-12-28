@@ -120,7 +120,11 @@ class TimonCLI:
         return p
 
     def _git(self,*args,cwd=None):
-        return self._run(["git","-C",str(cwd or self.workspace),*args]).stdout.decode().strip()
+        # The trusted fixture commit must not launch asynchronous Git
+        # maintenance that mutates the metadata while it is measured.
+        # Per-command flags do not alter the stored fixture Git config.
+        return self._run(["git","-c","maintenance.auto=false","-c","gc.auto=0",
+                          "-C",str(cwd or self.workspace),*args]).stdout.decode().strip()
 
     def _git_metadata(self,base=None):
         root=self.workspace/".git"
@@ -128,7 +132,8 @@ class TimonCLI:
             raise Denied("unexpected Git metadata path")
         items=[]
         for path in sorted(root.rglob("*")):
-            st=path.lstat()
+            try:st=path.lstat()
+            except FileNotFoundError as exc:raise Denied("Git metadata changed during scan") from exc
             if path.is_symlink() or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
                 raise Denied("unsafe Git metadata entry")
             if stat.S_ISREG(st.st_mode):

@@ -33,7 +33,9 @@
       "core.vnext_migration",
       "core.vnext_memory",
       "core.vnext_retirement",
-      "core.vnext_witness_ipc"
+      "core.vnext_witness_ipc",
+      "core.vnext_repo_review",
+      "core.vnext_git_capture"
     ],
     "5": [
       "core.mutation",

@@ -6,7 +6,7 @@ must authenticate the OS/process boundary too. No socket or live provider here.
 import json
 from core.vnext_authority import Denied, exact
 from core.vnext_broker import FixtureBroker
-from core import vnext_memory
+from core import vnext_memory, vnext_repo_review
 
 MAX_BYTES = 131072
 
@@ -72,6 +72,12 @@ class ReferenceEndpoint:
             return vnext_memory.import_history(self.kernel,request)
         if kind == "legacy-history-read":
             return vnext_memory.history(self.kernel,request)
+        if kind == "repo-review-plan":
+            return vnext_repo_review.register(self.kernel,request)
+        if kind == "repo-review-observation":
+            return vnext_repo_review.observe(self.kernel,request)
+        if kind == "repo-review-status":
+            return vnext_repo_review.status(self.kernel,request)
         if kind == "legacy-proposal":
             return vnext_memory.propose_legacy(self.kernel,request)
         raise Denied("unsupported request kind")

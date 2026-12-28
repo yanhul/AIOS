@@ -211,3 +211,15 @@ def test_reconcile_existing_output_no_launch(tmp_path):
     decision=oracle.verify(AFTER,expected_tree=artifact_tree(AFTER),effect=h.effect,operation=sub["operation"])
     assert h.kernel.finalize_artifact(decision)=="PASS"
     assert client.launches==1
+
+
+def test_trusted_git_disables_background_maintenance_without_changing_config(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from core.vnext_timon_stage import TimonCLI
+    for name in ("repo","state","workspace","private-home"):
+        (tmp_path/name).mkdir()
+    cli=TimonCLI(tmp_path/"repo",tmp_path/"state",tmp_path/"workspace",tmp_path/"private-home")
+    calls=[]
+    monkeypatch.setattr(cli,"_run",lambda argv,**kwargs:(calls.append(argv),SimpleNamespace(stdout=b"ok\n"))[1])
+    assert cli._git("commit","-qm","fixture")=="ok"
+    assert calls==[["git","-c","maintenance.auto=false","-c","gc.auto=0","-C",str(cli.workspace),"commit","-qm","fixture"]]

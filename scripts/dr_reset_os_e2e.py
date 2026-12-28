@@ -195,6 +195,42 @@ def main():
         checks.append("actual one fixture effect and separate oracle signature")
         terminal=ok(operator("owner","status",status1))
         assert terminal["state"]=="TERMINAL" and terminal["result"]=="PASS" and terminal["decision"]
+        # B7: real Git objects in a separate root-provisioned store, no
+        # candidate execution. The oracle itself reads and signs the bytes,
+        # not a worker-supplied observation or a process exit code.
+        review_repo=base/"review-repo";review_repo.mkdir(mode=0o755)
+        def git(*args):
+            return cmd(["/usr/bin/git","-C",str(review_repo),*args]).stdout.strip()
+        git("init","-q")
+        (review_repo/"README.md").write_text("before\n")
+        (review_repo/"unchanged.txt").write_text("unchanged\n")
+        git("add","-A")
+        git("-c","user.name=CI reviewer","-c","user.email=review@example.invalid","commit","-qm","base")
+        review_base=git("rev-parse","HEAD");review_tree=git("rev-parse","HEAD^{tree}")
+        (review_repo/"README.md").write_text("after\n")
+        git("add","-A")
+        git("-c","user.name=CI reviewer","-c","user.email=review@example.invalid","commit","-qm","candidate")
+        review_sha=git("rev-parse","HEAD")
+        plan={"store":store,"tenant":"public","project":"fixture","repo":"yanhul/AIOS",
+              "base_commit":review_base,"base_tree":review_tree,
+              "scope":[{"path":"README.md","op":"modify"}],"max_changed_bytes":1024,
+              "oracle":"oracle","suite":"a"*64,"runner":"b"*64,"expires":int(time.time())+120}
+        plan_envelope=sign("owner","repo-review-plan",plan)
+        registered=ok(operator("owner","review-plan",plan_envelope))
+        assert registered["status"]=="AWAITING_OBSERVATION" and registered["authority"]=="NONE"
+        code="from scripts.dr_reset_repo_observe import main;raise SystemExit(main())"
+        args=("--config",config,"--git-dir",review_repo/".git","--candidate",review_sha,
+              "--oracle-key",dirs["oracle"]/"key")
+        try:run("worker",code,*args,data=json.dumps(plan_envelope))
+        except subprocess.CalledProcessError as exc:assert exc.returncode==2,exc.stdout
+        else:raise AssertionError("worker could act as proposal oracle")
+        observation=ok(json.loads(run("oracle",code,*args,data=json.dumps(plan_envelope))))
+        assert observation["status"]=="OBSERVED_REVIEW_ONLY" and observation["verification"]=="NOT_RUN" and observation["authority"]=="NONE"
+        assert observation["observation"]["candidate_commit"]==review_sha
+        import hashlib
+        assert observation["observation"]["changes"][0]["after"]["sha256"]==hashlib.sha256(b"after\n").hexdigest()
+        assert ok(operator("owner","review-status",sign("owner","repo-review-status",{"store":store,"plan":registered["review_id"]})))==observation
+        checks.append("distinct oracle UID independently captures signed Git proposal; no test PASS or authority")
         # Stop kernel while the independent negative authority stays reachable.
         stop("kernel")
         revoke=sign("owner","revoke",{"domain":"permit","subject":"p2"})
