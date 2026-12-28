@@ -25,7 +25,8 @@
       "core.repair_reconcile",
       "core.trusted_test_evidence",
       "core.try_operation_receipt",
-      "core.verification"
+      "core.verification",
+      "core.vnext_authority"
     ],
     "5": [
       "core.mutation",
@@ -34,7 +35,8 @@
       "core.capability_store",
       "core.authority_store",
       "core.state",
-      "core.snapshot"
+      "core.snapshot",
+      "core.vnext_ledger"
     ],
     "4": [
       "core.orchestrator"
@@ -56,7 +58,9 @@
       "core.repo_paths",
       "core.external_effect",
       "adapters",
-      "adapters.*"
+      "adapters.*",
+      "core.vnext_broker",
+      "core.vnext_endpoint"
     ],
     "X": [
       "core",

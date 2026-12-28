@@ -1,0 +1,56 @@
+"""L2 strict JSON ingress for the model-free B1 API.
+
+This parser and signature gate are transport-independent. A production service
+must authenticate the OS/process boundary too. No socket or live provider here.
+"""
+import json
+from core.vnext_authority import Denied, exact
+from core.vnext_broker import FixtureBroker
+
+MAX_BYTES = 131072
+
+
+def _object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Denied("duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def _nonfinite(_):
+    raise Denied("nonfinite JSON")
+
+
+class ReferenceEndpoint:
+    def __init__(self, kernel):
+        self.kernel = kernel
+        self.broker = FixtureBroker(kernel)
+
+    def handle(self, raw):
+        if type(raw) is not bytes or not 0 < len(raw) <= MAX_BYTES:
+            raise Denied("invalid request size")
+        try:
+            message = json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
+                                 parse_constant=_nonfinite)
+        except (UnicodeError, ValueError, RecursionError) as exc:
+            raise Denied("invalid JSON request") from exc
+        if type(message) is not dict or type(message.get("request")) is not dict:
+            raise Denied("invalid request")
+        request = message["request"]
+        exact(request, "signer kind body signature")
+        kind = request["kind"]
+        if kind == "claim":
+            exact(message, "request permit")
+            return self.kernel.claim(request, message["permit"])
+        exact(message, "request")
+        if kind == "contract":
+            return self.kernel.register(request)
+        if kind == "send":
+            return self.broker.dispatch(request)
+        if kind == "revoke":
+            return self.kernel.revoke(request)
+        if kind == "decision":
+            return self.kernel.finalize(request)
+        raise Denied("unsupported request kind")
