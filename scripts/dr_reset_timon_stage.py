@@ -28,6 +28,7 @@ SUITE={"version":"fixture-v1","cases":[
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--root",required=True)
+    parser.add_argument("--workspace",required=True)
     parser.add_argument("--timon-repo",required=True)
     parser.add_argument("--timon-state",required=True)
     args=parser.parse_args()
@@ -39,7 +40,7 @@ def main():
     state.mkdir(mode=0o700)
     # The marker is intentionally never removed, even on network/model refusal.
     (state/"attempt").mkdir(mode=0o700)
-    workspace=root/"workspace"
+    workspace=Path(args.workspace).resolve(strict=True)
     client=TimonCLI(args.timon_repo,args.timon_state,workspace,root/"controller"/"home")
     keys={name:Ed25519PrivateKey.generate() for name in
           ("owner","issuer","worker","broker","oracle","witness","receiver")}

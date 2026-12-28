@@ -16,7 +16,7 @@ caller-supplied model, provider, arbitrary prompt or target path.
 CLI preflight verifies the deployed pinned Timon commit
 `0a185945df9a5fbd0956e4729d1c4bb1de8f26ac`, source tree, actual managed service
 and strict-free/MCP flags, private local token, native Landlock fence, clean
-tracked source and staging disk reserve. It creates a fresh synthetic local
+tracked source and staging disk reserve. Before creating a mission, the adapter verifies the workspace is a dedicated child of the daemon's existing retaining-route allowlist. It never widens that allowlist. It creates a fresh synthetic local
 repository, no remote, and a unique scoped agent with the anonymous OpenCode
 model `opencode/deepseek-v4.1-flash-free`, no account connectors, excluded
 InstaBox/desktop MCP and a fixed one-file prompt.
@@ -54,7 +54,7 @@ private repo, credential or user content is sent to the model in this gate.
 
 ## Run / gate
 
-`python -m scripts.dr_reset_timon_stage --root <fresh-private-stage-root>
+`python -m scripts.dr_reset_timon_stage --root <fresh-private-stage-root> --workspace <fresh-dedicated-approved-workspace>
 --timon-repo <pinned-service-source> --timon-state <dedicated-service-state>`
 
 Requires the already-qualified dedicated free-only loopback Timon service; use

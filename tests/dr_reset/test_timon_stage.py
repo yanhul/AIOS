@@ -120,3 +120,36 @@ def test_operator_bus_only_for_systemctl_never_worker_env(tmp_path,monkeypatch):
     assert cli._manager_pid()==123
     assert seen["DBUS_SESSION_BUS_ADDRESS"]=="unix:path="+str(bus)
     assert "DBUS_SESSION_BUS_ADDRESS" not in cli.env and "XDG_RUNTIME_DIR" not in cli.env
+
+
+def test_retaining_route_requires_real_child_of_existing_operator_allowlist(tmp_path):
+    from core.vnext_timon_stage import require_approved_workspace
+    allowed=tmp_path/"approved";allowed.mkdir()
+    child=allowed/"synthetic";child.mkdir()
+    outside=tmp_path/"approved-lookalike";outside.mkdir()
+    require_approved_workspace(child,str(allowed))
+    for path in (outside,allowed):
+        with pytest.raises(Denied,match="outside operator"):
+            require_approved_workspace(path,str(allowed))
+    link=allowed/"escape";link.symlink_to(outside,target_is_directory=True)
+    with pytest.raises(Denied):
+        require_approved_workspace(link,str(allowed))
+    with pytest.raises(Denied):
+        require_approved_workspace(child,"")
+
+
+def test_failed_spawn_correlation_records_id_without_second_launch(tmp_path):
+    from core.vnext_timon_stage import SpawnUncertain
+    class KnownFailed(FixtureClient):
+        def mission_id(self,proc):
+            raise SpawnUncertain("retaining-route-refused; stderr_sha=abc",MID)
+    h,sub,req=setup(tmp_path);client=KnownFailed()
+    with pytest.raises(SpawnUncertain):
+        h.receiver.run(req,sub,client)
+    with sqlite3.connect(h.receiver.filename) as db:
+        assert db.execute("SELECT mission,state,diagnostic FROM timon_attempts").fetchone()==(
+            MID,"UNKNOWN","retaining-route-refused; stderr_sha=abc")
+    assert unknown(h,sub)=="UNKNOWN_AFTER_SEND"
+    with pytest.raises(Denied):
+        h.receiver.run(req,sub,client)
+    assert client.launches==1

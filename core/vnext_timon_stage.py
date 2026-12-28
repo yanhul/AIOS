@@ -11,6 +11,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import time
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 from core.vnext_authority import VERSION,Denied,TIMON_CAPABILITY,canonical,digest
 from core.vnext_oracle_contract import artifact_tree,hash_bytes
@@ -28,6 +29,26 @@ PROMPT=("Edit only candidate.py in the current disposable workspace. Replace the
         + AFTER.decode() +
         "Do not change other files, commit, push, fetch, call additional agents, "
         "or read outside this workspace.")
+
+
+class SpawnUncertain(Denied):
+    def __init__(self,reason,mission=None):
+        super().__init__(reason)
+        self.mission=mission
+
+
+def require_approved_workspace(workspace,roots):
+    """Mirror Timon's pinned retaining-route check; require dedicated child."""
+    actual=Path(workspace).resolve(strict=True)
+    for entry in roots.split(":"):
+        root=Path(entry.strip())
+        if not entry.strip() or not root.is_absolute():
+            continue
+        try: approved=root.resolve(strict=True)
+        except OSError: continue
+        if approved in actual.parents:
+            return
+    raise Denied("workspace outside operator-approved retaining-route roots")
 
 
 def verify_timon_evidence(result,mission,lines,free_only):
@@ -129,6 +150,7 @@ class TimonCLI:
             raise Denied("wrong strict Timon service")
         if any(any(fragment in key for fragment in (b"API_KEY",b"ACCESS_TOKEN",b"PASSWORD",b"GITHUB_TOKEN",b"GH_TOKEN")) for key in env):
             raise Denied("ambient credential variables")
+        require_approved_workspace(self.workspace,env.get(b"TIMON_STRICT_RETAINING_ROUTE_ROOTS",b"").decode())
         token=self.state/"daemon-token"
         if not token.is_file() or stat.S_IMODE(token.stat().st_mode)!=0o600:
             raise Denied("operator auth file not private")
@@ -169,20 +191,45 @@ class TimonCLI:
             raise Denied("not prepared")
         # Caller holds AIOS's local one-shot gate until this process is launched.
         # No remote acceptance fence is claimed; never send a second spawn.
+        self.launch_started_ms=int(time.time()*1000)
         return subprocess.Popen([str(self.cli),"spawn",self.agent,"Perform the exact one-file correction now.",
             "--preamble","minimal","--idempotency-key",sub["operation"],"--backend","opencode","--model",MODEL],
             env=self.env,cwd=self.workspace,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
 
+    def _correlate_read_only(self):
+        # The unique staging agent is created anew for the operation. Never
+        # call spawn again to recover an ID. Conflicting/missing rows stay unknown.
+        try:
+            with sqlite3.connect((self.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
+                rows=db.execute("SELECT id FROM missions WHERE agent_name=? AND started_at>=? AND backend_override=? AND model_override=? AND free_only=1",
+                               (self.agent,self.launch_started_ms-1000,"opencode",MODEL)).fetchall()
+        except sqlite3.Error:
+            return None
+        return rows[0][0] if len(rows)==1 and MISSION.fullmatch(rows[0][0]) else None
+
     def mission_id(self,proc):
-        try: out,_=proc.communicate(timeout=30)
+        try: out,err=proc.communicate(timeout=30)
         except subprocess.TimeoutExpired as exc:
-            proc.kill();proc.communicate()
-            raise Denied("spawn response unknown") from exc
+            proc.kill();out,err=proc.communicate()
+            raise SpawnUncertain("spawn response unknown; stderr_sha="+hash_bytes(err),
+                                 self._correlate_read_only()) from exc
         if proc.returncode!=0:
-            raise Denied("spawn refused or unknown")
-        mission=json.loads(out).get("mission_id")
+            # Keep a typed diagnostic without exposing transcript, headers,
+            # prompts or credentials. Never infer no execution from exit code.
+            lower=err.decode(errors="replace").lower()
+            category=next((label for label,needle in (
+                ("retaining-route-refused","retaining_route_roots"),
+                ("quota-refused","free usage limit reached"),
+                ("model-not-found","model not found"),
+                ("fence-refused","fence refused"),
+                ("strict-preflight-refused","strict mission preflight refused"))
+                if needle in lower),"spawn-refused-or-unknown")
+            raise SpawnUncertain(category+"; stderr_sha="+hash_bytes(err),
+                                 self._correlate_read_only())
+        try: mission=json.loads(out).get("mission_id")
+        except (ValueError,AttributeError):mission=None
         if type(mission) is not str or not MISSION.fullmatch(mission):
-            raise Denied("missing mission identity")
+            raise SpawnUncertain("missing mission identity",self._correlate_read_only())
         return mission
 
     def observe(self,mission,base):
@@ -231,7 +278,7 @@ class TimonProposalReceiver(FixtureReceiver):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         with sqlite3.connect(self.filename) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS timon_attempts(operation TEXT PRIMARY KEY,mission TEXT,state TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS timon_attempts(operation TEXT PRIMARY KEY,mission TEXT,state TEXT NOT NULL,diagnostic TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS proposal_artifacts(operation TEXT PRIMARY KEY,data BLOB NOT NULL,proof TEXT NOT NULL)")
 
     def run(self,request,sub,client):
@@ -239,7 +286,7 @@ class TimonProposalReceiver(FixtureReceiver):
             raise Denied("wrong proposal receiver")
         op=sub["operation"]
         with sqlite3.connect(self.filename) as db:
-            if not db.execute("INSERT OR IGNORE INTO timon_attempts VALUES(?,NULL,'PREPARING')",(op,)).rowcount:
+            if not db.execute("INSERT OR IGNORE INTO timon_attempts(operation,mission,state) VALUES(?,NULL,'PREPARING')",(op,)).rowcount:
                 raise Denied("operation already attempted; no respawn")
         try:
             base=client.prepare(sub)
@@ -270,9 +317,13 @@ class TimonProposalReceiver(FixtureReceiver):
                 db.execute("INSERT INTO proposal_artifacts VALUES(?,?,?)",(op,data,canonical(proof)))
                 db.execute("UPDATE timon_attempts SET state='OBSERVED' WHERE operation=?",(op,))
             return receipt
-        except BaseException:
+        except BaseException as exc:
             with sqlite3.connect(self.filename) as db:
-                db.execute("UPDATE timon_attempts SET state='UNKNOWN' WHERE operation=?",(op,))
+                if isinstance(exc,SpawnUncertain):
+                    db.execute("UPDATE timon_attempts SET state='UNKNOWN',mission=coalesce(mission,?),diagnostic=? WHERE operation=?",
+                               (exc.mission,str(exc),op))
+                else:
+                    db.execute("UPDATE timon_attempts SET state='UNKNOWN' WHERE operation=?",(op,))
             raise
         finally:
             client.stop()
