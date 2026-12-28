@@ -1416,6 +1416,55 @@
           "pattern": "^[0-9a-f]{128}$"
         }
       }
+    },
+    "effect-status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "contract",
+        "effect"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "contract": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "effect-statusEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "effect-status"
+        },
+        "body": {
+          "$ref": "#/$defs/effect-status"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
     }
   },
   "oneOf": [
@@ -1600,6 +1649,18 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/evidence-readEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/effect-statusEnvelope"
         }
       }
     }

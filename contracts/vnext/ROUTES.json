@@ -1,5 +1,5 @@
 {
-  "version": "B5-reference-1",
+  "version": "B6-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -17,7 +17,8 @@
     "legacy-history",
     "legacy-history-read",
     "legacy-proposal",
-    "evidence-read"
+    "evidence-read",
+    "effect-status"
   ],
   "fixture_capabilities": [
     "fixture.counter",
@@ -108,10 +109,12 @@
     "docs/dr-reset/B3-TIMON-STAGING.md",
     "docs/dr-reset/B4-LEGACY-MIGRATION.md",
     "docs/dr-reset/B5-QUALIFICATION.md",
+    "docs/dr-reset/B6-OPERATOR.md",
     "docs/dr-reset/systemd/aios-fixture-kernel.service",
     "docs/dr-reset/systemd/aios-fixture-witness.service",
     "scripts/__init__.py",
     "scripts/dr_reset_fixture_service.py",
+    "scripts/dr_reset_operator.py",
     "scripts/dr_reset_reference_demo.py",
     "scripts/dr_reset_timon_reconcile.py",
     "scripts/dr_reset_timon_stage.py"

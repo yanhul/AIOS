@@ -50,6 +50,8 @@ class ReferenceEndpoint:
             return self.kernel.register(request)
         if kind == "send":
             return self.broker.dispatch(request)
+        if kind == "effect-status":
+            return self.kernel.effect_status(request)
         if kind == "revoke":
             return self.kernel.revoke(request)
         if kind == "decision":

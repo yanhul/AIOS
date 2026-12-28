@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""B6 bounded signed operator client for the isolated reference service.
+
+Input is an already-signed owner envelope via stdin. No key loading, signer,
+model, retries, automatic fallback, or general command forwarding.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+from core.vnext_authority import Denied, exact, hex_digest, identifier
+from core.vnext_ipc import MAX_FRAME, IPCError, _object, _nonfinite
+from core.vnext_service import load_config, registry, request
+
+
+def invoke(config, command, envelope):
+    principals, uids = registry(config)
+    exact(envelope, "signer kind body signature")
+    signer = envelope["signer"]
+    identifier(signer)
+    if signer not in principals or principals[signer].role != "owner" or uids[signer] != os.getuid():
+        raise Denied("owner UID required")
+    body = envelope["body"]
+    if command == "status":
+        if envelope["kind"] != "effect-status":
+            raise Denied("wrong operator message")
+        exact(body, "store contract effect")
+        for key in ("store", "contract", "effect"):
+            hex_digest(body[key])
+        if body["store"] != config["store"]:
+            raise Denied("wrong store")
+        return request(config["kernel_socket"], config["kernel_uid"], {"request": envelope})
+    if command not in ("revoke-kernel", "revoke-witness") or envelope["kind"] != "revoke":
+        raise Denied("wrong operator message")
+    exact(body, "domain subject")
+    identifier(body["subject"])
+    if body["domain"] not in ("permit", "issuer"):
+        raise Denied("wrong revocation domain")
+    if command == "revoke-kernel":
+        return request(config["kernel_socket"], config["kernel_uid"], {"request": envelope})
+    return request(config["witness_socket"], uids[config["witness"]],
+                   {"op": "negative", "args": [config["store"], body["domain"], body["subject"], envelope]})
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness"))
+    p.add_argument("--config", required=True, type=Path)
+    a = p.parse_args(argv)
+    try:
+        raw = sys.stdin.buffer.read(MAX_FRAME + 1)
+        if not 0 < len(raw) <= MAX_FRAME:
+            raise Denied("bounded signed input required")
+        envelope = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_nonfinite)
+        cfg = load_config(a.config)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        print(json.dumps({"ok":False,"status":"DENIED","authority":"NONE",
+                          "reason":"invalid operator request or config"}))
+        return 2
+    try:
+        # No second send on lost reply, timeout or endpoint failure.
+        reply = invoke(cfg, a.command, envelope)
+        if type(reply) is not dict or type(reply.get("ok")) is not bool:
+            raise IPCError("unrecognized service reply")
+        print(json.dumps(reply, sort_keys=True))
+        return 0 if reply["ok"] else 2
+    except (OSError, IPCError):
+        print(json.dumps({"ok":False, "status":"UNKNOWN", "authority":"NONE",
+                          "reason":"transport or reply unavailable; reconcile, do not retry automatically"}))
+        return 3
+    except (ValueError, TypeError, KeyError, RecursionError):
+        print(json.dumps({"ok":False,"status":"DENIED","authority":"NONE",
+                          "reason":"invalid operator request or config"}))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

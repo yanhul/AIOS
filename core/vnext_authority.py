@@ -413,6 +413,62 @@ class Kernel:
             self._proof(db,subject,"revoke",signed_revoke)
             self._record_revoke(db, domain, subject, actor)
 
+    def effect_status(self, envelope):
+        """Owner-only anchored snapshot; never an admission or cancellation grant."""
+        owner, request, _ = self._signed(envelope, "owner", "effect-status")
+        exact(request, "store contract effect")
+        for key in ("store", "contract", "effect"):
+            hex_digest(request[key])
+        if request["store"] != self.ledger.store_id or self.anchor is None:
+            raise Denied("status requires exact anchored store")
+        with self._transaction() as db:
+            contract = self._load(db, request["contract"])
+            if contract["owner"] != owner or self.effect_id(contract) != request["effect"]:
+                raise Denied("status scope mismatch")
+            row = db.execute("SELECT * FROM effects WHERE id=?", (request["effect"],)).fetchone()
+            result = {
+                **request, "tenant": contract["tenant"], "project": contract["project"],
+                "mission": contract["mission"], "node": contract["node"],
+                "capability": contract["capability"], "state": "REGISTERED",
+                "operation": None, "receipt": None, "decision": None, "result": None,
+                "revocation": "NOT_EVALUATED", "cancellation": "NOT_CONFIRMED",
+                "authority": "NONE",
+            }
+            if row is None:
+                return result
+            if row["contract"] != request["contract"]:
+                raise Denied("status contract collision")
+            # A negative may have reached W while the kernel was offline.
+            # Do not turn a read into a local state transition or report an
+            # unconfirmed provider-side cancellation.
+            local_negative = db.execute(
+                "SELECT 1 FROM revoked WHERE (domain='issuer' AND subject=?) OR "
+                "(domain='permit' AND subject=?)", (contract["issuer"], row["permit"])
+            ).fetchone() is not None
+            try:
+                independent_negative = self.anchor.is_negative(
+                    self.ledger.store_id, contract["issuer"], row["permit"])
+            except (AnchorDenied, OSError) as exc:
+                raise Denied("independent revocation journal unavailable") from exc
+            if type(independent_negative) is not bool:
+                raise Denied("invalid independent revocation observation")
+            result.update(
+                state=row["state"],
+                revocation="OBSERVED" if local_negative or independent_negative else "NOT_OBSERVED",
+                cancellation="CONFIRMED_BEFORE_SEND" if row["state"] == "CANCELLED_BEFORE_SEND"
+                             else "NOT_CONFIRMED",
+            )
+            if row["submission"] is not None:
+                result["operation"] = json.loads(row["submission"])["operation"]
+            if row["receipt"] is not None:
+                result["receipt"] = digest(json.loads(row["receipt"]))
+            if row["state"] == "TERMINAL":
+                decision = json.loads(row["decision"])
+                if decision["result"] not in ("PASS", "FAIL"):
+                    raise Denied("invalid stored terminal decision")
+                result.update(decision=digest(decision), result=decision["result"])
+            return result
+
     def _prepare_fixture_send(self, db, envelope, admissions):
         """Trusted broker transaction entry; no external provider dispatch."""
         broker, request, signed_send = self._signed(envelope, "broker", "send")

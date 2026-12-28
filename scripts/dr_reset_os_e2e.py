@@ -56,6 +56,17 @@ def main():
     def ask(role,message,service="kernel"):
         code="import json,sys;from core.vnext_service import request;print(json.dumps(request(sys.argv[1],int(sys.argv[2]),json.load(sys.stdin))))"
         return json.loads(run(role,code,sockets[service],users[service].pw_uid,data=json.dumps(message)))
+    def operator(role,command,envelope,expected_rc=0):
+        code="from scripts.dr_reset_operator import main;raise SystemExit(main())"
+        try:
+            output=run(role,code,command,"--config",config,data=json.dumps(envelope))
+            assert expected_rc==0,output
+        except subprocess.CalledProcessError as exc:
+            assert exc.returncode==expected_rc,(exc.returncode,exc.stderr,exc.stdout)
+            output=exc.stdout
+        return json.loads(output)
+    def status_envelope(n):
+        return sign("owner","effect-status",{"store":store,"contract":digest(contracts[n]),"effect":effects[n]})
     def ok(reply):
         if reply.get("ok") is not True:raise AssertionError(reply)
         return reply.get("value")
@@ -160,12 +171,21 @@ def main():
                                    "permit":sign("issuer","permit",p)}))=="CLAIMED"
         snap=dirs["kernel"]/"pre-effect.sqlite";snapshot(snap)
         send1=sign("broker","send",{"effect":effects[0]})
+        status1=status_envelope(0)
+        status2=status_envelope(1)
+        view=ok(operator("owner","status",status1))
+        assert view["state"]=="CLAIMED" and view["authority"]=="NONE" and view["result"] is None
+        no(operator("worker","status",status1,expected_rc=2))
+        no(ask("worker",{"request":status1}))
+        checks.append("signed owner CLI status and peer UID replay refusal")
         no(ask("worker",{"request":send1}))
         no(ask("intruder",{"request":send1}))
         no(ask("worker",{"op":"checkpoint","args":["issuer","p1","b"*64]},"witness"))
         assert actual_count()==0
         checks.append("peer UID denies replay of another principal and W call")
         assert ok(ask("broker",{"request":send1}))=="OBSERVED"
+        observed=ok(operator("owner","status",status1))
+        assert observed["state"]=="OBSERVED" and observed["result"] is None and observed["receipt"]
         result=ok(ask("oracle",{"request":sign("oracle","evidence-read",{"store":store,"effect":effects[0]})}))
         assert result["receipt"]["observed"]=="fixture.counter.inserted" and result["authority"]=="NONE"
         decision={"effect":effects[0],"receipt":digest(result["receipt"]),"evidence":result["evidence"],"result":"PASS"}
@@ -173,19 +193,28 @@ def main():
         assert ok(ask("broker",{"request":send1}))=="TERMINAL"
         assert actual_count()==1
         checks.append("actual one fixture effect and separate oracle signature")
+        terminal=ok(operator("owner","status",status1))
+        assert terminal["state"]=="TERMINAL" and terminal["result"]=="PASS" and terminal["decision"]
         # Stop kernel while the independent negative authority stays reachable.
         stop("kernel")
         revoke=sign("owner","revoke",{"domain":"permit","subject":"p2"})
         no(ask("worker",{"op":"negative","args":[store,"permit","p2",revoke]},"witness"))
-        ok(ask("owner",{"op":"negative","args":[store,"permit","p2",revoke]},"witness"))
+        offline=operator("owner","status",status2,expected_rc=3)
+        assert offline["status"]=="UNKNOWN" and offline["authority"]=="NONE"
+        ok(operator("owner","revoke-witness",revoke))
         assert ok(ask("kernel",{"op":"is_negative","args":[store,"issuer","p2"]},"witness")) is True
         start("kernel")
+        view=ok(operator("owner","status",status2))
+        assert view["state"]=="CLAIMED" and view["revocation"]=="OBSERVED"
+        assert view["cancellation"]=="NOT_CONFIRMED" and view["result"] is None
+        assert ok(operator("owner","status",status1))==terminal
         denied_reply=ask("broker",{"request":sign("broker","send",{"effect":effects[1]})})
         no(denied_reply);assert denied_reply["reason"]=="REVOKED", denied_reply
         assert ok(ask("broker",{"request":send1}))=="TERMINAL" and actual_count()==1
         checks.append("independent owner negative while kernel down blocks second effect after restart")
         stop("witness")
         denied_reply=ask("broker",{"request":send1}); no(denied_reply)
+        no(operator("owner","status",status1,expected_rc=2))
         assert denied_reply["reason"]=="ANCHOR_DENIED", denied_reply
         assert actual_count()==1
         checks.append("independent W outage fails closed")
@@ -195,6 +224,7 @@ def main():
         restore(snap)
         start("kernel")
         denied_reply=ask("broker",{"request":send1}); no(denied_reply)
+        no(operator("owner","status",status1,expected_rc=2))
         assert denied_reply["reason"]=="ANCHOR_DENIED", denied_reply
         assert actual_count()==0
         checks.append("restored old ledger refused by independent retained witness head")
