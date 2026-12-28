@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SCANNED = ("adapters", "core", "scripts", "research")
+SCANNED = ("adapters", "core", "scripts", "research", "tests/legacy_reference")
 SUBPROCESS = {"run", "Popen", "check_output", "check_call", "call"}
 SECRETS = ("AIOS_AUTHORITY_ATTESTATION_SECRET", "AIOS_EVIDENCE_SIGNING_SECRET")
 
@@ -37,7 +37,16 @@ def _call_sites():
 
 def test_scan_finds_the_known_call_sites():
     sites = _call_sites()
-    assert len(sites) >= 30, sites  # the scan itself must not silently find nothing
+    # Keep scanning the exact historical fixtures moved out of runtime paths,
+    # rather than reducing the prior coverage threshold to manufacture green.
+    assert len(sites) >= 30, sites
+    active={rel for rel,_,_,_ in sites if not rel.startswith("tests/legacy_reference/")}
+    historical={rel for rel,_,_,_ in sites if rel.startswith("tests/legacy_reference/")}
+    assert {"core/vnext_timon_stage.py","core/vnext_oracle.py","adapters/bounded_process.py"}<=active
+    assert {"tests/legacy_reference/ci_repair_apply.py","tests/legacy_reference/ci_repair_propose.py",
+            "tests/legacy_reference/minimind_workload_entry.py","tests/legacy_reference/run_3_workload_conformance.py"}<=historical
+    assert not (active & {"scripts/ci_repair_apply.py","scripts/ci_repair_propose.py",
+                         "scripts/run_workload_adapter.py","scripts/run_3_workload_conformance.py"})
 
 
 def test_every_subprocess_call_site_passes_an_explicit_environment():
