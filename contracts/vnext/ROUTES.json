@@ -169,6 +169,9 @@
     "docs/dr-reset/B19-DATA-FRESHNESS.md",
     "docs/dr-reset/B20-SYSTEMD-QUALIFICATION.md",
     "docs/dr-reset/B21-WRITER-RECONCILIATION.md",
-    "scripts/dr_reset_timon_writer_reconcile.py"
+    "scripts/dr_reset_timon_writer_reconcile.py",
+    "core/vnext_environment.py",
+    "scripts/dr_reset_environment.py",
+    "docs/dr-reset/B24-ENVIRONMENT-ADAPTER.md"
   ]
 }
