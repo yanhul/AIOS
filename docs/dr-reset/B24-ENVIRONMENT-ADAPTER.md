@@ -48,7 +48,8 @@ python -m scripts.dr_reset_environment evaluate --challenge-file /private/challe
   --key-file /private/registered-host.pub < observation.json
 ```
 Issue with private umask and store the challenge under operator custody. Keys
-are exact hex Ed25519 raw 32-byte files, private key 0600; no automatic key
+are exact hex Ed25519 raw 32-byte files; both signing and registered verification
+key files and the pin/challenge inputs must be owner-only, inside an owner-only directory; no automatic key
 creation, enrollment or external transfer. `--roles-file` on measure accepts
 a private JSON mapping of role to checkout, report_file and report_sha256; absent
 roles remain UNKNOWN. Report files have the role schema above, not runtime

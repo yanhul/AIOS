@@ -95,7 +95,7 @@ def main(argv=None):
     a=p.parse_args(argv)
     try:
         if a.command=="issue":
-            out=issue(a.target,a.transport,decode(bounded_file(a.pins_file)),a.policy_sha256,a.minimum_free_bytes,
+            out=issue(a.target,a.transport,decode(bounded_file(a.pins_file,private=True)),a.policy_sha256,a.minimum_free_bytes,
                       expected_boot=a.expected_boot,ttl=a.ttl)
         elif a.command=="measure":
             challenge=validate_challenge(decode(sys.stdin.buffer.read(MAX_BYTES+1)))
@@ -108,7 +108,7 @@ def main(argv=None):
         else:
             # Challenge and public key are operator-local, never sourced from the response.
             out=evaluate(decode(bounded_file(a.challenge_file,private=True)),decode(sys.stdin.buffer.read(MAX_BYTES+1)),
-                         registered_key=key_file(a.key_file))
+                         registered_key=key_file(a.key_file,private=True))
         print(canonical(out))
         return 0 if out.get("status")!="HOLD" else 3
     except (Denied,OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,subprocess.TimeoutExpired):

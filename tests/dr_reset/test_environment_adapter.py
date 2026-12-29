@@ -99,9 +99,9 @@ def test_no_permit_command_or_credentials_in_schema():
 def test_bounded_stdio_real_local_host_signed_by_separate_process(tmp_path):
     key=Ed25519PrivateKey.generate()
     priv=tmp_path/"host-key";priv.write_text(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()).hex());priv.chmod(0o600)
-    pub=tmp_path/"host-pub";pub.write_text(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex())
+    pub=tmp_path/"host-pub";pub.write_text(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex());pub.chmod(0o600)
     pins={k:{"commit":str(i+1)*40,"tree":str(i+4)*40} for i,k in enumerate(ROLES)}
-    p=tmp_path/"pins";p.write_text(json.dumps(pins))
+    p=tmp_path/"pins";p.write_text(json.dumps(pins));p.chmod(0o600)
     base=[sys.executable,"-m","scripts.dr_reset_environment"]
     issue_args=base+["issue","--target","worker-a","--transport","cloud-exec","--pins-file",str(p),
                     "--policy-sha256","a"*64,"--minimum-free-bytes","1"]
@@ -120,6 +120,9 @@ def test_bounded_stdio_real_local_host_signed_by_separate_process(tmp_path):
     assert all(k+".missing" in json.loads(v.stdout)["missing"] for k in ROLES)
     bad=subprocess.run(verify_args,input=b'{"body":1,"body":2}',capture_output=True,timeout=15)
     assert bad.returncode==2 and json.loads(bad.stdout)["authority"]=="NONE"
+    pub.chmod(0o644)
+    bad_key=subprocess.run(verify_args,input=r.stdout,capture_output=True,timeout=15)
+    assert bad_key.returncode==2 and json.loads(bad_key.stdout)["status"]=="DENIED"
     priv.chmod(0o644)
     denied=subprocess.run(measure_args,input=q.stdout,capture_output=True,timeout=15)
     assert denied.returncode==2 and json.loads(denied.stdout)["status"]=="DENIED"
