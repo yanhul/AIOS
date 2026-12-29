@@ -5,7 +5,7 @@ confirmed memory is a typed projection of one actual signed terminal decision,
 not an arbitrary note, caller assertion, or evidence reference.
 """
 import json
-from core.vnext_authority import Denied,canonical,digest,exact,hex_digest,identifier,integer,REPO_DOC_CAPABILITY
+from core.vnext_authority import Denied,canonical,digest,exact,hex_digest,identifier,integer,REPO_WRITER_CAPABILITIES
 from core.vnext_migration import decode,sha,verify_proposal,MAX_HISTORY
 from core.vnext_oracle_contract import check_decision
 
@@ -33,7 +33,7 @@ def _terminal(kernel,db,effect):
     if row is None or row["state"]!="TERMINAL" or row["receipt"] is None or row["decision"] is None:
         raise Denied("missing terminal subject")
     c=kernel._load(db,row["contract"])
-    if c["capability"]==REPO_DOC_CAPABILITY:raise Denied("repo pilot review is not confirmed memory authority")
+    if c["capability"] in REPO_WRITER_CAPABILITIES:raise Denied("repo pilot review is not confirmed memory authority")
     if digest(c)!=row["contract"] or kernel.effect_id(c)!=effect or c["worker"]!=row["worker"]:
         raise Denied("contract/effect lineage mismatch")
     _proof(db,kernel,row["contract"],"contract","owner",lambda s,b,r:s==c["owner"] and b==c)

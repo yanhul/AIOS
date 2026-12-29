@@ -121,6 +121,11 @@ def assemble_candidate(source_git_dir,output_git_dir,plan,data):
     """Trusted local Git objects only; no checkout, remote ref or model work."""
     before,after=proposed_doc(source_git_dir,plan)
     if data!=after:raise Denied("proposal bytes are not actual approved output")
+    return _assemble_single(source_git_dir,output_git_dir,plan,data,REPO_DOC_PATH)
+
+
+def _assemble_single(source_git_dir,output_git_dir,plan,data,path):
+    """Internal object assembly for an already validated single-file proposal."""
     source=Path(source_git_dir);dest=Path(output_git_dir)
     if not source.is_absolute() or source.resolve(strict=True)!=source or not dest.is_absolute() or dest.exists():
         raise Denied("unsafe trusted Git object paths")
@@ -141,13 +146,13 @@ def assemble_candidate(source_git_dir,output_git_dir,plan,data):
     x={"GIT_INDEX_FILE":str(idx)}
     blob=git("--git-dir",dest,"hash-object","-w","--stdin",data=data)
     git("--git-dir",dest,"read-tree",plan["base_commit"],extra=x)
-    git("--git-dir",dest,"update-index","--cacheinfo","100644,"+blob+","+REPO_DOC_PATH,extra=x)
+    git("--git-dir",dest,"update-index","--cacheinfo","100644,"+blob+","+path,extra=x)
     tree=git("--git-dir",dest,"write-tree",extra=x)
     candidate=git("--git-dir",dest,"-c","user.name=AIOS review","-c","user.email=review@example.invalid",
                   "-c","commit.gpgSign=false","commit-tree",tree,"-p",plan["base_commit"],
-                  data=b"Bounded public document proposal (review only)\n")
+                  data=b"Bounded single-file proposal (review only)\n")
     obs=capture(dest,plan,candidate)
-    if len(obs["changes"])!=1 or obs["changes"][0]["after"]["sha256"]!=sha(data):
+    if len(obs["changes"])!=1 or obs["changes"][0]["path"]!=path or obs["changes"][0]["after"]["sha256"]!=sha(data):
         raise Denied("reconstructed proposal scope mismatch")
     return candidate,obs
 

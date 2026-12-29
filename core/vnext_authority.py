@@ -31,6 +31,15 @@ REPO_DOC_POLICY = hashlib.sha256(b"B9:one signed review plan one bounded public 
 REPO_DOC_PATH = "docs/dr-reset/B8-REPO-VERIFICATION.md"
 REPO_DOC_TARGET = "B8-REPO-VERIFICATION.md"
 REPO_DOC_NODE = "public-doc-edit"
+REPO_CODE_CAPABILITY = "pilot.timon-aios-ipc"
+REPO_CODE_MANIFEST = hashlib.sha256(b"B11:public AIOS IPC numeric overflow fix; strict anonymous free; proposal only").hexdigest()
+REPO_CODE_POLICY = hashlib.sha256(b"B11:one signed code review plan; source is suite digest, not desired bytes; zero USD; no retry or publish").hexdigest()
+REPO_CODE_PATH = "core/vnext_ipc.py"
+REPO_CODE_TARGET = "vnext_ipc.py"
+REPO_CODE_SUITE = "8393aafb48693fa2d5551255daade3c958ecae932a42c1290ad9342272a17592"
+REPO_CODE_NODE = "public-ipc-fix"
+REPO_WRITER_CAPABILITIES = (REPO_DOC_CAPABILITY, REPO_CODE_CAPABILITY)
+
 
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -230,11 +239,12 @@ class Kernel:
             raise Denied("incomplete oracle binding")
         if contract["oracle_suite"] is not None:
             hex_digest(contract["oracle_suite"]);hex_digest(contract["oracle_runner"])
-            if contract["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,REPO_DOC_CAPABILITY):
+            if contract["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES):
                 raise Denied("artifact oracle requires cooperative fixture")
         for key in ("cost_usd", "max_attempts", "expires"):
             integer(contract[key])
-        policy=REPO_DOC_POLICY if contract["capability"]==REPO_DOC_CAPABILITY else POLICY
+        if type(contract["capability"]) is not str:raise Denied("invalid capability")
+        policy={REPO_DOC_CAPABILITY:REPO_DOC_POLICY, REPO_CODE_CAPABILITY:REPO_CODE_POLICY}.get(contract["capability"],POLICY)
         if (contract["policy"],contract["cost_usd"],contract["max_attempts"]) != (policy,0,1):
             raise Denied("unsupported policy / budget")
         if contract["capability"]==TIMON_CAPABILITY:
@@ -246,14 +256,19 @@ class Kernel:
                 raise Denied("only bounded public AIOS doc pilot")
             hex_digest(contract["mission"]);hex_digest(contract["proposal_input"])
             if contract["proposal_input"]==contract["source"]:raise Denied("no changed doc proposal")
+        elif contract["capability"]==REPO_CODE_CAPABILITY:
+            if (contract["action"],contract["target"],contract["node"])!=("propose",REPO_CODE_TARGET,REPO_CODE_NODE) or contract["oracle_suite"] is None:
+                raise Denied("only bounded public AIOS IPC pilot")
+            hex_digest(contract["mission"]);hex_digest(contract["proposal_input"])
+            if contract["source"]!=contract["oracle_suite"] or contract["source"]!=REPO_CODE_SUITE:raise Denied("code proposal must bind pinned acceptance suite")
         elif contract["action"]!="increment" or contract["proposal_input"] is not None:
             raise Denied("unsupported action")
         if contract["capability"] == CAPABILITY:
             if contract["manifest"]!=MANIFEST or contract["receiver"]!="local" or contract["receiver_instance"] is not None:
                 raise Denied("unsupported local fixture manifest/receiver")
-        elif contract["capability"] in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,REPO_DOC_CAPABILITY):
+        elif contract["capability"] in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES):
             manifest={COOPERATIVE_CAPABILITY:COOPERATIVE_MANIFEST,TIMON_CAPABILITY:TIMON_MANIFEST,
-                      REPO_DOC_CAPABILITY:REPO_DOC_MANIFEST}[contract["capability"]]
+                      REPO_DOC_CAPABILITY:REPO_DOC_MANIFEST,REPO_CODE_CAPABILITY:REPO_CODE_MANIFEST}[contract["capability"]]
             if self.anchor is None or contract["manifest"]!=manifest or self.principals.get(
                     contract["receiver"],Principal("",b"")).role!="receiver":
                 raise Denied("cooperative fixture requires anchored registered receiver")
@@ -270,12 +285,13 @@ class Kernel:
         with self._transaction() as db:
             if contract["expires"] <= self._now():
                 raise Denied("expired contract")
-            if contract["capability"]==REPO_DOC_CAPABILITY:
+            if contract["capability"] in REPO_WRITER_CAPABILITIES:
                 from core import vnext_repo_review
                 rec=vnext_repo_review._plan(self,db,contract["mission"]);plan=rec["plan"]
+                path=REPO_DOC_PATH if contract["capability"]==REPO_DOC_CAPABILITY else REPO_CODE_PATH
                 if (rec["owner"],plan["tenant"],plan["project"],plan["repo"],plan["scope"],plan["suite"],plan["runner"])!=(
                         owner,contract["tenant"],contract["project"],"yanhul/AIOS",
-                        [{"path":REPO_DOC_PATH,"op":"modify"}],contract["oracle_suite"],contract["oracle_runner"]
+                        [{"path":path,"op":"modify"}],contract["oracle_suite"],contract["oracle_runner"]
                 ) or plan["expires"]<contract["expires"]:
                     raise Denied("repo writer contract differs from exact owner review plan")
                 # A plan cannot be rerouted to a new receiver, worker or
@@ -556,7 +572,7 @@ class Kernel:
             if row is None:
                 raise Denied("unknown effect")
             c=self._load(db,row["contract"])
-            if c["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,REPO_DOC_CAPABILITY) or self.anchor is None:
+            if c["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES) or self.anchor is None:
                 raise Denied("wrong cooperative capability")
             if row["state"]!="CLAIMED":
                 # No new submission grant on resume/duplicate/lost response.
@@ -571,9 +587,9 @@ class Kernel:
                             "issuer":c["issuer"],"receiver":c["receiver"],"receiver_instance":c["receiver_instance"],"broker":broker,
                             "target":c["target"],"capability":c["capability"],
                             "manifest":c["manifest"],"attempt":1,"cost_usd":0}
-                if c["capability"] in (TIMON_CAPABILITY,REPO_DOC_CAPABILITY):
+                if c["capability"] in (TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES):
                     submission.update(proposal_input=c["proposal_input"],source=c["source"])
-                if c["capability"]==REPO_DOC_CAPABILITY:
+                if c["capability"] in REPO_WRITER_CAPABILITIES:
                     submission["review_id"]=c["mission"]
                 submission["operation"]=digest(submission)
                 self._proof(db,effect,"submit",proof)
@@ -595,6 +611,9 @@ class Kernel:
     def repo_doc_proposal_gate(self,envelope,receiver,instance):
         # Local launch fence, not a remote model acceptance guarantee.
         return self._receiver_gate(envelope,receiver,instance,REPO_DOC_CAPABILITY)
+
+    def repo_code_proposal_gate(self,envelope,receiver,instance):
+        return self._receiver_gate(envelope,receiver,instance,REPO_CODE_CAPABILITY)
 
     @contextmanager
     def _receiver_gate(self,envelope,receiver,instance,capability):
@@ -620,7 +639,7 @@ class Kernel:
                 if (c["capability"],c["receiver"],c["receiver_instance"],submission["operation"],submission["broker"])!=(
                         capability,receiver,instance,request["operation"],broker):
                     raise Denied("receiver submission binding")
-                if capability==REPO_DOC_CAPABILITY:
+                if capability in REPO_WRITER_CAPABILITIES:
                     from core import vnext_repo_review
                     rec=vnext_repo_review._plan(self,db,c["mission"])
                     if vnext_repo_review._observed(self,db,rec) is not None:
@@ -694,7 +713,7 @@ class Kernel:
                 if proof["turn_proof"] not in ("live-turn-complete","result-before-scoped-stop") or proof["git_verification"] not in ("exact-inventory+opencode-marker","semantic-recovery-opencode-marker"):
                     raise Denied("unsupported proposal evidence mode")
                 facts["proposal"]=proof
-            elif sub["capability"]==REPO_DOC_CAPABILITY:
+            elif sub["capability"] in REPO_WRITER_CAPABILITIES:
                 from core import vnext_repo_review
                 rec=vnext_repo_review._plan(self,db,sub["review_id"])
                 proof=receipt.get("proposal")
@@ -704,9 +723,11 @@ class Kernel:
                     raise Denied("invalid Timon mission identity")
                 for key in ("review_id","input_sha256","artifact_sha256","route_digest","result_digest"):hex_digest(proof[key])
                 if (proof["review_id"],proof["source_base_commit"],proof["input_sha256"],proof["artifact_sha256"],proof["route"],proof["total_cost_usd"],proof["free_only"],proof["turn_complete"],proof["turn_proof"],proof["git_verification"])!=(
-                        sub["review_id"],rec["plan"]["base_commit"],sub["proposal_input"],sub["source"],"opencode/deepseek-v4.1-flash-free",
+                        sub["review_id"],rec["plan"]["base_commit"],sub["proposal_input"],(sub["source"] if sub["capability"]==REPO_DOC_CAPABILITY else proof["artifact_sha256"]),"opencode/deepseek-v4.1-flash-free",
                         0,True,True,"live-turn-complete","exact-inventory+opencode-marker"):
-                    raise Denied("repo doc proposal evidence mismatch")
+                    raise Denied("repo proposal evidence mismatch")
+                if sub["capability"]==REPO_CODE_CAPABILITY and proof["artifact_sha256"]==sub["proposal_input"]:
+                    raise Denied("no changed code proposal")
                 if type(proof["total_cost_usd"]) is not int or proof["free_only"] is not True or proof["turn_complete"] is not True:
                     raise Denied("unverified zero-cost route")
                 vnext_repo_review.oid(proof["workspace_base_commit"])
@@ -752,7 +773,7 @@ class Kernel:
             if row is None or row["state"] not in ("OBSERVED","TERMINAL"):
                 raise Denied("missing observed effect")
             contract=self._load(db,row["contract"])
-            if contract["capability"]==REPO_DOC_CAPABILITY:
+            if contract["capability"] in REPO_WRITER_CAPABILITIES:
                 raise Denied("repo writer requires its linked independent review decision")
             if artifact!=(contract["oracle_suite"] is not None):
                 raise Denied("wrong acceptance contract: artifact evidence required or unsupported")
@@ -796,7 +817,7 @@ class Kernel:
             if row is None or row["state"] not in ("OBSERVED","TERMINAL"):
                 raise Denied("missing observed repo writer effect")
             c=self._load(db,row["contract"])
-            if c["capability"]!=REPO_DOC_CAPABILITY:raise Denied("wrong writer capability")
+            if c["capability"] not in REPO_WRITER_CAPABILITIES:raise Denied("wrong writer capability")
             receipt=json.loads(row["receipt"])
             if b["receipt"]!=digest(receipt):raise Denied("writer receipt identity mismatch")
             receiver,received,_=self._signed(receipt,"receiver","receipt")
@@ -804,10 +825,12 @@ class Kernel:
                               (b["receipt"],row["id"])).fetchone()
             submission=json.loads(row["submission"])
             proposal=received["proposal"]
+            artifact=c["source"] if c["capability"]==REPO_DOC_CAPABILITY else proposal["artifact_sha256"]
+            path=REPO_DOC_PATH if c["capability"]==REPO_DOC_CAPABILITY else REPO_CODE_PATH
             if (stored is None or json.loads(stored["envelope"])!=receipt or receiver!=c["receiver"]
                 or (received["store"],received["effect"],received["operation"],received["submission"],received["receiver_instance"])!=(
                     self.ledger.store_id,row["id"],submission["operation"],digest(submission),c["receiver_instance"])
-                or (proposal["review_id"],proposal["input_sha256"],proposal["artifact_sha256"])!=(c["mission"],c["proposal_input"],c["source"])):
+                or (proposal["review_id"],proposal["input_sha256"],proposal["artifact_sha256"])!=(c["mission"],c["proposal_input"],artifact)):
                 raise Denied("writer receipt proof lineage mismatch")
             rec=vnext_repo_review._plan(self,db,c["mission"])
             if rec["plan"]["oracle"]!=oracle:raise Denied("wrong review oracle")
@@ -818,7 +841,7 @@ class Kernel:
                 raise Denied("missing matching independent repo review")
             changes=observed["observation"]["changes"]
             if len(changes)!=1 or (changes[0]["path"],changes[0]["op"],changes[0]["before"]["sha256"],changes[0]["after"]["sha256"])!=(
-                    REPO_DOC_PATH,"modify",c["proposal_input"],c["source"]):
+                    path,"modify",c["proposal_input"],artifact):
                 raise Denied("actual candidate not the received writer artifact")
             value=canonical({"oracle":oracle,**b,"evidence":decision["proof"]})
             if row["state"]=="TERMINAL":
