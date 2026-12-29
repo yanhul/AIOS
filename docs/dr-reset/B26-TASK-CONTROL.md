@@ -23,3 +23,11 @@ This is a local reference control lane. The disposable CI graph still runs
 via existing independently signed owner, issuer, worker, broker and oracle
 roles; no new provider run or production install is claimed. Real host
 custody, stop/drain for remote providers and multi-host identity remain HOLD.
+
+Cross-repository CI pins OpenDuet commit
+423914f569ed56cba0a5195b17d7ae616096c269 and SHA256
+3b48767bccb12d102f23204e960ab15e9e4e607826ef4f2b6ca11cd271cdfff6
+for its actual Python control transport. The separate nonroot controller UID
+executes that helper against the actual owner bridge and anchored kernel,
+not a mock response. This qualifies local control interoperability, not
+the OpenDuet web server's production sandbox or external writer launch.

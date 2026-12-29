@@ -5,7 +5,9 @@ No external provider, model call, Git write, or shared-host deployment. The
 existing source fixture is packed into a root-owned allowlisted reference
 distribution. Each role key is generated inside its actual role UID.
 """
+import argparse
 import grp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -60,6 +62,9 @@ def verify_systemd_process(uid,properties,status):
 
 
 def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--openduet-helper",type=Path,required=True)
+    args=ap.parse_args()
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID","")):
         raise SystemExit("BLOCKED: only disposable GitHub Linux CI, never shared VPS")
     if sys.platform!="linux":raise SystemExit("BLOCKED: Linux required")
@@ -73,6 +78,12 @@ def main():
     users={};procs={};bridges=[];checks=[];created_group=False
     python=str(Path(sys.executable).absolute())
     lib=base/"lib"
+    # Actual OpenDuet transport code, pinned out-of-band to the reviewed
+    # GitHub revision. Copy bytes into the immutable disposable fixture.
+    helper_bytes=args.openduet_helper.read_bytes()
+    if hashlib.sha256(helper_bytes).hexdigest()!="3b48767bccb12d102f23204e960ab15e9e4e607826ef4f2b6ca11cd271cdfff6":
+        raise SystemExit("BLOCKED: OpenDuet B26 helper identity mismatch")
+    od_helper=base/"openduet-control.py";od_helper.write_bytes(helper_bytes);od_helper.chmod(0o444)
     def cmd(args,**kw):
         return subprocess.run(args,check=True,env=ENV,capture_output=True,text=True,timeout=40,**kw)
     def role_argv(role,source,*args):
@@ -433,13 +444,15 @@ def main():
         while not bridge_sock.is_socket():
             if bridge.poll() is not None or time.monotonic()>=deadline:raise AssertionError("B26 bridge failed to start")
             time.sleep(.05)
-        def task_call(role,op,task_id=task):
-            code=("import json,sys;from core.vnext_service import request;from core.vnext_ipc import IPCError;"
-                  "msg={'schema':'aios.task-control.v1','task':sys.argv[3],'operation':sys.argv[4]}\n"
-                  "try: print(json.dumps(request(sys.argv[1],int(sys.argv[2]),msg)))\n"
-                  "except (OSError,IPCError): print(json.dumps({'ok':False,'status':'DISCONNECTED'}))")
-            return json.loads(run(role,code,bridge_sock,users["owner"].pw_uid,task_id,op))
-        no(task_call("worker","plan"));no(task_call("intruder","plan","wrong-task"))
+        def task_call(role,op,task_id=task,owner_uid=None):
+            # Execute the actual pinned OpenDuet helper (not a mock client),
+            # in the separate controller UID, using only its bound pin.
+            pin={"schema":"aios.task-control.pin.v1","socket":str(bridge_sock),
+                 "uid":users["owner"].pw_uid if owner_uid is None else owner_uid,
+                 "task":task_id,"graph":graph}
+            argv=["runuser","-u",users[role].pw_name,"--",python,"-I","-B",str(od_helper),op]
+            return json.loads(cmd(argv,input=json.dumps(pin)).stdout)
+        no(task_call("worker","plan"));no(task_call("intruder","plan","wrong-task"));no(task_call("intruder","plan",owner_uid=users["kernel"].pw_uid))
         try:
             run("intruder",check_read,bridge_config);raise AssertionError("controller read owner envelopes")
         except subprocess.CalledProcessError:pass
@@ -460,7 +473,7 @@ def main():
         assert stopped_send.get("ok") is False or stopped_send.get("value")=="CANCELLED_BEFORE_SEND"
         assert actual_count()==5
         checks.append("B18 owner CLI graph plan/status/next/STOP over actual peer-UID IPC; claimed node cancelled, no false provider cancellation")
-        checks.append("B26_ACTUAL_TASK_CONTROL: distinct controller and owner UID, exact one-shot plan, wrong task and worker refused, anchored STOP fences claimed node, provider cancellation not confirmed")
+        checks.append("B26_ACTUAL_TASK_CONTROL: actual pinned OpenDuet helper, distinct controller and owner UID, exact one-shot plan, wrong task and worker refused, anchored STOP fences claimed node, provider cancellation not confirmed")
         stop("kernel")
         restore(snap)
         start("kernel")
