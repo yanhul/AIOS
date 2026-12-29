@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """B6 bounded signed operator client for the isolated reference service.
 
-Input is an already-signed owner envelope via stdin. No key loading, signer,
+Input is an already-signed owner or designated oracle envelope via stdin. No key loading, signer,
 model, retries, automatic fallback, or general command forwarding.
 """
 import argparse
@@ -12,6 +12,7 @@ import sys
 from core.vnext_authority import Denied, exact, hex_digest, identifier
 from core.vnext_ipc import MAX_FRAME, IPCError, _object, _nonfinite
 from core.vnext_service import load_config, registry, request
+from core.vnext_graph_scheduler import next_turn
 
 
 def invoke(config, command, envelope):
@@ -19,8 +20,9 @@ def invoke(config, command, envelope):
     exact(envelope, "signer kind body signature")
     signer = envelope["signer"]
     identifier(signer)
-    if signer not in principals or principals[signer].role != "owner" or uids[signer] != os.getuid():
-        raise Denied("owner UID required")
+    role="oracle" if command=="experiment-stage" else "owner"
+    if signer not in principals or principals[signer].role != role or uids[signer] != os.getuid():
+        raise Denied(role+" UID required")
     body = envelope["body"]
     if command == "status":
         if envelope["kind"] != "effect-status":
@@ -31,11 +33,19 @@ def invoke(config, command, envelope):
         if body["store"] != config["store"]:
             raise Denied("wrong store")
         return request(config["kernel_socket"], config["kernel_uid"], {"request": envelope})
-    if command in ("review-plan", "review-status"):
-        kind={"review-plan":"repo-review-plan","review-status":"repo-review-status"}[command]
-        if envelope["kind"]!=kind or type(body) is not dict or body.get("store")!=config["store"]:
-            raise Denied("wrong review operator message")
-        return request(config["kernel_socket"], config["kernel_uid"], {"request": envelope})
+    operations={"review-plan":"repo-review-plan","review-status":"repo-review-status", "graph-plan":"mission-graph-plan",
+                "graph-status":"mission-graph-status","graph-next":"mission-graph-status","graph-stop":"mission-graph-stop",
+                "experiment-plan":"experiment-plan","experiment-status":"experiment-status","experiment-freeze":"experiment-freeze","experiment-stage":"experiment-stage"}
+    if command in operations:
+        if envelope["kind"]!=operations[command] or type(body) is not dict or body.get("store")!=config["store"]:
+            raise Denied("wrong signed operator message")
+        reply=request(config["kernel_socket"],config["kernel_uid"],{"request":envelope})
+        if command=="graph-next" and type(reply) is dict and reply.get("ok") is True:
+            snapshot=reply.get("value")
+            try:turn=next_turn(snapshot)
+            except (ValueError,TypeError,AttributeError,KeyError) as exc:raise IPCError("invalid graph status reply") from exc
+            return {"ok":True,"value":{"snapshot":snapshot,"next":turn,"authority":"NONE"}}
+        return reply
     if command not in ("revoke-kernel", "revoke-witness") or envelope["kind"] != "revoke":
         raise Denied("wrong operator message")
     exact(body, "domain subject")
@@ -50,7 +60,7 @@ def invoke(config, command, envelope):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status"))
+    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status", "graph-plan", "graph-status", "graph-next", "graph-stop", "experiment-plan", "experiment-status", "experiment-freeze", "experiment-stage"))
     p.add_argument("--config", required=True, type=Path)
     a = p.parse_args(argv)
     try:

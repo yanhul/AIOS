@@ -303,13 +303,16 @@ def main():
             graph,plan,cs,ps=f
             env=sign("owner","mission-graph-plan",plan)
             no(ask("worker",{"request":env}))
-            assert ok(ask("owner",{"request":env}))["graph"]==graph
+            no(operator("worker","graph-plan",env,expected_rc=2))
+            assert ok(operator("owner","graph-plan",env))["graph"]==graph
             for c in cs.values():assert ok(ask("owner",{"request":sign("owner","contract",c)}))==digest(c)
         def graph_status(f):
             graph,plan,cs,ps=f
             env=sign("owner","mission-graph-status",{"store":store,"graph":graph})
             no(ask("worker",{"request":env}))
-            return ok(ask("owner",{"request":env}))
+            direct=ok(ask("owner",{"request":env}));assert ok(operator("owner","graph-status",env))==direct
+            tick=ok(operator("owner","graph-next",env));assert tick["snapshot"]==direct and tick["next"]==next_turn(direct) and tick["authority"]=="NONE"
+            return direct
         def graph_claim(f,n):
             _,_,cs,ps=f;c=cs[n]
             return ask("worker",{"request":sign("worker","claim",{"contract":digest(c),"effect":Kernel.effect_id(c)}),"permit":sign("issuer","permit",ps[n])})
@@ -337,14 +340,14 @@ def main():
         checks.append("B15 actual distinct UID DAG four verified fixture effects; early joins and peer replay denied; process restart resumes only claimed node")
         register_graph(stop_fixture);assert ok(graph_claim(stop_fixture,"a"))=="CLAIMED"
         gstop=sign("owner","mission-graph-stop",{"store":store,"graph":stop_fixture[0]})
-        no(ask("worker",{"request":gstop}));stopped=ok(ask("owner",{"request":gstop}))
+        no(ask("worker",{"request":gstop}));no(operator("worker","graph-stop",gstop,expected_rc=2));stopped=ok(operator("owner","graph-stop",gstop))
         assert stopped["state"]=="STOPPED_LOCAL" and stopped["provider_cancel"]=="NOT_CONFIRMED"
         gs=graph_status(stop_fixture);assert gs["nodes"][0]["state"]=="CANCELLED_BEFORE_SEND" and next_turn(gs)["action"]=="WAIT_OR_TERMINAL"
         cancelled_effect=Kernel.effect_id(stop_fixture[2]["a"])
         stopped_send=ask("broker",{"request":sign("broker","send",{"effect":cancelled_effect})})
         assert stopped_send.get("ok") is False or stopped_send.get("value")=="CANCELLED_BEFORE_SEND"
         assert actual_count()==5
-        checks.append("B15 owner graph STOP cancels claimed node over peer-UID IPC; no false provider cancellation")
+        checks.append("B18 owner CLI graph plan/status/next/STOP over actual peer-UID IPC; claimed node cancelled, no false provider cancellation")
         stop("kernel")
         restore(snap)
         start("kernel")

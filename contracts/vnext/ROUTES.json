@@ -1,5 +1,5 @@
 {
-  "version": "B17-reference-1",
+  "version": "B18-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -139,6 +139,7 @@
     "docs/dr-reset/B15-OS-GRAPH-QUALIFICATION.md",
     "docs/dr-reset/B16-OFFLINE-EXPERIMENT-ADAPTER.md",
     "docs/dr-reset/B17-TRY-IS-DIAGNOSTIC.md",
+    "docs/dr-reset/B18-OPERATOR-GRAPH.md",
     "docs/dr-reset/B2-RECOVERY.md",
     "docs/dr-reset/B3-TIMON-STAGING.md",
     "docs/dr-reset/B4-LEGACY-MIGRATION.md",
