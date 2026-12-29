@@ -73,12 +73,32 @@ def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None):
         turn_proof="result-before-scoped-stop"
     if type(result.get("total_cost_usd")) not in (int,float) or result["total_cost_usd"]!=0 or free_only!=1:
         raise Denied("unknown/paid or non-free mission")
+    def unique_pairs(pairs):
+        obj={}
+        for key,value in pairs:
+            if key in obj:raise ValueError("duplicate result key")
+            obj[key]=value
+        return obj
+
+    def nonfinite_constant(_):
+        raise ValueError("nonfinite result constant")
+
+    def finite_float(raw):
+        value=float(raw)
+        if not -float("inf")<value<float("inf"):
+            raise ValueError("nonfinite result number")
+        return value
+
     outcome=[]
     for e in result.get("events",[]):
         p=e.get("payload") or {}
         if isinstance(p,str):
-            try:p=json.loads(p)
-            except ValueError:p={"text":p}
+            if e.get("type")=="result":
+                try:p=json.loads(p,object_pairs_hook=unique_pairs,parse_constant=nonfinite_constant,parse_float=finite_float)
+                except (ValueError,RecursionError) as exc:raise Denied("invalid serialized Timon result") from exc
+            else:
+                try:p=json.loads(p)
+                except ValueError:p={"text":p}
         if "free usage limit reached" in json.dumps(p).lower():
             raise Denied("free quota refused")
         if e.get("type")=="result":

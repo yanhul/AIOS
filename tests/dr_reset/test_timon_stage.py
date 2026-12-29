@@ -300,3 +300,37 @@ def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monk
     if configured==client.env["TIMON_API"]:client.preflight()
     else:
         with pytest.raises(Denied,match="orchestrator URL"):client.preflight()
+
+
+@pytest.mark.parametrize("payload",[
+    '{"is_error":false,"stop_reason":"end_turn","total_cost_usd":5,"total_cost_usd":0}',
+    '{"is_error":true,"is_error":false,"stop_reason":"end_turn","total_cost_usd":0}',
+    '{"is_error":false,"stop_reason":"tool_use","stop_reason":"end_turn","total_cost_usd":0}',
+    '{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0,"total_cost_usd":0}',
+    '{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0,"meta":{"x":1,"x":2}}',
+    '{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0,"extra":NaN}',
+    '{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0,"extra":Infinity}',
+    '{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0,"extra":-Infinity}',
+    '{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0,"extra":1e999}',
+    '{malformed',
+])
+@pytest.mark.parametrize("recovery",[True,False])
+def test_serialized_result_payload_is_strict_json(payload,recovery):
+    r=valid_result();r["events"][0]["payload"]=payload
+    stop=None
+    if recovery:
+        r.update(status="terminated",interrupted_reason="killed",ended_at=1798461055484)
+        r["events"][0]["timestamp"]=1798461055021
+        stop="2026-12-28T12:30:55.423+00:00 [stop] agent fixture by daemon: 1 mission(s)"
+    with pytest.raises(Denied):
+        verify_timon_evidence(r,MID,valid_lines(),1,stopped_after=stop)
+
+
+def test_serialized_result_valid_and_nonresult_text_unchanged():
+    r=valid_result()
+    r["events"][0]["payload"]=json.dumps(r["events"][0]["payload"])
+    r["events"].insert(0,{"type":"log","payload":"ordinary unstructured log"})
+    assert verify_timon_evidence(r,MID,valid_lines(),1)["total_cost_usd"]==0
+    r["events"][0]["payload"]="free usage limit reached"
+    with pytest.raises(Denied,match="quota"):
+        verify_timon_evidence(r,MID,valid_lines(),1)
