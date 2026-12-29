@@ -40,7 +40,7 @@ from core.vnext_service import load_config
 from core.vnext_timon_stage import MISSION
 from scripts.dr_reset_receiver import sign
 from scripts.dr_reset_timon_receiver import retained,decode
-from scripts.dr_reset_timon_backend_support import load_profile,root_file,claim_backend,controller_live,require_request
+from scripts.dr_reset_timon_backend_support import load_profile,root_file,claim_backend,controller_live,require_request,capture_scope
 
 
 # Linux UAPI fcntl constants when the interpreter was built against older
@@ -94,7 +94,12 @@ def launch(profile_path,mission,agent,policy_digest,argv):
     path,key,body,sub,plan,uids=retained(cfg,profile["receiver"],root,profile["receiver_key"],profile["effect"],profile["operation"],plan_env)
     mem=sealed_policy(argv[2],policy_digest,profile,mission)
     try:
-        claim_backend(path,profile["operation"],mission,policy_digest,digest(argv))
+        # Operational controller requires the actual systemd cgroup before
+        # any W reservation. Explicit reference-only harnesses never observe
+        # or accept a model proposal.
+        required=controller_live(path,profile["operation"])
+        scope=capture_scope(mission) if required else None
+        claim_backend(path,profile["operation"],mission,policy_digest,digest(argv),scope=scope)
         query=sign(key,profile["receiver"],"receiver-exec-public-timon",body)
         with connect(cfg["kernel_socket"],cfg["kernel_uid"]) as sock:
             send_frame(sock,{"request":query});reply=recv_frame(sock)
@@ -107,6 +112,8 @@ def launch(profile_path,mission,agent,policy_digest,argv):
                 if len({(i.st_dev,i.st_ino) for i in infos})!=2 or any(not stat.S_ISREG(i.st_mode) or stat.S_IMODE(i.st_mode)!=0o600 or i.st_nlink!=1 or i.st_uid!=uid for i,uid in zip(infos,(cfg["kernel_uid"],uids[cfg["witness"]]))):
                     raise Denied("wrong native authority descriptors")
                 controller_live(path,profile["operation"])
+                if required and capture_scope(mission)!=scope:
+                    raise Denied("native scope moved before exec")
                 with sqlite3.connect(path,timeout=2) as db:
                     db.execute("PRAGMA synchronous=FULL");db.execute("BEGIN IMMEDIATE")
                     require_request(db,profile["operation"],mission)

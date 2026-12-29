@@ -91,6 +91,10 @@ class KernelService:
                         exact(raw,"request")
                         result=service.evidence(raw["request"])
                     else:
+                        if raw["request"].get("kind")=="receipt" and service.public_timon_mode=="native-backend":
+                            body=raw["request"].get("body");proposal=body.get("proposal") if isinstance(body,dict) else None
+                            if isinstance(proposal,dict) and proposal.get("review_id")==service.public_timon_review and "local_stop" not in proposal:
+                                raise Denied("native public proposal lacks confirmed local scope exit")
                         result=ReferenceEndpoint(service.kernel).handle(canonical(raw).encode())
                     send_frame(s,{"ok":True,"value":result})
                 except Denied as exc:

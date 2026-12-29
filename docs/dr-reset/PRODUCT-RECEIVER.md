@@ -195,3 +195,16 @@ ordinary reference bundle excludes both new source-only backend scripts.
 The current installed Timon is not modified or authorized by these
 changes. Tested local exec is not deployment, a model result or permission
 to publish.
+
+Operational local stop requires a **verified kernel cgroup-v2 mission scope**.
+The native shim captures its actual membership, exact mission-derived scope
+name and inode/device before reserving W, then checks it again before exec.
+The controller retains and watches the kernel `cgroup.events` descriptor,
+not merely a CLI stop acknowledgement or a process-name scan. It must
+observe `populated 0` and the exact terminal Timon mission row before
+reading any mutable candidate artifact. A disappeared or rebound scope
+without prior observed zero is UNKNOWN, not success. The signed proposal
+receipt includes this local stop fact, required by the native service.
+Missing systemd scope or observation failure blocks the proposal; it is
+not evidence that the external provider accepted or cancelled a request.
+Legacy model-free reference protocols do not gain this operational authority.

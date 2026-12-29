@@ -183,8 +183,8 @@ class TimonCLI:
         env=dict(x.split(b"=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
         if env.get(b"TIMON_STRICT_FREE_ONLY")!=b"1" or env.get(b"TIMON_MCP_HARD_ALLOWLIST")!=b"1" or env.get(b"TIMON_HOME")!=str(self.state).encode():
             raise Denied("wrong strict Timon service")
-        if getattr(self,"backend_profile",None) is not None and env.get(b"TIMON_AIOS_PUBLIC_FENCE_PROFILE")!=str(self.backend_profile).encode():
-            raise Denied("Timon daemon does not have the exact native backend profile")
+        if getattr(self,"backend_profile",None) is not None and (env.get(b"TIMON_AIOS_PUBLIC_FENCE_PROFILE")!=str(self.backend_profile).encode() or env.get(b"TIMON_RESOURCE_GUARD_ENABLED")==b"0"):
+            raise Denied("Timon daemon lacks exact native profile or scope guard")
         if any(any(fragment in key for fragment in (b"API_KEY",b"ACCESS_TOKEN",b"PASSWORD",b"GITHUB_TOKEN",b"GH_TOKEN")) for key in env):
             raise Denied("ambient credential variables")
         require_approved_workspace(self.workspace,env.get(b"TIMON_STRICT_RETAINING_ROUTE_ROOTS",b"").decode())
@@ -196,6 +196,8 @@ class TimonCLI:
         host=strict.get("host",{})
         if strict.get("enabled") is not True or host.get("fence")!="verified" or host.get("mechanism")!="landlock" or host.get("abi",0)<3:
             raise Denied("strict native fence unavailable")
+        if getattr(self,"backend_profile",None) is not None and host.get("systemd")!="verified":
+            raise Denied("operational proposal requires verified systemd scope support")
         if self.workspace.stat().st_dev!=self.home.stat().st_dev:
             raise Denied("unexpected staging filesystem")
         if os.statvfs(self.workspace).f_bavail*os.statvfs(self.workspace).f_frsize<1024**3:

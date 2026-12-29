@@ -106,14 +106,14 @@ def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_
     if native!=(backend_profile is not None):raise Denied("wrong configured receiver launch boundary")
     profile=None
     if native:
-        from scripts.dr_reset_timon_backend_support import load_profile,root_file,controller_start
+        from scripts.dr_reset_timon_backend_support import load_profile,root_file,controller_start,ScopeObserver
         profile=load_profile(backend_profile)
         if (profile["operation"],profile["effect"],profile["review"],profile["receiver"],profile["receiver_state"],profile["receiver_key"],profile["timon_repo"],profile["timon_state"],profile["workspace"])!=(operation,effect,digest(plan),receiver,str(root),str(key_path),str(timon_repo),str(timon_state),str(workspace)) or decode(root_file(profile["plan"],MAX_FRAME))!=plan_env or load_config(profile["receiver_config"])!=cfg:
             raise Denied("native backend profile does not bind this operation")
     attempt(path,operation,"PREPARING",create=True) # unique durable attempt, no automatic respawn
     # Trusted operator provisioned paths; child receives only public projection.
     home=state_dir(root)/("timon-"+operation)
-    client=None;mission=None;proc=None
+    client=None;mission=None;proc=None;scope_observer=None
     try:
         home.mkdir(mode=0o700)
         client=PublicWriterCLI(timon_repo,timon_state,workspace,home,git_dir=source_git_dir,plan=plan,prompt=prompt)
@@ -123,7 +123,9 @@ def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_
             client.profile_agent=profile["agent"]
             client.unit=profile["timon_unit"]
             client.env["TIMON_API"]=profile["timon_api"]
-            controller_start(path,operation)
+            controller_start(path,operation,require_scope=True)
+            scope_observer=ScopeObserver(path,operation,client.state,profile["agent"])
+            client.quiescence=scope_observer.wait
         confirmed_public(plan,client.before)
         base=client.prepare(sub)
         def watch(require_active=False):
@@ -132,6 +134,7 @@ def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_
             allowed=("OBSERVATION_ACTIVE","AWAITING_LOCAL_ADMISSION") if native and not require_active else ("OBSERVATION_ACTIVE",)
             if not any(result=={"ok":True,"value":{**body,"status":state,"authority":"NONE","remote_acceptance":"UNKNOWN"}} for state in allowed):
                 raise Denied("observation authority unavailable or stopped")
+            if scope_observer is not None:scope_observer.refresh()
         client.watch=watch
         if native:
             # Merely submits the request to the daemon. Only the final
@@ -150,7 +153,7 @@ def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_
         if native:
             with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as db:
                 native_attempt=db.execute("SELECT mission,state FROM public_timon_backend_attempts WHERE operation=?",(operation,)).fetchone()
-            if native_attempt!=(mission,"NATIVE_EXEC_UNKNOWN"):raise Denied("result not bound to native backend attempt")
+            if native_attempt!=(mission,"NATIVE_EXEC_UNKNOWN") or proof.get("local_stop",{}).get("status")!="LOCAL_SCOPE_EMPTY":raise Denied("result lacks exact native attempt and confirmed local scope stop")
         check_scope(client.before,data,plan["writer"])
         if proof["artifact_sha256"]!=sha(data) or proof["mission"]!=mission or proof["review_id"]!=digest(plan):
             raise Denied("proposal evidence binding")
@@ -179,7 +182,10 @@ def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_
             if proc is not None and proc.poll() is None:
                 proc.kill();proc.communicate()
         finally:
-            if client is not None:client.stop()
+            try:
+                if client is not None:client.stop()
+            finally:
+                if scope_observer is not None:scope_observer.close()
 
 
 def main(argv=None):

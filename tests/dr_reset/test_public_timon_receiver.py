@@ -14,7 +14,7 @@ from core.vnext_service import KernelService
 from core.vnext_timon_writer import public_writer_graph
 from core.vnext_timon_stage import TimonCLI,SpawnUncertain
 from scripts.dr_reset_timon_receiver import attempt,fenced_start
-from tests.dr_reset.test_public_writer import pilot
+from tests.dr_reset.test_public_writer import pilot,workspace
 from tests.dr_reset.test_timon_repo import register
 from tests.dr_reset.test_receiver_reconciliation import handoff_env
 from tests.dr_reset.test_repo_review import call
@@ -248,7 +248,7 @@ def test_native_attempt_requires_live_controller_and_never_replays(tmp_path,monk
     p=tmp_path/"receiver.db";sqlite3.connect(p).close()
     op="a"*64;mission="00000000-0000-4000-8000-000000000001"
     attempt(p,op,"PREPARING",create=True)
-    native.controller_start(p,op)
+    native.controller_start(p,op,require_scope=False)
     with pytest.raises(Denied):native.claim_backend(p,op,mission,"b"*64,"c"*64)
     attempt(p,op,"CLI_REQUEST_UNKNOWN")
     native.claim_backend(p,op,mission,"b"*64,"c"*64)
@@ -291,3 +291,68 @@ def test_operational_entrypoint_has_no_legacy_cli_fallback(monkeypatch,tmp_path,
         assert "HOLD_UNKNOWN_OR_DENIED" in capsys.readouterr().out
     finally:
         os.umask(original)
+
+
+def test_scope_identity_and_populated_zero_before_artifact(tmp_path):
+    from scripts.dr_reset_timon_backend_support import capture_scope,scope_empty
+    cgroup=tmp_path/"cgroup";cgroup.mkdir()
+    mission="00000000-0000-4000-8000-000000000001"
+    directory=cgroup/"timon-test-mission-00000000-1.scope";directory.mkdir()
+    proc=tmp_path/"cg";proc.write_text("0::/"+directory.name+"\n")
+    (directory/"cgroup.procs").write_text(str(os.getpid())+"\n")
+    (directory/"cgroup.events").write_text("populated 1\nfrozen 0\n")
+    fact=capture_scope(mission,proc=proc,root=cgroup)
+    assert scope_empty(fact,root=cgroup) is None
+    (directory/"cgroup.events").write_text("populated 0\nfrozen 0\n")
+    assert scope_empty(fact,root=cgroup)=="populated_zero"
+    # Replacement under the same path is not evidence from the old scope.
+    old=directory.with_name("old");directory.rename(old);directory.mkdir()
+    (directory/"cgroup.events").write_text("populated 0\n")
+    with pytest.raises(Denied,match="identity changed"):scope_empty(fact,root=cgroup)
+    (directory/"cgroup.events").unlink();directory.rmdir()
+    with pytest.raises(Denied,match="disappeared"):scope_empty(fact,root=cgroup)
+    with pytest.raises((Denied,OSError)):capture_scope(mission,proc=proc,root=cgroup)
+
+
+def test_native_artifact_is_not_read_before_scope_proof(workspace,monkeypatch):
+    from core import vnext_timon_writer as w
+    c,base=workspace
+    # Actual writer observe path, not a made-up parallel helper.
+    c._observe_turn=lambda mission:{}
+    c.quiescence=lambda mission:(_ for _ in ()).throw(Denied("scope still populated"))
+    monkeypatch.setattr(w,"project_workspace",lambda *args:pytest.fail("read before confirmed scope exit"))
+    with pytest.raises(Denied,match="scope still populated"):
+        w.PublicWriterCLI.observe(c,"00000000-0000-4000-8000-000000000001",base)
+
+
+def test_native_receipt_requires_exact_local_stop_proof(graph_pilot):
+    from tests.dr_reset.test_public_writer import WriterFake,BEFORE,A
+    h,sub,b,plan,_=graph_pilot
+    with h.kernel.timon_transfer_gate(h.sign("receiver","receiver-exec-public-timon",b),digest(plan),native=True):pass
+    fake=WriterFake(plan,BEFORE,A);mission="00000000-0000-4000-8000-000000000001"
+    _,proof=fake.observe(mission,"b"*40)
+    def make(p):
+        body={"store":sub["store"],"effect":sub["effect"],"operation":sub["operation"],
+              "submission":digest(sub),"receiver_instance":sub["receiver_instance"],
+              "evidence":digest({"operation":sub["operation"],"submission":sub,"proposal":p}),
+              "outcome":"OBSERVED_SUCCESS","proposal":p}
+        return h.sign("receiver","receipt",body)
+    service=KernelService(h.kernel,{"receiver":os.getuid()},public_timon_review=digest(plan),public_timon_mode="native-backend")
+    def call(p):
+        a,z=socket.socketpair()
+        with a,z:
+            send_frame(a,{"request":make(p)})
+            service.handler()(z,None,None)
+            return recv_frame(a)
+    assert call(proof)["ok"] is False
+    assert call({**proof,"local_stop":{"status":"LOCAL_SCOPE_EMPTY","mission":"wrong","scope_digest":"a"*64,"method":"populated_zero"}})["ok"] is False
+    assert call({**proof,"local_stop":{"status":"LOCAL_SCOPE_EMPTY","mission":mission,"scope_digest":"a"*64,"method":"populated_zero"}})=={"ok":True,"value":"OBSERVED"}
+
+
+def test_operational_claim_rejects_missing_scope(tmp_path):
+    from scripts.dr_reset_timon_backend_support import controller_start,claim_backend
+    db=tmp_path/"attempt.db";sqlite3.connect(db).close()
+    op="a"*64;mission="00000000-0000-4000-8000-000000000001"
+    attempt(db,op,"PREPARING",create=True);controller_start(db,op);attempt(db,op,"CLI_REQUEST_UNKNOWN")
+    with pytest.raises(Denied,match="requires exact scoped process"):
+        claim_backend(db,op,mission,"b"*64,"c"*64)

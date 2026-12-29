@@ -934,7 +934,14 @@ class Kernel:
                 rec=vnext_repo_review._plan(self,db,sub["review_id"])
                 proof=receipt.get("proposal")
                 general=sub["capability"]==REPO_PUBLIC_WRITER_CAPABILITY
-                exact(proof,"mission review_id source_base_commit workspace_base_commit input_sha256 artifact_sha256 route route_digest result_digest total_cost_usd free_only turn_complete turn_proof git_verification"+(" writer_digest prompt_sha256 byproducts" if general else ""))
+                extra=(" writer_digest prompt_sha256 byproducts" if general else "")
+                if general and isinstance(proof,dict) and "local_stop" in proof:extra+=" local_stop"
+                exact(proof,"mission review_id source_base_commit workspace_base_commit input_sha256 artifact_sha256 route route_digest result_digest total_cost_usd free_only turn_complete turn_proof git_verification"+extra)
+                if "local_stop" in proof:
+                    local=proof["local_stop"];exact(local,"status mission scope_digest method")
+                    hex_digest(local["scope_digest"])
+                    if (local["status"],local["mission"])!=("LOCAL_SCOPE_EMPTY",proof["mission"]) or local["method"]!="populated_zero":
+                        raise Denied("invalid local scope termination proof")
                 if general:
                     w=rec["plan"]["writer"]
                     if (proof["writer_digest"],proof["prompt_sha256"])!=(digest(w),w["prompt_sha256"]):raise Denied("writer prompt/policy evidence mismatch")

@@ -138,7 +138,10 @@ class PublicWriterCLI(TimonCLI):
         result=self._run([self.cli,'agent','create',self.agent,'--role','coder','--backend','opencode','--model',MODEL,'--cwd',self.workspace,'--permission-mode','acceptEdits','--no-account-connectors','true','--excluded-mcp-servers','instabox,open-computer-use'],data=self.prompt)
         self.created=True;json.loads(result.stdout);return base
     def observe(self,mission,base):
-        evidence=self._observe_turn(mission);data,products=project_workspace(self,base)
+        evidence=self._observe_turn(mission)
+        quiescence=getattr(self,"quiescence",None)
+        if quiescence is not None:evidence={**evidence,"local_stop":quiescence(mission)}
+        data,products=project_workspace(self,base)
         return data,{**evidence,'mission':mission,'review_id':digest(self.plan),'source_base_commit':self.plan['base_commit'],'workspace_base_commit':base,
                      'input_sha256':sha(self.before),'artifact_sha256':sha(data),'git_verification':'source-projection-v1','writer_digest':digest(self.plan['writer']),
                      'prompt_sha256':self.plan['writer']['prompt_sha256'],'byproducts':products}
