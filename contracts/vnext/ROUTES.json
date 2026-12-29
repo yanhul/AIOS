@@ -104,6 +104,7 @@
     "adapters/pcb_eda/adapter.py",
     "scripts/aios_authority_signer.py"
   ],
+  "witness_receiver_operations": ["receiver-enroll", "receiver-status"],
   "product_entrypoint": "aios.py",
   "bundle_entrypoint": "python -m cli.vnext",
   "reference_bundle_files": [
@@ -142,6 +143,7 @@
     "docs/dr-reset/ARCHITECTURE.md",
     "docs/dr-reset/PRODUCT-INGRESS.md",
     "docs/dr-reset/PRODUCT-REVIEW.md",
+    "docs/dr-reset/PRODUCT-RECEIVER.md",
     "docs/dr-reset/B10-REJECTED-RESULT.md",
     "docs/dr-reset/B11-CODE-WRITER.md",
     "docs/dr-reset/B12-CODE-QUARANTINE.md",
@@ -170,6 +172,7 @@
     "scripts/dr_reset_repo_observe.py",
     "scripts/dr_reset_repo_verify.py",
     "scripts/dr_reset_review_run.py",
+    "scripts/dr_reset_receiver.py",
     "scripts/dr_reset_timon_reconcile.py",
     "scripts/dr_reset_timon_repo_reject.py",
     "scripts/dr_reset_timon_repo_stage.py",

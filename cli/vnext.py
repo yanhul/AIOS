@@ -45,6 +45,8 @@ LOCAL=MappingProxyType({
     ("review","run"):"review-run",
     ("task-control","provision"):"task-provision",
     ("task-control","serve"):"task-serve",
+    ("receiver","init"):"receiver-init", ("receiver","describe"):"receiver-describe",
+    ("receiver","enroll"):"receiver-enroll", ("receiver","check"):"receiver-check",
 })
 ROUTES=tuple(sorted((*OPERATOR,*RELAY,*LOCAL)))
 
@@ -147,6 +149,9 @@ def main(argv=None):
     if route in RELAY:return _relay_main(route,args[2:])
     if route in LOCAL:
         command=LOCAL[route]
+        if command.startswith("receiver-"):
+            from scripts.dr_reset_receiver import main as receiver
+            return receiver([command.split("-",1)[1],*args[2:]])
         if command=="review-run":
             from scripts.dr_reset_review_run import main as run
             return run(args[2:])

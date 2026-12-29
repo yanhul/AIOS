@@ -23,14 +23,14 @@ import time
 import uuid
 import zipfile
 
-from core.vnext_authority import VERSION,CAPABILITY,MANIFEST,POLICY,Kernel,digest
+from core.vnext_authority import VERSION,CAPABILITY,MANIFEST,POLICY,COOPERATIVE_CAPABILITY,COOPERATIVE_MANIFEST,Kernel,digest
 from scripts.dr_reset_build_bundle import build
 from core.vnext_mission import template
 from core.vnext_graph_scheduler import next_turn
 from cli.vnext import OPERATOR
 
 ROOT=Path(__file__).resolve().parents[1]
-ROLES=("owner","issuer","worker","broker","oracle","witness")
+ROLES=("owner","issuer","worker","broker","oracle","witness","receiver")
 ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"}
 
 
@@ -247,11 +247,55 @@ def main():
         run("witness","import sys;from core.vnext_service import witness_init,load_config;witness_init(load_config(sys.argv[1]))",config)
         start("witness");start("kernel")
         checks.append("B20 actual systemd transient units with separate UID, no-new-privileges, zero capabilities and seccomp")
+        # Separate actual receiver owns only its private DB and key. W
+        # enrollment requires both its descriptor and the owner's endorsement.
+        receiver_root=dirs["receiver"]/"state";receiver_root.mkdir(mode=0o700)
+        os.chown(receiver_root,users["receiver"].pw_uid,users["receiver"].pw_gid)
+        rcode="from cli.vnext import main;raise SystemExit(main())"
+        rargs=["--config",config,"--receiver","receiver","--state-root",receiver_root,"--key",dirs["receiver"]/"key"]
+        descriptor=json.loads(run("receiver",rcode,"receiver","init",*rargs))
+        rbody=descriptor["body"];assert rbody["receiver"]=="receiver" and rbody["store"]==store and rbody["receiver_key"]==keys["receiver"]["key"]
+        assert json.loads(run("receiver",rcode,"receiver","describe",*rargs))==descriptor
+        assert json.loads(run("receiver",rcode,"receiver","check",*rargs))["status"]=="NOT_ENROLLED"
+        endorse=sign("owner","witness-receiver-enroll",{"store":store,"receiver":"receiver","instance":rbody["instance"],"descriptor":digest(descriptor)})
+        no(ask("receiver",{"op":"receiver-enroll","args":[descriptor,endorse]},"witness"))
+        enroll_args=("receiver","enroll","--config",config)
+        packet={"descriptor":descriptor,"owner":endorse}
+        enrolled=json.loads(run("owner",rcode,*enroll_args,data=json.dumps(packet)))
+        assert enrolled["status"]=="ENROLLED" and enrolled["descriptor"]==digest(descriptor) and enrolled["owner_proof"]==digest(endorse)
+        assert json.loads(run("receiver",rcode,"receiver","check",*rargs))==enrolled
+        try:run("owner",rcode,*enroll_args,data=json.dumps(packet))
+        except subprocess.CalledProcessError as exc:assert exc.returncode==2
+        else:raise AssertionError("receiver re-enrollment accepted")
+        new_descriptor=sign("receiver","receiver-descriptor",{**rbody,"instance":"f"*64})
+        new_owner=sign("owner","witness-receiver-enroll",{"store":store,"receiver":"receiver","instance":"f"*64,"descriptor":digest(new_descriptor)})
+        no(ask("owner",{"op":"receiver-enroll","args":[new_descriptor,new_owner]},"witness"))
+        no(ask("receiver",{"op":"checkpoint","args":["issuer","p1","b"*64]},"witness"))
+        no(ask("receiver",{"op":"reserve_receiver","args":[store,"c"*64,"receiver",rbody["instance"],"d"*64]},"witness"))
+        # Kernel can bind the enrolled identity to a signed graph contract,
+        # but enrollment alone does not create an effect/permit/launch.
+        rc={**contracts[0],"mission":"receiver-enrolled","node":"receiver-node","capability":COOPERATIVE_CAPABILITY,
+            "manifest":COOPERATIVE_MANIFEST,"receiver":"receiver","receiver_instance":rbody["instance"],"source":"e"*64}
+        rg={"store":store,"tenant":rc["tenant"],"project":rc["project"],"name":"receiver-enrolled",
+            "nodes":[{"id":"receiver","template_sha256":template(rc),"deps":[]}],"expires":rc["expires"]}
+        graph=ok(operator("owner","graph-plan",sign("owner","mission-graph-plan",rg)))["graph"]
+        rc.update(graph=graph,graph_node="receiver")
+        no(ask("owner",{"request":sign("owner","contract",{**rc,"receiver_instance":"f"*64})}))
+        assert ok(product("owner",("mission","bind"),sign("owner","contract",rc)))==digest(rc)
+        assert actual_count()==0
+        # Verify actual OS-level custody directions and DB remains unexecuted.
+        for role,artifact in (("receiver",ledger),("receiver",anchor),("owner",receiver_root/"receiver.sqlite"),("kernel",dirs["receiver"]/"key")):
+            try:run(role,"import sys;open(sys.argv[1],'rb').read()",artifact)
+            except subprocess.CalledProcessError as exc:assert "PermissionError" in exc.stderr
+            else:raise AssertionError("receiver custody bypass")
+        with sqlite3.connect((receiver_root/"receiver.sqlite").as_uri()+"?mode=ro",uri=True) as db:
+            assert db.execute("SELECT count(*) FROM applied").fetchone()[0]==0
+        checks.append("RECEIVER_ENROLLMENT: actual ninth UID private receiver DB/key, dual signed owner endorsement W, immutable identity, kernel binds exact receiver, wrong peer/replacement denied, no execution")
         # The actual worker cannot read the trusted stores or any other key.
-        secrets=[ledger,anchor,*(dirs[r]/"key" for r in ("owner","issuer","broker","oracle","witness"))]
+        secrets=[ledger,anchor,*(dirs[r]/"key" for r in ("owner","issuer","broker","oracle","witness","receiver"))]
         denied=json.loads(run("worker","import json,sys;r=[]\nfor p in sys.argv[1:]:\n try:\n  open(p,'rb').read();r.append(False)\n except PermissionError:r.append(True)\nprint(json.dumps(r))",*secrets))
         assert denied==[True]*len(secrets)
-        checks.append("worker cannot read ledger anchor or five other keys")
+        checks.append("worker cannot read ledger anchor or other role keys")
         check_read="import sys;open(sys.argv[1],'rb').read()"
         for role,paths in (("kernel",[anchor,dirs["witness"]/"key"]),("witness",[ledger,dirs["owner"]/"key"]),("oracle",[ledger,dirs["broker"]/"key"])):
             for path in paths:
@@ -393,6 +437,7 @@ def main():
         assert actual_count()==1
         checks.append("independent W outage fails closed")
         start("witness")
+        assert json.loads(run("receiver",rcode,"receiver","check",*rargs))==enrolled
         assert ok(ask("broker",{"request":send1}))=="TERMINAL"
         # B15: same actual nonroot UIDs, root-owned exact release and local
         # Unix socket transport, owner-signed graph plans. No live provider.

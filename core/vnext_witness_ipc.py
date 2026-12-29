@@ -12,7 +12,7 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
 from core.vnext_anchor import AnchorDenied
-from core.vnext_authority import VERSION,canonical,hex_digest,identifier,exact
+from core.vnext_authority import VERSION,canonical,digest,hex_digest,identifier,exact
 from core.vnext_ipc import IPCError,LocalServer,connect,peer_uid,recv_frame,send_frame
 
 SIMPLE={"verify":2,"reserve":3,"receiver_identity":2,"reserve_receiver":5,
@@ -34,6 +34,25 @@ def verify_envelope(principals,envelope,roles,kind):
             {"version":VERSION,"kind":kind,"signer":envelope["signer"],"body":body}).encode())
     except (InvalidSignature,ValueError,TypeError) as exc:
         raise AnchorDenied("invalid W envelope") from exc
+    return body
+
+
+def receiver_descriptor(principals,store,envelope):
+    """Validate a receiver's proof of possession and exact immutable store identity."""
+    body=verify_envelope(principals,envelope,{"receiver"},"receiver-descriptor")
+    exact(body,"store receiver instance receiver_key")
+    hex_digest(body["store"]);hex_digest(body["instance"]);hex_digest(body["receiver_key"]);identifier(body["receiver"])
+    if (body["store"],body["receiver"],body["receiver_key"])!=(store,envelope["signer"],principals[envelope["signer"]].key.hex()):
+        raise AnchorDenied("receiver descriptor binding")
+    return body
+
+
+def receiver_endorsement(principals,store,descriptor,owner):
+    body=receiver_descriptor(principals,store,descriptor)
+    endorsement=verify_envelope(principals,owner,{"owner"},"witness-receiver-enroll")
+    exact(endorsement,"store receiver instance descriptor")
+    if endorsement!={"store":store,"receiver":body["receiver"],"instance":body["instance"],"descriptor":digest(descriptor)}:
+        raise AnchorDenied("owner receiver endorsement binding")
     return body
 
 
@@ -104,6 +123,43 @@ class WitnessService:
         if signing_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)!=principals[witness].key:
             raise AnchorDenied("wrong witness private key")
 
+    def _enrolled(self,receiver,instance=None):
+        identifier(receiver)
+        p=self.principals.get(receiver)
+        if p is None or p.role!="receiver":raise AnchorDenied("unknown receiver")
+        row=self.anchor.receiver_enrollment(self.store,receiver)
+        if row is None:return None
+        body=receiver_endorsement(self.principals,self.store,row["descriptor"],row["owner"])
+        if body["receiver"]!=receiver or body["instance"]!=row["instance"] or (instance is not None and instance!=body["instance"]):
+            raise AnchorDenied("enrolled receiver mismatch")
+        return row
+
+    def _enroll(self,descriptor,owner,uid):
+        body=receiver_endorsement(self.principals,self.store,descriptor,owner)
+        if self.uids.get(owner["signer"])!=uid or self.principals[owner["signer"]].role!="owner":
+            raise AnchorDenied("owner enrollment peer required")
+        self.anchor.enroll_receiver(self.store,body["receiver"],body["instance"],descriptor,owner)
+        return {"status":"ENROLLED","store":self.store,"receiver":body["receiver"],"instance":body["instance"],
+                "descriptor":digest(descriptor),"owner_proof":digest(owner),"authority":"NONE"}
+
+    def _receiver_status(self,envelope,uid):
+        body=verify_envelope(self.principals,envelope,{"receiver","owner"},"receiver-enrollment-status")
+        exact(body,"store receiver instance")
+        if body["store"]!=self.store or self.uids.get(envelope["signer"])!=uid:
+            raise AnchorDenied("receiver status peer/store mismatch")
+        identifier(body["receiver"]);hex_digest(body["instance"])
+        if self.principals[envelope["signer"]].role=="receiver" and envelope["signer"]!=body["receiver"]:
+            raise AnchorDenied("receiver may inspect only its own instance")
+        row=self._enrolled(body["receiver"],body["instance"])
+        result={**body,"status":"NOT_ENROLLED" if row is None else "ENROLLED","authority":"NONE"}
+        if row is not None:result.update(descriptor=digest(row["descriptor"]),owner_proof=digest(row["owner"]))
+        return result
+
+    def _require_enrolled(self,receiver,instance):
+        hex_digest(instance)
+        if self._enrolled(receiver,instance) is None:raise AnchorDenied("receiver not enrolled")
+
+
     def _negative(self,domain,subject,envelope):
         if not any((domain,subject) in (("permit",g["permit"]),("issuer",g["issuer"])) for g in self.grants.values()):
             raise AnchorDenied("negative outside provisioned grant")
@@ -141,11 +197,16 @@ class WitnessService:
                     uid=peer_uid(s)
                     # Reject arbitrary local users before processing any request.
                     trusted_negative={service.uids[name] for name,p in service.principals.items() if p.role in ("owner","witness")}
-                    if uid!=service.kernel_uid and uid not in trusted_negative:raise AnchorDenied("untrusted W caller")
+                    trusted_receivers={service.uids[name] for name,p in service.principals.items() if p.role=="receiver"}
+                    if uid!=service.kernel_uid and uid not in trusted_negative and uid not in trusted_receivers:raise AnchorDenied("untrusted W caller")
                     raw=recv_frame(s)
                     exact(raw,"op args")
                     op,args=raw["op"],raw["args"]
                     if type(args) is not list:raise AnchorDenied("bad W arguments")
+                    if op=="receiver-enroll" and len(args)==2:
+                        send_frame(s,{"ok":True,"value":service._enroll(args[0],args[1],uid)});return
+                    if op=="receiver-status" and len(args)==1:
+                        send_frame(s,{"ok":True,"value":service._receiver_status(args[0],uid)});return
                     if op=="negative":
                         if len(args)!=4 or args[0]!=service.store or args[3].get("signer") not in service.uids or service.uids[args[3]["signer"]]!=uid:
                             raise AnchorDenied("negative peer binding")
@@ -155,6 +216,7 @@ class WitnessService:
                     if op=="checkpoint" and len(args)==3:
                         send_frame(s,{"ok":True,"value":service._checkpoint(*args)});return
                     if op in FENCE and len(args)==FENCE[op] and args[0]==service.store:
+                        if op=="receiver_fence":service._require_enrolled(args[5],args[6])
                         fn=service.anchor.fence if op=="fence" else service.anchor.receiver_fence
                         with fn(*args):
                             send_frame(s,{"ok":True})
@@ -165,9 +227,11 @@ class WitnessService:
                         raise AnchorDenied("unavailable W operation")
                     if op=="record_negative":
                         service._negative(args[1],args[2],args[3]);value=None
+                    elif op=="receiver_identity":
+                        row=service._enrolled(args[1]);value=None if row is None else row["instance"]
                     else:
+                        if op in ("reserve_receiver","receiver_reservation"):service._require_enrolled(args[2],args[3])
                         funcs={"verify":service.anchor.verify,"reserve":service.anchor.reserve,
-                               "receiver_identity":service.anchor.receiver_identity,
                                "reserve_receiver":service.anchor.reserve_receiver,
                                "receiver_reservation":service.anchor.receiver_reservation,
                                "is_negative":service.anchor.is_negative}

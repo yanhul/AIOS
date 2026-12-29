@@ -48,6 +48,9 @@ is reconciled using owner status; an already-signed retained decision can
 be explicitly submitted via `review reconcile-decision` without rerunning
 the verifier. See [operational review](PRODUCT-REVIEW.md).
 `task-control provision/serve` uses the pre-bound OpenDuet owner bridge.
+`receiver init/describe/enroll/check` provides independent receiver identity
+with immutable dual-signed W enrollment; this is not a provider launch grant.
+See [receiver enrollment](PRODUCT-RECEIVER.md).
 `experiment`, `memory` and `authority` expose only the explicit
 signed roles shown by `routes`. No commands for arbitrary providers,
 untrusted external tools, secret provisioning, publication or deployment

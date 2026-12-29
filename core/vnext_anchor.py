@@ -37,6 +37,7 @@ class FixtureAnchor:
             db.execute("CREATE TABLE IF NOT EXISTS history(store TEXT NOT NULL,head TEXT NOT NULL,PRIMARY KEY(store,head))")
             db.execute("CREATE TABLE IF NOT EXISTS negative(store TEXT NOT NULL,domain TEXT NOT NULL,subject TEXT NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(store,domain,subject))")
             db.execute("CREATE TABLE IF NOT EXISTS receivers(store TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,PRIMARY KEY(store,receiver))")
+            db.execute("CREATE TABLE IF NOT EXISTS receiver_enrollments(store TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,descriptor TEXT NOT NULL,owner_proof TEXT NOT NULL,PRIMARY KEY(store,receiver))")
             db.execute("CREATE TABLE IF NOT EXISTS receiver_ops(store TEXT NOT NULL,operation TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,submission TEXT NOT NULL,PRIMARY KEY(store,operation))")
 
     @contextmanager
@@ -137,6 +138,32 @@ class FixtureAnchor:
             if db.execute("SELECT 1 FROM receivers WHERE store=? AND receiver=?",(store,receiver)).fetchone():
                 raise AnchorDenied("receiver already registered")
             db.execute("INSERT INTO receivers VALUES(?,?,?)",(store,receiver,instance))
+
+    def enroll_receiver(self,store,receiver,instance,descriptor,owner_proof):
+        """Atomic immutable identity plus exact verified endorsement envelopes.
+
+        The independent witness authenticates both signatures before calling
+        this trusted storage method. No legacy identity is silently upgraded.
+        """
+        _digest(store);_digest(instance)
+        with self._transaction() as db:
+            self._get(db,store)
+            if db.execute("SELECT 1 FROM receivers WHERE store=? AND receiver=?",(store,receiver)).fetchone() or db.execute("SELECT 1 FROM receiver_enrollments WHERE store=? AND receiver=?",(store,receiver)).fetchone():
+                raise AnchorDenied("receiver already registered; check status")
+            db.execute("INSERT INTO receivers VALUES(?,?,?)",(store,receiver,instance))
+            db.execute("INSERT INTO receiver_enrollments VALUES(?,?,?,?,?)",(store,receiver,instance,
+                json.dumps(descriptor,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False),
+                json.dumps(owner_proof,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)))
+
+    def receiver_enrollment(self,store,receiver):
+        with self._transaction() as db:
+            self._get(db,store)
+            identity=db.execute("SELECT instance FROM receivers WHERE store=? AND receiver=?",(store,receiver)).fetchone()
+            proof=db.execute("SELECT instance,descriptor,owner_proof FROM receiver_enrollments WHERE store=? AND receiver=?",(store,receiver)).fetchone()
+            if identity is None and proof is None:return None
+            if identity is None or proof is None or identity[0]!=proof[0]:
+                raise AnchorDenied("missing or mismatched receiver enrollment evidence")
+            return {"instance":proof[0],"descriptor":json.loads(proof[1]),"owner":json.loads(proof[2])}
 
     def receiver_identity(self,store,receiver):
         with self._transaction() as db:
