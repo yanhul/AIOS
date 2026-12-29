@@ -83,7 +83,8 @@
       "core.vnext_timon_code",
       "core.vnext_timon_writer",
       "core.vnext_environment",
-      "core.vnext_environment_transport"
+      "core.vnext_environment_transport",
+      "core.vnext_task_control"
     ],
     "X": [
       "core",

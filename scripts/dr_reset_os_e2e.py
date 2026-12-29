@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import signal
 import shutil
 import sqlite3
 import subprocess
@@ -69,7 +70,7 @@ def main():
     base=Path(tempfile.mkdtemp(prefix="aios-b20-ci-",dir="/run"))
     base.chmod(0o755)
     tag=uuid.uuid4().hex[:8];group="a5g"+tag
-    users={};procs={};checks=[];created_group=False
+    users={};procs={};bridges=[];checks=[];created_group=False
     python=str(Path(sys.executable).absolute())
     lib=base/"lib"
     def cmd(args,**kw):
@@ -406,16 +407,60 @@ def main():
             graph_effects.append(effect)
         assert graph_status(dag)["state"]=="TERMINAL_PASS" and actual_count()==5
         checks.append("B15 actual distinct UID DAG four verified fixture effects; early joins and peer replay denied; process restart resumes only claimed node")
+        # B26: a separately provisioned owner bridge allows exactly one
+        # authenticated OpenDuet-role UID to register/read/STOP one signed graph.
+        # No key or signed envelope is readable by the controller process.
+        bridge_root=dirs["owner"]/"task-control";bridge_root.mkdir(mode=0o700)
+        os.chown(bridge_root,users["owner"].pw_uid,users["owner"].pw_gid)
+        bridge_config=dirs["owner"]/"task-binding.json"
+        graph=stop_fixture[0];task="openduet-reference"
+        body={"store":store,"graph":graph}
+        binding={"schema":"aios.task-control.v1","task":task,"graph":graph,
+                 "caller_uid":users["intruder"].pw_uid,"envelopes":{
+                     "plan":sign("owner","mission-graph-plan",stop_fixture[1]),
+                     "status":sign("owner","mission-graph-status",body),
+                     "stop":sign("owner","mission-graph-stop",body)}}
+        bridge_config.write_text(json.dumps(binding));os.chown(bridge_config,users["owner"].pw_uid,users["owner"].pw_gid);bridge_config.chmod(0o600)
+        bs=base/"owner-task-socket";bs.mkdir();os.chown(bs,users["owner"].pw_uid,gid);bs.chmod(0o2750)
+        bridge_sock=bs/"control.sock"
+        bridge_code="from scripts.dr_reset_task_control import main;main()"
+        bridge_args=["--config",config,"--binding",bridge_config,"--state-root",bridge_root]
+        run("owner",bridge_code,"provision",*bridge_args)
+        bridge=subprocess.Popen(role_argv("owner",bridge_code,"serve",*bridge_args,"--socket",bridge_sock),
+                                env=ENV,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        bridges.append(bridge)
+        deadline=time.monotonic()+15
+        while not bridge_sock.is_socket():
+            if bridge.poll() is not None or time.monotonic()>=deadline:raise AssertionError("B26 bridge failed to start")
+            time.sleep(.05)
+        def task_call(role,op,task_id=task):
+            code=("import json,sys;from core.vnext_service import request;from core.vnext_ipc import IPCError;"
+                  "msg={'schema':'aios.task-control.v1','task':sys.argv[3],'operation':sys.argv[4]}\n"
+                  "try: print(json.dumps(request(sys.argv[1],int(sys.argv[2]),msg)))\n"
+                  "except (OSError,IPCError): print(json.dumps({'ok':False,'status':'DISCONNECTED'}))")
+            return json.loads(run(role,code,bridge_sock,users["owner"].pw_uid,task_id,op))
+        no(task_call("worker","plan"));no(task_call("intruder","plan","wrong-task"))
+        try:
+            run("intruder",check_read,bridge_config);raise AssertionError("controller read owner envelopes")
+        except subprocess.CalledProcessError:pass
+        started=task_call("intruder","plan")
+        assert started["ok"] and started["graph"]==graph and started["value"]=={"state":"REGISTERED","authority":"NONE"}
+        assert task_call("intruder","plan")["status"]=="UNKNOWN"
+        assert task_call("intruder","status")["value"]["graph"]==graph
         register_graph(stop_fixture);assert ok(graph_claim(stop_fixture,"a"))=="CLAIMED"
         gstop=sign("owner","mission-graph-stop",{"store":store,"graph":stop_fixture[0]})
-        no(ask("worker",{"request":gstop}));no(operator("worker","graph-stop",gstop,expected_rc=2));stopped=ok(operator("owner","graph-stop",gstop))
+        no(ask("worker",{"request":gstop}));no(operator("worker","graph-stop",gstop,expected_rc=2))
+        stopped=ok(task_call("intruder","stop"));assert stopped["local_fence"]=="CONFIRMED"
+        assert ok(operator("owner","graph-stop",gstop))["state"]=="STOPPED_LOCAL"
         assert stopped["state"]=="STOPPED_LOCAL" and stopped["provider_cancel"]=="NOT_CONFIRMED"
         gs=graph_status(stop_fixture);assert gs["nodes"][0]["state"]=="CANCELLED_BEFORE_SEND" and next_turn(gs)["action"]=="WAIT_OR_TERMINAL"
+        assert task_call("intruder","status")["value"]==gs and task_call("intruder","plan")["status"]=="DENIED"
         cancelled_effect=Kernel.effect_id(stop_fixture[2]["a"])
         stopped_send=ask("broker",{"request":sign("broker","send",{"effect":cancelled_effect})})
         assert stopped_send.get("ok") is False or stopped_send.get("value")=="CANCELLED_BEFORE_SEND"
         assert actual_count()==5
         checks.append("B18 owner CLI graph plan/status/next/STOP over actual peer-UID IPC; claimed node cancelled, no false provider cancellation")
+        checks.append("B26_ACTUAL_TASK_CONTROL: distinct controller and owner UID, exact one-shot plan, wrong task and worker refused, anchored STOP fences claimed node, provider cancellation not confirmed")
         stop("kernel")
         restore(snap)
         start("kernel")
@@ -429,6 +474,11 @@ def main():
                 "external_model_calls":0,"systemd_unit_starts":starts,"scope":"disposable CI systemd services + isolated local counter + distinct UID signed socket IPC"}
         print(json.dumps(result,sort_keys=True))
     finally:
+        for child in bridges:
+            if child.poll() is None:
+                os.killpg(child.pid,signal.SIGTERM)
+                try:child.wait(timeout=8)
+                except subprocess.TimeoutExpired:os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=5)
         for role in list(procs):stop(role)
         for user in reversed(list(users.values())):
             subprocess.run(["userdel",user.pw_name],env=ENV,capture_output=True,timeout=10)

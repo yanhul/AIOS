@@ -175,6 +175,9 @@
     "docs/dr-reset/B24-ENVIRONMENT-ADAPTER.md",
     "core/vnext_environment_transport.py",
     "scripts/dr_reset_environment_exchange.py",
-    "docs/dr-reset/B25-SSH-TRANSPORT.md"
+    "docs/dr-reset/B25-SSH-TRANSPORT.md",
+    "core/vnext_task_control.py",
+    "scripts/dr_reset_task_control.py",
+    "docs/dr-reset/B26-TASK-CONTROL.md"
   ]
 }
