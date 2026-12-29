@@ -40,7 +40,7 @@ from core.vnext_service import load_config
 from core.vnext_timon_stage import MISSION
 from scripts.dr_reset_receiver import sign
 from scripts.dr_reset_timon_receiver import retained,decode
-from scripts.dr_reset_timon_backend_support import load_profile,root_file,claim_backend,controller_live
+from scripts.dr_reset_timon_backend_support import load_profile,root_file,claim_backend,controller_live,require_request
 
 
 # Linux UAPI fcntl constants when the interpreter was built against older
@@ -108,7 +108,8 @@ def launch(profile_path,mission,agent,policy_digest,argv):
                     raise Denied("wrong native authority descriptors")
                 controller_live(path,profile["operation"])
                 with sqlite3.connect(path,timeout=2) as db:
-                    db.execute("PRAGMA synchronous=FULL")
+                    db.execute("PRAGMA synchronous=FULL");db.execute("BEGIN IMMEDIATE")
+                    require_request(db,profile["operation"],mission)
                     db.execute("UPDATE public_timon_backend_attempts SET state='NATIVE_EXEC_UNKNOWN' WHERE operation=?",(profile["operation"],))
                 if time.time()>=v["deadline"]:raise Denied("native exec deadline")
                 env=dict(os.environ)

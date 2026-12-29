@@ -190,7 +190,13 @@ def main(argv=None):
     p.add_argument("--backend-profile",type=Path)
     a=p.parse_args(argv);os.umask(0o077)
     try:
-        out=run(load_config(a.config),a.receiver,a.state_root,a.key,a.effect,a.operation,decode(bounded_file(a.plan,MAX_FRAME)),
+        cfg=load_config(a.config)
+        # The earlier local-CLI gate is retained only for reference fixtures;
+        # the operational source entrypoint cannot fall back to that weaker
+        # boundary or run an unmodified Timon daemon.
+        if cfg.get("public_timon_mode")!="native-backend" or a.backend_profile is None:
+            raise Denied("operational writer requires exact native backend profile")
+        out=run(cfg,a.receiver,a.state_root,a.key,a.effect,a.operation,decode(bounded_file(a.plan,MAX_FRAME)),
                 timon_repo=a.timon_repo,timon_state=a.timon_state,workspace=a.workspace,source_git_dir=a.source_git_dir,
                 prompt=bounded_file(a.prompt,MAX_PROMPT),backend_profile=a.backend_profile)
         print(json.dumps(out,sort_keys=True));return 0

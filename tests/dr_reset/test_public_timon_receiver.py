@@ -255,3 +255,34 @@ def test_native_attempt_requires_live_controller_and_never_replays(tmp_path,monk
     with pytest.raises(sqlite3.IntegrityError):native.claim_backend(p,op,mission,"b"*64,"c"*64)
     monkeypatch.setattr(native,"process_start",lambda pid:"different process")
     with pytest.raises(Denied):native.controller_live(p,op)
+
+
+def test_dead_or_cancelled_controller_cannot_continue_native_admission(tmp_path):
+    from scripts.dr_reset_timon_backend_support import process_start,require_request
+    p=subprocess.Popen([sys.executable,"-c","pass"])
+    try:
+        end=time.monotonic()+5
+        while time.monotonic()<end:
+            stat=(__import__("pathlib").Path(f"/proc/{p.pid}/stat")).read_text()
+            if stat[stat.rfind(")")+2:].split()[0]=="Z":break
+            time.sleep(.02)
+        with pytest.raises(Denied,match="exited"):process_start(p.pid)
+    finally:p.wait(timeout=5)
+    path=tmp_path/"receiver.db";sqlite3.connect(path).close()
+    op="a"*64;mission="00000000-0000-4000-8000-000000000001"
+    attempt(path,op,"PREPARING",create=True);attempt(path,op,"CLI_REQUEST_UNKNOWN")
+    with sqlite3.connect(path) as db:require_request(db,op,mission)
+    attempt(path,op,"UNKNOWN")
+    with sqlite3.connect(path) as db:
+        with pytest.raises(Denied):require_request(db,op,mission)
+
+
+def test_operational_entrypoint_has_no_legacy_cli_fallback(monkeypatch,tmp_path,capsys):
+    from scripts import dr_reset_timon_receiver as product
+    monkeypatch.setattr(product,"load_config",lambda p:{"public_timon_mode":"local-cli"})
+    monkeypatch.setattr(product,"run",lambda *a,**kw:pytest.fail("legacy operational launch"))
+    argv=[]
+    for n in ("config","state-root","key","timon-repo","timon-state","workspace","source-git-dir","prompt","plan","receiver","effect","operation"):
+        argv += ["--"+n,str(tmp_path)]
+    assert product.main(argv)==2
+    assert "HOLD_UNKNOWN_OR_DENIED" in capsys.readouterr().out

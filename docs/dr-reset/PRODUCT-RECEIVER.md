@@ -120,8 +120,11 @@ locks with a transferred-fence store.
 
 ### Opt-in public Timon local launch (source checkout only)
 
-The separate receiver can use `python -m scripts.dr_reset_timon_receiver` with
-an owner-signed exact B13 public writer plan, a graph-bound submission, and an
+The earlier local-CLI receiver is retained for model-free reference fixtures.
+It is not an operational fallback: the source entrypoint
+`python -m scripts.dr_reset_timon_receiver` now requires
+`native-backend` mode and the exact backend profile described below.
+The reference uses an owner-signed exact B13 public writer plan, a graph-bound submission, and an
 already retained authenticated broker handoff. Kernel and receiver configuration
 must pin the same `public_timon_review` plan digest; absent configuration denies
 both start and observation requests. The reference bundle does not contain this
@@ -180,7 +183,11 @@ requests are ordered against committed negatives at the local exec
 boundary. Remote acceptance, retries inside the provider, termination and
 cancellation **remain unconfirmed**.
 
-The native profile is not enabled by default. It requires explicit
+The native profile is not enabled by default. The protected daemon
+also refuses follow-up input, steer, model/backend switching, resume and
+rewind, permission-mode changes, extra-folder widening, and approval
+allow/paste that would extend authority outside the one signed plan.
+Cancellation and denial remain possible. It requires explicit
 operator-provisioned root-owned release (including source/dependencies,
 native binary, shim, profile and owner plan), trusted Timon daemon/receiver
 UID, separately provisioned K/W, and actual Linux qualification. The

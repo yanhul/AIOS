@@ -59,7 +59,9 @@ def process_start(pid):
     p=Path(f"/proc/{pid}")
     if p.stat().st_uid!=os.getuid():raise Denied("controller UID differs")
     raw=(p/"stat").read_text()
-    return raw[raw.rfind(")")+2:].split()[19]
+    fields=raw[raw.rfind(")")+2:].split()
+    if len(fields)<20 or fields[0] in ("Z","X","x"):raise Denied("controller has exited")
+    return fields[19]
 
 
 def controller_start(path,op):
@@ -76,12 +78,16 @@ def controller_live(path,op):
     if row is None or process_start(row[0])!=row[1]:raise Denied("controller no longer owns this operation")
 
 
+def require_request(db,op,mission):
+    row=db.execute("SELECT state,mission FROM public_timon_attempts WHERE operation=?",(op,)).fetchone()
+    if row is None or row[0] not in ("CLI_REQUEST_UNKNOWN","CLI_REQUEST_RETURNED","OBSERVING") or row[1] not in (None,mission):
+        raise Denied("no matching active local CLI request")
+
+
 def claim_backend(path,op,mission,policy,argv_digest):
     controller_live(path,op)
     with sqlite3.connect(path,timeout=5) as db:
         db.execute("PRAGMA synchronous=FULL");db.execute("BEGIN IMMEDIATE")
-        row=db.execute("SELECT state,mission FROM public_timon_attempts WHERE operation=?",(op,)).fetchone()
-        if row is None or row[0] not in ("CLI_REQUEST_UNKNOWN","CLI_REQUEST_RETURNED","OBSERVING") or row[1] not in (None,mission):
-            raise Denied("no matching active local CLI request")
+        require_request(db,op,mission)
         db.execute("CREATE TABLE IF NOT EXISTS public_timon_backend_attempts(operation TEXT PRIMARY KEY,mission TEXT NOT NULL,policy TEXT NOT NULL,argv TEXT NOT NULL,state TEXT NOT NULL)")
         db.execute("INSERT INTO public_timon_backend_attempts VALUES(?,?,?,?,?)",(op,mission,policy,argv_digest,"ADMISSION_UNKNOWN"))
