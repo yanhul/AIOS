@@ -23,7 +23,7 @@ from core.vnext_graph_scheduler import next_turn
 
 
 def demo(root):
-    os.umask(0o077);root=Path(root)
+    root=Path(root)
     if not root.is_absolute() or root.resolve(strict=True)!=root or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077 or list(root.iterdir()):raise Denied('fresh private demo root required')
     keys={n:Ed25519PrivateKey.generate() for n in ('owner','issuer','worker','broker','oracle','witness','receiver')}
     principals={n:Principal(n,k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)) for n,k in keys.items()}
@@ -92,8 +92,11 @@ def demo(root):
     with sqlite3.connect((root/'receiver.sqlite').as_uri()+'?mode=ro',uri=True) as db:remote=db.execute('select count(*) from applied').fetchone()[0]
     if (local,remote,term,unknown)!=(3,1,4,1):raise Denied('wrong exact graph effects')
     out={'verdict':'PASS_REFERENCE_GRAPH','graph':graph,'nodes':history,'local_effects':local,'cooperative_effects':remote,'terminal':term,'unknown_reconciled':unknown,'no_early_join':True,'new_model_calls':0,'total_cost_usd':0,'authority':'NONE','production':'HOLD'}
-    (root/'summary.json').write_text(json.dumps(out,sort_keys=True)+'\n');return out
+    fd=os.open(root/'summary.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'w') as f:f.write(json.dumps(out,sort_keys=True)+'\n')
+    return out
 
 
 if __name__=='__main__':
+    os.umask(0o077)  # CLI process only; library callers keep their mask.
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,required=True);a=p.parse_args();print(json.dumps(demo(a.root),sort_keys=True))

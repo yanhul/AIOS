@@ -176,3 +176,16 @@ def test_graph_public_writer_requires_dependency_and_review(tmp_path):
     d=call(h,'oracle','repo-review-decision',{'store':plan['store'],'plan':digest(plan),'observation':o['proof'],'base_commit':plan['base_commit'],'candidate_commit':candidate,'candidate_tree':obs['candidate_tree'],'suite':base64.b64encode(raw).decode(),'runner':runner,'evidence_id':'ev_fixture','report_sha256':'1'*64,'snapshot_sha256':'2'*64,'source_read_only':True,'source_unchanged':True,'cases':[{'id':x['id'],'exit':0,'stdout_sha256':sha(x['expected_stdout'].encode()),'sandboxed':True} for x in suite_cases(raw)],'verdict':'PASS'})
     assert call(h,'oracle','repo-writer-finalize',{'effect':effect,'receipt':digest(receipt),'review_proof':d['proof'],'result':'PASS'})=='PASS'
     assert next_turn(status(h,g))['node']=='c';finish(h,cs['c']);assert status(h,g)['state']=='TERMINAL_PASS' and fake.launches==1
+
+
+def test_graph_demo_does_not_change_caller_umask(tmp_path):
+    import os,stat
+    from scripts.dr_reset_graph_demo import demo
+    root=tmp_path/'demo';root.mkdir(mode=0o700)
+    previous=os.umask(0o022)
+    try:
+        demo(root)
+        observed=os.umask(0o022)
+        assert observed==0o022
+        assert stat.S_IMODE((root/'summary.json').stat().st_mode)==0o600
+    finally:os.umask(previous)
