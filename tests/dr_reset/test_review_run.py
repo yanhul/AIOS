@@ -15,6 +15,8 @@ from tests.dr_reset.test_repo_review import fixture,call
 from tests.dr_reset.test_repo_decision import prepare
 from scripts import dr_reset_review_run as driver
 
+REAL_PREFLIGHT=driver.runtime_preflight
+
 
 def new_plan(fixture):
     repo,h,_=fixture
@@ -92,6 +94,7 @@ def actual_driver(fixture,tmp_path,monkeypatch):
     owner=h.sign("owner","repo-review-plan",p);calls=[];runs=[]
     monkeypatch.setattr(driver,"registry",lambda cfg:(h.principals,{}))
     monkeypatch.setattr(driver,"oracle_key",lambda *_:h.keys["oracle"])
+    monkeypatch.setattr(driver,"runtime_preflight",lambda:None)
     monkeypatch.setattr(driver,"manifest",lambda *_:d["runner"])
     monkeypatch.setattr(driver,"sign_observation",lambda *_:h.sign("oracle","repo-review-observation",capture(repo/".git",p,args.candidate)))
     def verify(cfg,packet,opts,*,admission):
@@ -170,3 +173,31 @@ def test_product_legacy_verify_rejects_one_shot_before_execution(tmp_path):
         argv+=["--"+name,str(tmp_path/"missing")]
     r=subprocess.run(argv,input=json.dumps({"plan":{"body":{"execution_mode":ORACLE_RUN_MODE}}}),text=True,capture_output=True)
     assert r.returncode==2 and json.loads(r.stdout)["reason"]=="one-shot review requires review run"
+
+
+def test_unqualified_interpreter_rejected_before_any_admission(actual_driver,tmp_path,monkeypatch):
+    h,p,owner,args,cfg,calls,runs,_=actual_driver
+    root=fresh(tmp_path,"outside-runtime")
+    monkeypatch.setattr(driver,"runtime_preflight",REAL_PREFLIGHT)
+    monkeypatch.setattr(driver.sys,"executable","/opt/private-venv/bin/python")
+    with pytest.raises(Denied,match="system Python"):
+        driver.once(cfg,root,owner,args)
+    assert not calls and not runs and not list(root.iterdir())
+    assert status(h,p)["status"]=="AWAITING_OBSERVATION"
+
+
+def test_blocked_namespace_preflight_does_not_consume_admission(actual_driver,tmp_path,monkeypatch):
+    import subprocess
+    h,p,owner,args,cfg,calls,runs,_=actual_driver
+    root=fresh(tmp_path,'no-namespace')
+    monkeypatch.setattr(driver,'runtime_preflight',REAL_PREFLIGHT)
+    monkeypatch.setattr(driver.sys,'executable','/usr/bin/python3')
+    monkeypatch.setattr(driver.sysconfig,'get_path',lambda _: '/usr/lib')
+    import resource
+    monkeypatch.setattr(resource,'__file__','/usr/bin/python3')
+    def unavailable(*args,**kwargs):raise subprocess.CalledProcessError(1,args[0])
+    monkeypatch.setattr(driver.subprocess,'run',unavailable)
+    with pytest.raises(Denied,match='namespace capability unavailable'):
+        driver.once(cfg,root,owner,args)
+    assert not calls and not runs and not list(root.iterdir())
+    assert status(h,p)['status']=='AWAITING_OBSERVATION'

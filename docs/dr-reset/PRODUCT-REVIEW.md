@@ -7,7 +7,7 @@ is review-only (not the old public writer plan). The independent oracle UID
 then invokes the product entrypoint:
 
 ```sh
-python aios.py review run \
+/usr/bin/python3 aios.py review run \
   --config /absolute/service.json --oracle-key /absolute/oracle.key \
   --git-dir /absolute/candidate/.git --candidate <full-candidate-SHA> \
   --orchestra-git-dir /absolute/pinned-orchestra/.git \
@@ -19,6 +19,15 @@ The owner computes the runner manifest using `aios.py review manifest`
 before signing the new plan. The existing pinned verifier adapter source is
 unchanged; the operational driver binds admission to its independently
 signed decision without rewriting the historical runner identity.
+
+Before creating an intent or consuming an admission, the command checks the
+actual pinned system Python interpreter and its sandbox-visible standard
+library, then checks namespace creation. A private Python runtime outside
+`/usr` may create namespaces successfully but fail importing `resource`
+after chroot. Such a known incompatibility is rejected before any admission.
+Provision runtime dependencies for the system Python in the qualified oracle
+environment; do not fall back to unsandboxed execution. Preflight is not a
+guarantee that a later sandbox run will succeed.
 
 The oracle verifies its configured peer identity and key, pins immutable
 inputs, retains an intent, signs real Git observation and verifies the

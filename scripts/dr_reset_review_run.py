@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import subprocess
 import sys
+import sysconfig
 import time
 from types import SimpleNamespace
 
@@ -90,6 +92,34 @@ def sign_review(cfg,packet,args,*,admission):
     return signed(key,plan["oracle"],"repo-review-decision",b)
 
 
+def runtime_preflight():
+    """Reject a known incompatible verifier interpreter before one-shot admission.
+
+    The pinned Orchestra starts sandbox_init with sys.executable and imports
+    resource after chroot. The original manifest hashes /usr/bin/python3;
+    a private /opt or virtualenv runtime can pass namespace creation but fail
+    inside chroot because its stdlib is not among the pinned /usr mounts.
+    This is an availability check, not a guarantee of subsequent execution.
+    """
+    try:
+        import resource
+        executable=Path(sys.executable).resolve(strict=True)
+        pinned=Path('/usr/bin/python3').resolve(strict=True)
+        stdlib=Path(sysconfig.get_path('stdlib')).resolve(strict=True)
+        resource_path=Path(resource.__file__).resolve(strict=True)
+        if executable!=pinned or not stdlib.is_relative_to('/usr') or not resource_path.is_relative_to('/usr'):
+            raise Denied('review run requires pinned system Python with stdlib under /usr')
+    except (OSError,TypeError,AttributeError,ImportError) as exc:
+        raise Denied('review run requires pinned system Python with stdlib under /usr') from exc
+    try:
+        subprocess.run(['/usr/bin/unshare','--user','--map-root-user','--mount','--net',
+                        '--pid','--fork','/usr/bin/true'],check=True,timeout=20,
+                        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                        env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},cwd='/')
+    except (OSError,subprocess.SubprocessError) as exc:
+        raise Denied('review runtime namespace capability unavailable; no admission consumed') from exc
+
+
 def once(cfg,root,owner,args):
     root=private_root(root)
     principals,_=registry(cfg)
@@ -102,7 +132,8 @@ def once(cfg,root,owner,args):
         p=trusted_dir(raw)
         if p.name==".git":p=p.parent
         if root==p or root in p.parents or p in root.parents:raise Denied("journal overlaps source or dependencies")
-    # Refuse known wrong immutable inputs before consuming an admission.
+    # Refuse known incompatible runtime and immutable inputs before admission.
+    runtime_preflight()
     suite=bounded_file(args.suite,MAX_SUITE);suite_cases(suite)
     if sha(suite)!=plan["suite"] or digest(manifest(args.orchestra_git_dir,args.deps))!=plan["runner"]:
         raise Denied("suite or independent runner differs from signed plan")
@@ -198,6 +229,8 @@ def main(argv=None):
         if not 0<len(raw)<=MAX_FRAME:raise Denied("bounded signed owner plan required")
         owner=json.loads(raw.decode("utf-8"),object_pairs_hook=_object,parse_constant=_nonfinite)
         code,summary=once(load_config(a.config),a.root,owner,a)
+    except Denied as exc:
+        code=2;summary={"ok":False,"status":"HOLD","authority":"NONE","retry":False,"reason":str(exc)[:160]}
     except (OSError,ValueError,TypeError,KeyError,RecursionError,AnchorDenied) as exc:
         code=2;summary={"ok":False,"status":"HOLD","authority":"NONE","retry":False,
                         "reason":"invalid inputs or existing review journal; inspect retained evidence"}
