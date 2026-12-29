@@ -123,7 +123,10 @@ class TimonCLI:
         # The trusted fixture commit must not launch asynchronous Git
         # maintenance that mutates the metadata while it is measured.
         # Per-command flags do not alter the stored fixture Git config.
-        return self._run(["git","-c","maintenance.auto=false","-c","gc.auto=0",
+        # Native profile packages are root-owned and immutable; permit only
+        # the exact operator-pinned Git checkout, never arbitrary safe dirs.
+        trusted=["--no-optional-locks","-c","safe.directory="+str(self.repo)] if getattr(self,"backend_profile",None) is not None and cwd==self.repo else []
+        return self._run(["git","-c","maintenance.auto=false","-c","gc.auto=0",*trusted,
                           "-C",str(cwd or self.workspace),*args]).stdout.decode().strip()
 
     def _git_metadata(self,base=None):
@@ -169,7 +172,8 @@ class TimonCLI:
         return int(p.stdout.strip())
 
     def preflight(self):
-        if self._git("rev-parse","HEAD",cwd=self.repo)!=TIMON_SHA or self._git("rev-parse","HEAD^{tree}",cwd=self.repo)!=TIMON_TREE:
+        source_pin=getattr(self,"source_pin",(TIMON_SHA,TIMON_TREE))
+        if self._git("rev-parse","HEAD",cwd=self.repo)!=source_pin[0] or self._git("rev-parse","HEAD^{tree}",cwd=self.repo)!=source_pin[1]:
             raise Denied("Timon exact source mismatch")
         self._git("diff","--quiet","HEAD",cwd=self.repo)
         # Explicitly verify the deployed user-service, not old port 3000.
@@ -179,6 +183,8 @@ class TimonCLI:
         env=dict(x.split(b"=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
         if env.get(b"TIMON_STRICT_FREE_ONLY")!=b"1" or env.get(b"TIMON_MCP_HARD_ALLOWLIST")!=b"1" or env.get(b"TIMON_HOME")!=str(self.state).encode():
             raise Denied("wrong strict Timon service")
+        if getattr(self,"backend_profile",None) is not None and env.get(b"TIMON_AIOS_PUBLIC_FENCE_PROFILE")!=str(self.backend_profile).encode():
+            raise Denied("Timon daemon does not have the exact native backend profile")
         if any(any(fragment in key for fragment in (b"API_KEY",b"ACCESS_TOKEN",b"PASSWORD",b"GITHUB_TOKEN",b"GH_TOKEN")) for key in env):
             raise Denied("ambient credential variables")
         require_approved_workspace(self.workspace,env.get(b"TIMON_STRICT_RETAINING_ROUTE_ROOTS",b"").decode())

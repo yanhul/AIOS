@@ -134,7 +134,7 @@ class PublicWriterCLI(TimonCLI):
         self._git('add','candidate.py');self._git('-c','user.name=AIOS public writer','-c','user.email=fixture@example.invalid','commit','-qm','public source')
         base=self._git('rev-parse','HEAD');self.git_metadata=self._git_metadata(base)
         (self.home/'fixture-baseline.json').write_text(canonical({'base':base,'git_metadata':self.git_metadata,'writer':digest(self.plan['writer'])}))
-        self.agent='aios-dr-reset-'+sub['operation'][:12]
+        self.agent=getattr(self,'profile_agent','aios-dr-reset-'+sub['operation'][:12])
         result=self._run([self.cli,'agent','create',self.agent,'--role','coder','--backend','opencode','--model',MODEL,'--cwd',self.workspace,'--permission-mode','acceptEdits','--no-account-connectors','true','--excluded-mcp-servers','instabox,open-computer-use'],data=self.prompt)
         self.created=True;json.loads(result.stdout);return base
     def observe(self,mission,base):

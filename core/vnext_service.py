@@ -50,9 +50,11 @@ def denial_reason(message):
 
 
 class KernelService:
-    def __init__(self,kernel,uids,*,public_timon_review=None):
+    def __init__(self,kernel,uids,*,public_timon_review=None,public_timon_mode="local-cli"):
         if public_timon_review is not None:hex_digest(public_timon_review)
+        if public_timon_mode not in ("local-cli","native-backend"):raise Denied("unknown public Timon profile mode")
         self.public_timon_review=public_timon_review
+        self.public_timon_mode=public_timon_mode
         self.kernel=kernel
         self.uids=dict(uids)
 
@@ -75,13 +77,16 @@ class KernelService:
                         exact(raw,"request")
                         service.execute_local(s,raw["request"])
                         return
-                    if raw["request"].get("kind") in ("receiver-start-public-timon","receiver-watch-public-timon"):
+                    if raw["request"].get("kind") in ("receiver-start-public-timon","receiver-exec-public-timon","receiver-watch-public-timon"):
                         exact(raw,"request")
                         if service.public_timon_review is None:raise Denied("public Timon profile disabled")
-                        if raw["request"]["kind"]=="receiver-start-public-timon":
-                            service.start_public_timon(s,raw["request"])
+                        native=service.public_timon_mode=="native-backend"
+                        kind=raw["request"]["kind"]
+                        if kind!="receiver-watch-public-timon":
+                            if (kind=="receiver-exec-public-timon")!=native:raise Denied("wrong configured launch boundary")
+                            service.start_public_timon(s,raw["request"],native=native)
                             return
-                        result=service.kernel.timon_observation_status(raw["request"],service.public_timon_review)
+                        result=service.kernel.timon_observation_status(raw["request"],service.public_timon_review,native=native)
                     elif raw["request"].get("kind")=="evidence-read":
                         exact(raw,"request")
                         result=service.evidence(raw["request"])
@@ -116,12 +121,18 @@ class KernelService:
         result=self.kernel.receive_cooperative(finish["receipt"])
         send_frame(s,{"ok":True,"value":result})
 
-    def start_public_timon(self,s,envelope):
-        """Fence the local CLI start, not Internet acceptance or cancellation."""
-        with self.kernel.timon_transfer_gate(envelope,self.public_timon_review) as (sub,deadline,fds):
-            send_frame(s,{"ok":True,"value":{"status":"PUBLIC_TIMON_LOCAL_START_FENCED","submission":sub,
-                       "deadline":deadline,"authority":"LOCAL_START_ONLY","remote_acceptance":"UNKNOWN"}})
+    def start_public_timon(self,s,envelope,*,native=False):
+        """Fence only local CLI or final native exec, not Internet acceptance."""
+        with self.kernel.timon_transfer_gate(envelope,self.public_timon_review,native=native) as (sub,deadline,fds):
+            send_frame(s,{"ok":True,"value":{"status":"PUBLIC_TIMON_NATIVE_EXEC_FENCED" if native else "PUBLIC_TIMON_LOCAL_START_FENCED",
+                       "submission":sub,"deadline":deadline,"authority":"NATIVE_EXEC_ONLY" if native else "LOCAL_START_ONLY","remote_acceptance":"UNKNOWN"}})
             send_fence_fds(s,fds)
+            if native:
+                # CLOEXEC socket EOF is not proof of exec success. The
+                # recipient retains both lock descriptions across native
+                # launcher setup; its one-shot reservation remains durable.
+                if s.recv(1)!=b"":raise Denied("native receipt not a launch acknowledgement")
+                return
             finish=recv_frame(s);exact(finish,"finish")
             if finish["finish"]!="release":raise Denied("invalid local fence release")
         send_frame(s,{"ok":True,"value":{"status":"LOCAL_FENCE_RELEASED","authority":"NONE","remote_acceptance":"UNKNOWN"}})
@@ -187,7 +198,7 @@ def serve_kernel(cfg):
     ledger=Ledger(Path(cfg["ledger"]))
     if ledger.store_id!=cfg["store"]:raise Denied("wrong provisioned store")
     kernel=Kernel(ledger,principals,anchor.checkpoint,anchor=anchor)
-    KernelService(kernel,uids,public_timon_review=cfg.get("public_timon_review")).serve(cfg["kernel_socket"])
+    KernelService(kernel,uids,public_timon_review=cfg.get("public_timon_review"),public_timon_mode=cfg.get("public_timon_mode","local-cli")).serve(cfg["kernel_socket"])
 
 
 def request(path,server_uid,value):

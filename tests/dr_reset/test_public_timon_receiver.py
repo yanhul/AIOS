@@ -189,3 +189,69 @@ def test_product_receiver_persists_exact_artifact_and_no_respawn(graph_pilot,tmp
     assert h.sql("SELECT state FROM effects WHERE id=?",(b["effect"],))==[("OBSERVED",)]
     with pytest.raises(Denied):product.run(*args,**paths)
     assert fake.launches==1 and calls.count("receipt")==1
+
+
+def test_native_profile_only_reserves_at_final_launcher(graph_pilot):
+    h,sub,b,plan,c=graph_pilot
+    uid=os.getuid()
+    service=KernelService(h.kernel,{"receiver":uid},public_timon_review=digest(plan),public_timon_mode="native-backend")
+    w=h.sign("receiver","receiver-watch-public-timon",b)
+    assert h.kernel.timon_observation_status(w,digest(plan),native=True)["status"]=="AWAITING_LOCAL_ADMISSION"
+    a,z=socket.socketpair()
+    with a,z:
+        send_frame(a,{"request":h.sign("receiver","receiver-start-public-timon",b)})
+        service.handler()(z,None,None)
+        assert recv_frame(a)["ok"] is False
+    a,z=socket.socketpair()
+    t=threading.Thread(target=service.handler(),args=(z,None,None),daemon=True);t.start()
+    try:
+        send_frame(a,{"request":h.sign("receiver","receiver-exec-public-timon",b)})
+        v=recv_frame(a)["value"]
+        assert v["authority"]=="NATIVE_EXEC_ONLY" and v["remote_acceptance"]=="UNKNOWN"
+        fds=recv_fence_fds(a,2)
+        a.close();t.join(2);z.close()
+        assert not t.is_alive()
+        try:
+            for p in (h.ledger.filename,h.anchor.filename):
+                with pytest.raises(TimeoutError):
+                    with transaction_lock(p,timeout=.05):pytest.fail("native transfer lost exclusion")
+        finally:
+            for fd in fds:os.close(fd)
+        assert h.kernel.timon_observation_status(w,digest(plan),native=True)["status"]=="OBSERVATION_ACTIVE"
+        assert h.sql("SELECT state FROM effects WHERE id=?",(b["effect"],))==[("SUBMITTING",)]
+        with pytest.raises(Denied):
+            with h.kernel.timon_transfer_gate(h.sign("receiver","receiver-exec-public-timon",b),digest(plan),native=True):
+                pytest.fail("native relaunch admitted")
+    finally:a.close();z.close()
+
+
+def test_sealed_policy_prevents_mutation(tmp_path):
+    import hashlib,fcntl
+    from scripts.dr_reset_timon_backend_shim import sealed_policy,F_GET_SEALS,REQUIRED_SEALS
+    root=tmp_path/"state";p=root/"run"/"fence";p.mkdir(parents=True)
+    mission="00000000-0000-4000-8000-000000000001"
+    file=p/("timon-test-mission-"+mission[:8]+"-1.policy")
+    raw=b"timon-fence/1\0unix-sockets\0deny\0";file.write_bytes(raw);file.chmod(0o600)
+    profile={"timon_state":str(root)}
+    fd=sealed_policy(str(file),hashlib.sha256(raw).hexdigest(),profile,mission)
+    try:
+        file.write_bytes(b"mutated")
+        assert os.read(fd,len(raw))==raw and not os.get_inheritable(fd)
+        assert fcntl.fcntl(fd,F_GET_SEALS)&REQUIRED_SEALS==REQUIRED_SEALS
+        with pytest.raises(PermissionError):os.write(fd,b"x")
+    finally:os.close(fd)
+    with pytest.raises(Denied):sealed_policy(str(file),hashlib.sha256(raw).hexdigest(),profile,mission)
+
+
+def test_native_attempt_requires_live_controller_and_never_replays(tmp_path,monkeypatch):
+    from scripts import dr_reset_timon_backend_support as native
+    p=tmp_path/"receiver.db";sqlite3.connect(p).close()
+    op="a"*64;mission="00000000-0000-4000-8000-000000000001"
+    attempt(p,op,"PREPARING",create=True)
+    native.controller_start(p,op)
+    with pytest.raises(Denied):native.claim_backend(p,op,mission,"b"*64,"c"*64)
+    attempt(p,op,"CLI_REQUEST_UNKNOWN")
+    native.claim_backend(p,op,mission,"b"*64,"c"*64)
+    with pytest.raises(sqlite3.IntegrityError):native.claim_backend(p,op,mission,"b"*64,"c"*64)
+    monkeypatch.setattr(native,"process_start",lambda pid:"different process")
+    with pytest.raises(Denied):native.controller_live(p,op)

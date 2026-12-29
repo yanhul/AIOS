@@ -100,8 +100,16 @@ def fenced_start(cfg,receiver,path,key,body,sub,uids,client):
             raise
 
 
-def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_state,workspace,source_git_dir,prompt):
+def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_state,workspace,source_git_dir,prompt,backend_profile=None):
     path,key,body,sub,plan,uids=retained(cfg,receiver,root,key_path,effect,operation,plan_env)
+    native=cfg.get("public_timon_mode","local-cli")=="native-backend"
+    if native!=(backend_profile is not None):raise Denied("wrong configured receiver launch boundary")
+    profile=None
+    if native:
+        from scripts.dr_reset_timon_backend_support import load_profile,root_file,controller_start
+        profile=load_profile(backend_profile)
+        if (profile["operation"],profile["effect"],profile["review"],profile["receiver"],profile["receiver_state"],profile["receiver_key"],profile["timon_repo"],profile["timon_state"],profile["workspace"])!=(operation,effect,digest(plan),receiver,str(root),str(key_path),str(timon_repo),str(timon_state),str(workspace)) or decode(root_file(profile["plan"],MAX_FRAME))!=plan_env or load_config(profile["receiver_config"])!=cfg:
+            raise Denied("native backend profile does not bind this operation")
     attempt(path,operation,"PREPARING",create=True) # unique durable attempt, no automatic respawn
     # Trusted operator provisioned paths; child receives only public projection.
     home=state_dir(root)/("timon-"+operation)
@@ -109,21 +117,40 @@ def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_
     try:
         home.mkdir(mode=0o700)
         client=PublicWriterCLI(timon_repo,timon_state,workspace,home,git_dir=source_git_dir,plan=plan,prompt=prompt)
+        if native:
+            client.source_pin=(profile["timon_commit"],profile["timon_tree"])
+            client.backend_profile=backend_profile
+            client.profile_agent=profile["agent"]
+            client.unit=profile["timon_unit"]
+            client.env["TIMON_API"]=profile["timon_api"]
+            controller_start(path,operation)
         confirmed_public(plan,client.before)
         base=client.prepare(sub)
-        def watch():
+        def watch(require_active=False):
             env=sign(key,receiver,"receiver-watch-public-timon",body)
             result=request(cfg["kernel_socket"],cfg["kernel_uid"],{"request":env})
-            expected={**body,"status":"OBSERVATION_ACTIVE","authority":"NONE","remote_acceptance":"UNKNOWN"}
-            if result!={"ok":True,"value":expected}:raise Denied("observation authority unavailable or stopped")
+            allowed=("OBSERVATION_ACTIVE","AWAITING_LOCAL_ADMISSION") if native and not require_active else ("OBSERVATION_ACTIVE",)
+            if not any(result=={"ok":True,"value":{**body,"status":state,"authority":"NONE","remote_acceptance":"UNKNOWN"}} for state in allowed):
+                raise Denied("observation authority unavailable or stopped")
         client.watch=watch
-        proc=fenced_start(cfg,receiver,path,key,body,sub,uids,client)
-        attempt(path,operation,"LOCAL_START_RETURNED")
+        if native:
+            # Merely submits the request to the daemon. Only the final
+            # protected native launcher obtains the one-shot W reservation.
+            watch();attempt(path,operation,"CLI_REQUEST_UNKNOWN")
+            proc=client.launch(sub)
+            attempt(path,operation,"CLI_REQUEST_RETURNED")
+        else:
+            proc=fenced_start(cfg,receiver,path,key,body,sub,uids,client)
+            attempt(path,operation,"LOCAL_START_RETURNED")
         mission=client.mission_id(proc)
         attempt(path,operation,"OBSERVING",mission)
         watch()
         data,proof=client.observe(mission,base)
-        watch()
+        watch(require_active=True)
+        if native:
+            with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as db:
+                native_attempt=db.execute("SELECT mission,state FROM public_timon_backend_attempts WHERE operation=?",(operation,)).fetchone()
+            if native_attempt!=(mission,"NATIVE_EXEC_UNKNOWN"):raise Denied("result not bound to native backend attempt")
         check_scope(client.before,data,plan["writer"])
         if proof["artifact_sha256"]!=sha(data) or proof["mission"]!=mission or proof["review_id"]!=digest(plan):
             raise Denied("proposal evidence binding")
@@ -160,11 +187,12 @@ def main(argv=None):
     for n in ("config","state-root","key","timon-repo","timon-state","workspace","source-git-dir","prompt","plan"):
         p.add_argument("--"+n,type=Path,required=True)
     for n in ("receiver","effect","operation"):p.add_argument("--"+n,required=True)
+    p.add_argument("--backend-profile",type=Path)
     a=p.parse_args(argv);os.umask(0o077)
     try:
         out=run(load_config(a.config),a.receiver,a.state_root,a.key,a.effect,a.operation,decode(bounded_file(a.plan,MAX_FRAME)),
                 timon_repo=a.timon_repo,timon_state=a.timon_state,workspace=a.workspace,source_git_dir=a.source_git_dir,
-                prompt=bounded_file(a.prompt,MAX_PROMPT))
+                prompt=bounded_file(a.prompt,MAX_PROMPT),backend_profile=a.backend_profile)
         print(json.dumps(out,sort_keys=True));return 0
     except (ValueError,OSError,AnchorDenied,sqlite3.Error,KeyError):
         print(json.dumps({"status":"HOLD_UNKNOWN_OR_DENIED","authority":"NONE","retry":False,

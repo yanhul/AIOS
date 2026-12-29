@@ -651,7 +651,7 @@ class Kernel:
         if self.anchor is None or self.anchor.receiver_identity(self.ledger.store_id,sub["receiver"])!=sub["receiver_instance"]:
             raise Denied("handoff receiver not enrolled")
         reserved=self.anchor.receiver_reservation(self.ledger.store_id,operation,sub["receiver"],sub["receiver_instance"],digest(sub))
-        if type(reserved) is not bool or reserved is not reserved_expected:
+        if type(reserved) is not bool or (reserved_expected is not None and reserved is not reserved_expected):
             raise Denied("receiver reservation unavailable or reserved; reconcile only")
         if c["capability"] in REPO_WRITER_CAPABILITIES:
             from core import vnext_repo_review
@@ -783,10 +783,11 @@ class Kernel:
             yield grant
 
     @contextmanager
-    def timon_transfer_gate(self,envelope,review):
-        """Explicit operator-pinned public proposal. Local CLI start ONLY."""
+    def timon_transfer_gate(self,envelope,review,*,native=False):
+        """Explicit operator-pinned public proposal. Strictly local start."""
         hex_digest(review)
-        with self._transfer_gate(envelope,"receiver-start-public-timon",REPO_PUBLIC_WRITER_CAPABILITY,review) as grant:
+        kind="receiver-exec-public-timon" if native else "receiver-start-public-timon"
+        with self._transfer_gate(envelope,kind,REPO_PUBLIC_WRITER_CAPABILITY,review) as grant:
             yield grant
 
     @contextmanager
@@ -812,7 +813,7 @@ class Kernel:
                 self.check_receiver_deadline(deadlines[0])
                 yield sub,deadlines[0],(local_fd,witness_fd)
 
-    def timon_observation_status(self,envelope,review):
+    def timon_observation_status(self,envelope,review,*,native=False):
         """Read-only permission to continue observing; never a launch grant."""
         hex_digest(review)
         receiver,b,_=self._signed(envelope,"receiver","receiver-watch-public-timon")
@@ -820,7 +821,7 @@ class Kernel:
         for v in b.values():hex_digest(v)
         if b["store"]!=self.ledger.store_id or self.anchor is None:raise Denied("wrong observation store")
         with self._transaction() as db:
-            sub,c,p=self._handoff_context(db,b["effect"],b["operation"],reserved_expected=True)
+            sub,c,p=self._handoff_context(db,b["effect"],b["operation"],reserved_expected=None if native else True)
             if (sub["receiver"],sub["receiver_instance"],sub["capability"],sub.get("review_id"))!=(
                     receiver,b["receiver_instance"],REPO_PUBLIC_WRITER_CAPABILITY,review) or "graph" not in c:
                 raise Denied("public Timon observation binding")
@@ -828,7 +829,9 @@ class Kernel:
             if signed is None or digest(signed)!=b["handoff_proof"]:raise Denied("observation handoff binding")
             denial=self._active(db,c,p,persist=False)
             if denial is not None:raise denial
-            return {**b,"status":"OBSERVATION_ACTIVE","authority":"NONE","remote_acceptance":"UNKNOWN"}
+            reserved=self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],receiver,sub["receiver_instance"],digest(sub))
+            if type(reserved) is not bool or (not native and not reserved):raise Denied("observation reservation unavailable")
+            return {**b,"status":"OBSERVATION_ACTIVE" if reserved else "AWAITING_LOCAL_ADMISSION","authority":"NONE","remote_acceptance":"UNKNOWN"}
 
     def check_receiver_deadline(self,deadline):
         integer(deadline)

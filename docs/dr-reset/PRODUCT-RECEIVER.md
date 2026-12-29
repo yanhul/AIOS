@@ -148,3 +148,43 @@ operations in `agent.ts` 2890–2906; a local CLI's return or stop is not proof
 that the backend never ran. The exact daemon launch point and restart paths
 require independent one-shot admission, and remote cancellation is unconfirmed.
 There is no automatic owner approval, model call, or production unlock here.
+
+### Native backend boundary (separately pinned Timon review build)
+
+The new `native-backend` mode does not consume the W reservation at the
+CLI request. It observes a pending graph with **no authority**, and the
+one-shot grant is available only to `receiver-exec-public-timon` after
+Timon has prepared the strict free route and kernel fence. The source-only
+controller requires `--backend-profile` and exact root-owned profile with
+a signed review envelope, immutable operation and agent name
+`aios-fenced-<24 operation hex>`, exact root-owned Timon source and binary
+pins, explicit local unit/API, receiver identity and workspace.
+
+The trusted Python shim runs *inside* the optional resource scope, before
+the native Landlock launcher. It verifies the approved handoff, the live
+controller PID and process-start identity, the exact daemon mission and
+private policy digest, and consumes a durable local backend attempt before
+asking K/W for their two locked open descriptions. An immutable sealed
+memfd carries the actual policy. The patched native launcher receives those
+descriptions, marks them CLOEXEC, applies Landlock and seccomp, rechecks
+the deadline, and execs the resolved provider executable. The inherited
+authority descriptors, policy FD and local deadline environment do not
+reach the provider process. An EOF or lost response is not success.
+
+Timon retains the protected mission identity across rename/delete/reboot;
+a second native attempt, resume or restart cannot obtain the single W
+reservation. A verified completed turn must bind to that same native
+mission before a proposal receipt is retained. STOP or revoked/expired
+authority before final native admission denies launch; subsequent STOP
+requests are ordered against committed negatives at the local exec
+boundary. Remote acceptance, retries inside the provider, termination and
+cancellation **remain unconfirmed**.
+
+The native profile is not enabled by default. It requires explicit
+operator-provisioned root-owned release (including source/dependencies,
+native binary, shim, profile and owner plan), trusted Timon daemon/receiver
+UID, separately provisioned K/W, and actual Linux qualification. The
+ordinary reference bundle excludes both new source-only backend scripts.
+The current installed Timon is not modified or authorized by these
+changes. Tested local exec is not deployment, a model result or permission
+to publish.
