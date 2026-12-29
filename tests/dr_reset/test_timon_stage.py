@@ -254,3 +254,49 @@ def test_multiple_zero_results_still_need_end_turn():
     r["events"][1]["payload"]["stop_reason"]="tool_use"
     with pytest.raises(Denied):
         verify_timon_evidence(r,MID,valid_lines(),1)
+
+@pytest.mark.parametrize("reason",["tool_use","other",None,"MISSING"])
+@pytest.mark.parametrize("recovery",[False,True])
+@pytest.mark.parametrize("serialized",[False,True])
+def test_a_later_nonterminal_result_cannot_hide_behind_end_turn(reason,recovery,serialized):
+    r=valid_result()
+    payload={"is_error":False,"stop_reason":reason,"total_cost_usd":0}
+    if reason=="MISSING":payload.pop("stop_reason")
+    r["events"].append({"type":"result","payload":json.dumps(payload) if serialized else payload})
+    stop=None
+    if recovery:
+        r.update(status="terminated",interrupted_reason="killed",ended_at=1798461055484)
+        for e in r["events"]:e["timestamp"]=1798461055021
+        stop="2026-12-28T12:30:55.423+00:00 [stop] agent fixture by daemon: 1 mission(s)"
+    with pytest.raises(Denied):
+        verify_timon_evidence(r,MID,valid_lines(),1,stopped_after=stop)
+
+
+@pytest.mark.parametrize("configured",[None,"http://localhost:33002","http://127.0.0.1:33001","http://127.0.0.1:33002"])
+def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monkeypatch,configured):
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+    from core.vnext_timon_stage import TimonCLI,TIMON_SHA,TIMON_TREE
+    for n in ("repo","state","roots","home"):(tmp_path/n).mkdir()
+    ws=tmp_path/"roots"/"child";ws.mkdir()
+    client=TimonCLI(tmp_path/"repo",tmp_path/"state",ws,tmp_path/"home")
+    client.backend_profile=tmp_path/"profile"
+    client.env["TIMON_API"]="http://127.0.0.1:33002"
+    token=client.state/"daemon-token";token.write_text("fixture");token.chmod(0o600)
+    monkeypatch.setattr(client,"_git",lambda *a,**kw: TIMON_SHA if a[-1]=="HEAD" and a[0]=="rev-parse" else TIMON_TREE)
+    monkeypatch.setattr(client,"_manager_pid",lambda:123)
+    proc_env={"TIMON_STRICT_FREE_ONLY":"1","TIMON_MCP_HARD_ALLOWLIST":"1","TIMON_HOME":str(client.state),
+        "TIMON_AIOS_PUBLIC_FENCE_PROFILE":str(client.backend_profile),"TIMON_RESOURCE_GUARD_ENABLED":"1",
+        "TIMON_STRICT_RETAINING_ROUTE_ROOTS":str(ws.parent),"TIMON_API":client.env["TIMON_API"],"PORT":"33002"}
+    if configured is not None:proc_env["TIMON_ORCH_URL"]=configured
+    read=Path.read_bytes
+    def read_bytes(p):
+        return b"\0".join((k+"="+v).encode() for k,v in proc_env.items()) if str(p)=="/proc/123/environ" else read(p)
+    monkeypatch.setattr(Path,"read_bytes",read_bytes)
+    monkeypatch.setattr(client,"_run",lambda *a,**kw:SimpleNamespace(stdout=json.dumps({"strictHostPreflight":{
+        "enabled":True,"host":{"fence":"verified","mechanism":"landlock","abi":7,"systemd":"verified"}}}).encode()))
+    monkeypatch.setattr(os,"statvfs",lambda _:SimpleNamespace(f_bavail=2**30,f_frsize=2))
+    if configured==client.env["TIMON_API"]:client.preflight()
+    else:
+        with pytest.raises(Denied,match="orchestrator URL"):client.preflight()

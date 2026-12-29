@@ -90,9 +90,10 @@ def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None):
             if stopped_after is not None and (type(e.get("timestamp")) is not int or e["timestamp"]>stop_ms):
                 raise Denied("result not before scoped stop")
             outcome.append(p)
-    if not outcome or not any(p.get("stop_reason")=="end_turn" and
-        type(p.get("total_cost_usd")) in (int,float) and p["total_cost_usd"]==0 for p in outcome):
-        raise Denied("missing successful zero-cost end_turn")
+    # A preceding end_turn cannot prove completion of a later result.
+    # All result events have already been verified as successful and zero-cost.
+    if not outcome or outcome[-1].get("stop_reason")!="end_turn":
+        raise Denied("missing final successful zero-cost end_turn")
     if not lines or any(ROUTE not in line or f"model={MODEL} credential=anonymous cost=no-billable-credential" not in line for line in lines):
         raise Denied("missing or conflicting strict route")
     return {"route":MODEL,"route_digest":digest(lines),"result_digest":digest(result),
@@ -188,6 +189,14 @@ class TimonCLI:
             raise Denied("wrong strict Timon service")
         if getattr(self,"backend_profile",None) is not None and (env.get(b"TIMON_AIOS_PUBLIC_FENCE_PROFILE")!=str(self.backend_profile).encode() or env.get(b"TIMON_RESOURCE_GUARD_ENABLED")==b"0"):
             raise Denied("Timon daemon lacks exact native profile or scope guard")
+        if getattr(self,"backend_profile",None) is not None:
+            # Timon's missionIdentityEnv uses apiBaseUrl(), which reads
+            # TIMON_ORCH_URL (not TIMON_API) and otherwise emits localhost.
+            # The native profile allows the exact 127.0.0.1 URL only. Never
+            # consume a one-shot request when the explicit daemon URL differs.
+            expected=self.env["TIMON_API"].encode()
+            if env.get(b"TIMON_ORCH_URL")!=expected:
+                raise Denied("native Timon orchestrator URL not explicitly bound")
         if any(any(fragment in key for fragment in (b"API_KEY",b"ACCESS_TOKEN",b"PASSWORD",b"GITHUB_TOKEN",b"GH_TOKEN")) for key in env):
             raise Denied("ambient credential variables")
         require_approved_workspace(self.workspace,env.get(b"TIMON_STRICT_RETAINING_ROUTE_ROOTS",b"").decode())

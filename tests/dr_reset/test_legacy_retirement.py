@@ -70,3 +70,22 @@ def test_product_fixture_gate_does_not_promote_unmigrated_domains():
     jobs=wf["jobs"]
     assert "tests/dr_reset" in jobs["vnext-model-free"]["steps"][-1]["run"]
     assert "exit 2" in jobs["registered-domain-qualification"]["steps"][0]["run"]
+
+
+def test_native_staging_package_is_explicit_complete_and_nonproduction(tmp_path):
+    default=tmp_path/"reference.zip";first=tmp_path/"native.zip";second=tmp_path/"native2.zip"
+    build(ROOT,default)
+    assert build(ROOT,first,native_staging=True)==build(ROOT,second,native_staging=True)
+    expected={"scripts/dr_reset_timon_backend_shim.py","scripts/dr_reset_timon_backend_support.py","scripts/dr_reset_timon_receiver.py"}
+    with zipfile.ZipFile(default) as z:assert expected.isdisjoint(z.namelist())
+    with zipfile.ZipFile(first) as z:
+        manifest=json.loads(z.read("MANIFEST.json"))
+        assert manifest["classification"]=="NATIVE_STAGING_ONLY" and manifest["production"]=="HOLD"
+        assert expected<=set(z.namelist())
+        assert set(manifest["files"])==set(z.namelist())-{"MANIFEST.json"}
+        assert all(z.read(name)==(ROOT/name).read_bytes() for name in expected)
+        src=tmp_path/"native";z.extractall(src)
+    # Import only; no daemon, provider, authority or tool dispatch.
+    code="import sys;sys.path.insert(0,sys.argv[1]);import scripts.dr_reset_timon_receiver,scripts.dr_reset_timon_backend_shim,scripts.dr_reset_timon_backend_support"
+    p=subprocess.run([sys.executable,"-I","-c",code,str(src)],cwd=tmp_path,capture_output=True,text=True,timeout=20)
+    assert p.returncode==0,p.stderr

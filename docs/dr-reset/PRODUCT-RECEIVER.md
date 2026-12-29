@@ -208,3 +208,17 @@ receipt includes this local stop fact, required by the native service.
 Missing systemd scope or observation failure blocks the proposal; it is
 not evidence that the external provider accepted or cancelled a request.
 Legacy model-free reference protocols do not gain this operational authority.
+
+For an isolated native **staging-only** package, use
+`python scripts/dr_reset_build_bundle.py --native-staging --output native.zip`.
+This explicitly includes the receiver, shim and backend support modules;
+the default model-free reference package still excludes them. The native
+manifest remains production HOLD and grants no execution or publishing
+authority. Build from the exact reviewed tree and verify the manifest.
+
+Set the trusted daemon's `TIMON_ORCH_URL` to the same explicit
+`http://127.0.0.1:<port>` as the native profile and operator CLI. Timon's
+mission identity derives its URL from this setting, not `TIMON_API`;
+without it, the default `localhost` spelling fails the exact shim binding.
+The receiver preflight rejects a missing or different URL before creating
+an agent or sending the one-shot request.

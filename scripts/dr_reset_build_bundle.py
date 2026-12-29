@@ -15,6 +15,11 @@ import stat
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
+NATIVE_STAGING_FILES=(
+    "scripts/dr_reset_timon_backend_shim.py",
+    "scripts/dr_reset_timon_backend_support.py",
+    "scripts/dr_reset_timon_receiver.py",
+)
 
 
 def _hash(data):
@@ -53,12 +58,16 @@ def _verify_imports(relative,data,allowed_modules):
             raise ValueError("legacy/unlisted import: "+relative+":"+str(names))
 
 
-def build(root: Path,output: Path):
+def build(root: Path,output: Path,*,native_staging=False):
     root=Path(root).resolve(strict=True)
     if output.exists():
         raise ValueError("bundle output must be fresh")
     registry=json.loads(_read(root,"contracts/vnext/ROUTES.json"))
     files=registry["reference_bundle_files"]
+    if type(native_staging) is not bool:
+        raise ValueError("invalid bundle mode")
+    if native_staging:
+        files=[*files,*NATIVE_STAGING_FILES]
     if (type(files) is not list or len(files)!=len(set(files)) or
             any(not isinstance(p,str) or not (p.startswith("core/vnext_") or p=="core/__init__.py" or
                 p.startswith("scripts/dr_reset_") or p=="scripts/__init__.py" or p.startswith("contracts/vnext/") or
@@ -76,7 +85,7 @@ def build(root: Path,output: Path):
         if p.endswith(".py"):
             _verify_imports(p,raw,modules)
         data[p]=raw
-    manifest={"classification":"MODEL_FREE_REFERENCE_ONLY","production":"HOLD",
+    manifest={"classification":"NATIVE_STAGING_ONLY" if native_staging else "MODEL_FREE_REFERENCE_ONLY","production":"HOLD",
               "files":{p:{"sha256":_hash(raw),"bytes":len(raw)} for p,raw in data.items()}}
     data["MANIFEST.json"]=json.dumps(manifest,sort_keys=True,separators=(",",":")).encode()
     # ZIP's deterministic timestamp and mode avoid archive build-time drift.
@@ -87,11 +96,12 @@ def build(root: Path,output: Path):
             info.external_attr=0o100644<<16
             info.compress_type=zipfile.ZIP_DEFLATED
             z.writestr(info,raw,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
-    return {"status":"PASS_REFERENCE_BUNDLE","production":"HOLD","files":len(files),"sha256":_hash(output.read_bytes())}
+    return {"status":"PASS_NATIVE_STAGING_BUNDLE" if native_staging else "PASS_REFERENCE_BUNDLE","production":"HOLD","files":len(files),"sha256":_hash(output.read_bytes())}
 
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--output",type=Path,required=True)
+    ap.add_argument("--native-staging",action="store_true",help="Include the reviewed native staging entrypoints; production remains HOLD.")
     args=ap.parse_args()
-    print(json.dumps(build(ROOT,args.output),sort_keys=True))
+    print(json.dumps(build(ROOT,args.output,native_staging=args.native_staging),sort_keys=True))
