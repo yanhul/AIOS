@@ -2,7 +2,7 @@
 
 Provides:
     aios inspect RX50      — read-only summary of the referenced repository
-    aios snapshot RX50     — create an immutable AIOS state snapshot
+    aios snapshot RX50     — retired legacy writer (BLOCKED)
 
 Stdlib only. Never writes to RX50.
 """
@@ -16,9 +16,6 @@ from core.contradictions import detect_cross_file_contradictions
 from core.importer import import_entities
 from core.inspector import inspect_repository
 from core.project import load_project
-from core.snapshot import create_snapshot
-from core import state as state_layout
-from core.mutation import apply_mutations
 
 
 def _counts(entities):
@@ -48,66 +45,6 @@ def run_inspect(project_id: str, ai_project_dir: str) -> dict:
         "entities": entities,
         "contradictions": contradictions,
         "unresolved": unresolved,
-        "counts": _counts(entities),
-    }
-
-
-def run_snapshot(project_id: str, ai_project_dir: str, snapshot_id: str = None) -> dict:
-    """Full M1/M1.5 pipeline: inspect, import, commit via the mutation boundary."""
-    project = load_project(ai_project_dir)
-    source_root = project["source_path"]
-    aios_dir = os.path.join(ai_project_dir, ".aios")
-    state_layout.ensure_state_dirs(aios_dir)
-
-    artifacts = inspect_repository(source_root)
-    entities = import_entities(source_root, snapshot_id=snapshot_id or "pending")
-    contradictions = detect_cross_file_contradictions(source_root)
-    unresolved = [a.to_dict() for a in artifacts if a.category == UNKNOWN]
-
-    snap_id, snap_path = create_snapshot(
-        os.path.join(aios_dir, "snapshots"),
-        inventory=[a.to_dict() for a in artifacts],
-        entities=entities,
-        contradictions=contradictions,
-        unresolved=unresolved,
-        metadata={
-            "project_id": project_id,
-            "source_path": source_root,
-            "importer": "aios M1 stdlib",
-        },
-        snapshot_id=snapshot_id,
-    )
-
-    # Commit imported entities + their audit events through the single
-    # authoritative mutation boundary (M1.5). Snapshot creation above is a
-    # separate, already-immutable authority.
-    for ent in entities:
-        ent["snapshot_id"] = snap_id
-
-    def _notice(entities_applied):
-        return {
-            "type": "snapshot.created",
-            "project_id": project_id,
-            "snapshot_id": snap_id,
-            "entities_written": entities_applied,
-            "source_path": source_root,
-        }
-
-    mutation = apply_mutations(
-        aios_dir,
-        entities,
-        actor=f"cli:snapshot:{project_id}",
-        notice_factory=_notice,
-    )
-    written = len(mutation["applied"]) + len(mutation["replayed"])
-    return {
-        "project": project,
-        "artifacts": artifacts,
-        "entities": entities,
-        "contradictions": contradictions,
-        "snapshot_id": snap_id,
-        "snapshot_path": snap_path,
-        "mutation": mutation,
         "counts": _counts(entities),
     }
 

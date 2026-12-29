@@ -1,5 +1,5 @@
 {
-  "version": "B21-reference-1",
+  "version": "product-ingress-v1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -39,6 +39,7 @@
     "fixture.counter",
     "fixture.cooperative-counter",
     "fixture.timon-proposal",
+    "fixture.horde-proposal",
     "pilot.timon-aios-doc",
     "pilot.timon-aios-ipc",
     "pilot.timon-public-code"
@@ -102,7 +103,11 @@
     "adapters/pcb_eda/adapter.py",
     "scripts/aios_authority_signer.py"
   ],
+  "product_entrypoint": "aios.py",
+  "bundle_entrypoint": "python -m cli.vnext",
   "reference_bundle_files": [
+    "cli/__init__.py",
+    "cli/vnext.py",
     "contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt",
     "contracts/vnext/ROUTES.json",
     "contracts/vnext/messages.schema.json",
@@ -134,6 +139,7 @@
     "core/vnext_timon_writer.py",
     "core/vnext_witness_ipc.py",
     "docs/dr-reset/ARCHITECTURE.md",
+    "docs/dr-reset/PRODUCT-INGRESS.md",
     "docs/dr-reset/B10-REJECTED-RESULT.md",
     "docs/dr-reset/B11-CODE-WRITER.md",
     "docs/dr-reset/B12-CODE-QUARANTINE.md",

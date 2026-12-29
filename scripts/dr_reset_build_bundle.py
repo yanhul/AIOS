@@ -36,13 +36,13 @@ def _verify_imports(relative,data,allowed_modules):
         if isinstance(node,ast.ImportFrom):
             if node.level:
                 raise ValueError("relative import requires explicit review")
-            if node.module in ("core","scripts"):
+            if node.module in ("core","scripts","cli"):
                 names=[node.module+"."+a.name for a in node.names]
-            elif node.module and node.module.startswith(("core.","scripts.","research.","adapters.","tests.")):
+            elif node.module and node.module.startswith(("core.","scripts.","cli.","research.","adapters.","tests.")):
                 names=[node.module]
             else:names=[]
         elif isinstance(node,ast.Import):
-            names=[a.name for a in node.names if a.name in ("core","scripts") or a.name.startswith(("core.","scripts.","research.","adapters.","tests."))]
+            names=[a.name for a in node.names if a.name in ("core","scripts","cli") or a.name.startswith(("core.","scripts.","cli.","research.","adapters.","tests."))]
         else:names=[]
         if isinstance(node,ast.Call):
             f=node.func
@@ -62,7 +62,7 @@ def build(root: Path,output: Path):
     if (type(files) is not list or len(files)!=len(set(files)) or
             any(not isinstance(p,str) or not (p.startswith("core/vnext_") or p=="core/__init__.py" or
                 p.startswith("scripts/dr_reset_") or p=="scripts/__init__.py" or p.startswith("contracts/vnext/") or
-                p.startswith("docs/dr-reset/")) for p in files)):
+                p.startswith("docs/dr-reset/") or p in ("cli/__init__.py","cli/vnext.py")) for p in files)):
         raise ValueError("reference package allowlist invalid")
     if set(files)&set(registry["historical_modules_excluded"]):
         raise ValueError("legacy source embedded")

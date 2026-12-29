@@ -1,7 +1,7 @@
 # AIOS — AI Operating System
 
 
-> **DR-RESET review branch:** vNext has one signed authority/ledger and a model-free/staged coding proposal path. Legacy operational executors, signer, publisher and live domain workflows are retired here; old tests are historical fixtures, not a deployment option. Run `python -m scripts.dr_reset_reference_demo` for the local model-free vertical slice. See [B4 migration](docs/dr-reset/B4-LEGACY-MIGRATION.md), [B6 signed operator status/revocation](docs/dr-reset/B6-OPERATOR.md), [B7 real-repo review intake](docs/dr-reset/B7-REPO-REVIEW.md), [B8 independent review](docs/dr-reset/B8-REPO-VERIFICATION.md), [B9 bounded public repo writer](docs/dr-reset/B9-REAL-WRITER.md), [B10 rejected-result reconciliation](docs/dr-reset/B10-REJECTED-RESULT.md) and [route inventory](contracts/vnext/ROUTES.json). Production remains HOLD; no merge/deploy or live domain authorization is implied.
+> **AIOS vNext operator cutover (review branch):** the actual executable now exposes the signed mission, review, experiment, memory and authority operations through the six-layer kernel. `python aios.py routes` lists allowed commands. The legacy snapshot writer is retired and historical inspection remains advisory. Production remains HOLD; no merge, deployment or unrestricted live adapter is implied. See [operator migration](docs/dr-reset/PRODUCT-INGRESS.md) and [route inventory](contracts/vnext/ROUTES.json).
 
 
 AIOS is the governed control, state, evidence, capability, and orchestration layer around autonomous AI workloads.
@@ -51,19 +51,18 @@ Initial workload registrations live in `capabilities/registry.yaml`.
 - Digital verification and physical verification remain distinct.
 - Model-learning workloads must provide immutable artifact lineage; reward scores alone cannot authorize promotion.
 
-## Security deployment requirements
+## Security and operator configuration
 
-- Set `AIOS_AUTHORITY_ATTESTATION_SECRET` to a deployment-held secret of at least 16 characters. Permit creation persists an HMAC attestation when this secret is present; `authorize()` rejects execution when the secret or matching attestation is absent or invalid. Never expose this secret to agents or workload code.
-- Set `AIOS_EVIDENCE_SIGNING_SECRET` to a separate deployment-held secret of at least 16 characters. Only the trusted verifier should receive it to attest evidence; promotion verifies the attestation and rejects caller-declared levels without it.
-- Keep both secrets in the deployment secret manager / GitHub Actions secrets. Do not commit values to the repository, artifacts, logs, or test fixtures. Unit-test fixtures are non-production only.
-- Absorption verification, runtime proof, promotion, and apply artifacts must all carry the same current `GITHUB_RUN_ID`. A missing or mismatched run ID blocks promotion and materialization.
+The vNext executable requires an independently provisioned, peer-authenticated local service, fixed role identities and already-signed envelopes for authority-bearing actions. It does not load worker/issuer/owner keys or implicitly use environment credentials. Use the product commands described in [operator migration](docs/dr-reset/PRODUCT-INGRESS.md).
+
+Legacy HMAC deployment secret and gateway configurations below are historical context, not instructions to enable retired execution routes. Production deployment remains HOLD.
 
 ## Current implementation
 
 The repository contains the M1/M1.5 state and mutation foundation plus implemented authority, verification, reconciliation, contract, runtime and durable-execution components. A dependency-free governed durable loop is implemented in `core/durable_loop.py` with coverage for bounded execution, persistence, terminal gating and resume. Capability identity/registry, first-class execution context, and governed workload adapters are now established; full cross-repository training execution and promotion automation remain separate implementation work.
 
 
-## Gateway protocol v5 retry trust configuration
+## Historical gateway protocol v5 retry trust configuration (retired operational path)
 
 The v5 retry path is disabled unless both trust roots are explicitly configured:
 

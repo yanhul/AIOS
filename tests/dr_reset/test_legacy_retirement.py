@@ -52,12 +52,17 @@ def test_actual_reference_bundle_excludes_legacy_and_runs_headless_fixture(tmp_p
             assert p not in z.namelist()
         assert not any(p.startswith(("tests/","research/","adapters/",".github/")) for p in z.namelist())
         assert "core/vnext_horde_contract.py" in z.namelist()
+        assert {"cli/__init__.py","cli/vnext.py"}<=set(z.namelist())
+        assert "cli/aios.py" not in z.namelist()
         assert not {"core/vnext_horde_http.py","core/vnext_horde_stage.py","scripts/dr_reset_horde_stage.py"}&set(z.namelist())
         z.extractall(src)
     code="import sys,importlib.util;sys.path.insert(0,sys.argv[1]);import core.vnext_endpoint;assert importlib.util.find_spec('core.runtime') is None;assert importlib.util.find_spec('core.governed_memory') is None;from scripts.dr_reset_reference_demo import main;main()"
     p=subprocess.run([sys.executable,"-I","-c",code,str(src)],cwd=tmp_path,capture_output=True,text=True,timeout=20)
     assert p.returncode==0,p.stderr
     assert json.loads(p.stdout)["terminal"]=="PASS"
+    product=subprocess.run([sys.executable,"-I","-c","import sys;sys.path.insert(0,sys.argv[1]);from cli.vnext import main;raise SystemExit(main(['routes']))",str(src)],cwd=tmp_path,capture_output=True,text=True,timeout=10)
+    assert product.returncode==0,product.stderr
+    assert json.loads(product.stdout)["production"]=="HOLD"
 
 
 def test_product_fixture_gate_does_not_promote_unmigrated_domains():

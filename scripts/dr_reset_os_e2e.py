@@ -27,6 +27,7 @@ from core.vnext_authority import VERSION,CAPABILITY,MANIFEST,POLICY,Kernel,diges
 from scripts.dr_reset_build_bundle import build
 from core.vnext_mission import template
 from core.vnext_graph_scheduler import next_turn
+from cli.vnext import OPERATOR
 
 ROOT=Path(__file__).resolve().parents[1]
 ROLES=("owner","issuer","worker","broker","oracle","witness")
@@ -101,15 +102,18 @@ def main():
     def ask(role,message,service="kernel"):
         code="import json,sys;from core.vnext_service import request;print(json.dumps(request(sys.argv[1],int(sys.argv[2]),json.load(sys.stdin))))"
         return json.loads(run(role,code,sockets[service],users[service].pw_uid,data=json.dumps(message)))
-    def operator(role,command,envelope,expected_rc=0):
-        code="from scripts.dr_reset_operator import main;raise SystemExit(main())"
+    def product(role,route,packet,expected_rc=None):
+        code="from cli.vnext import main;raise SystemExit(main())"
         try:
-            output=run(role,code,command,"--config",config,data=json.dumps(envelope))
-            assert expected_rc==0,output
+            output=run(role,code,*route,"--config",config,data=json.dumps(packet))
+            assert expected_rc in (None,0),output
         except subprocess.CalledProcessError as exc:
-            assert exc.returncode==expected_rc,(exc.returncode,exc.stderr,exc.stdout)
+            assert exc.returncode in ((2,3) if expected_rc is None else (expected_rc,)),(exc.returncode,exc.stderr,exc.stdout)
             output=exc.stdout
         return json.loads(output)
+    def operator(role,command,envelope,expected_rc=0):
+        route=next(k for k,v in OPERATOR.items() if v==command)
+        return product(role,route,envelope,expected_rc)
     def status_envelope(n):
         return sign("owner","effect-status",{"store":store,"contract":digest(contracts[n]),"effect":effects[n]})
     def ok(reply):
@@ -320,8 +324,8 @@ def main():
         plan_envelope=sign("owner","repo-review-plan",plan)
         registered=ok(operator("owner","review-plan",plan_envelope))
         assert registered["status"]=="AWAITING_OBSERVATION" and registered["authority"]=="NONE"
-        code="from scripts.dr_reset_repo_observe import main;raise SystemExit(main())"
-        args=("--config",config,"--git-dir",review_repo/".git","--candidate",review_sha,
+        code="from cli.vnext import main;raise SystemExit(main())"
+        args=("review","observe","--config",config,"--git-dir",review_repo/".git","--candidate",review_sha,
               "--oracle-key",dirs["oracle"]/"key")
         try:run("worker",code,*args,data=json.dumps(plan_envelope))
         except subprocess.CalledProcessError as exc:assert exc.returncode==2,exc.stdout
@@ -384,7 +388,7 @@ def main():
             no(ask("worker",{"request":env}))
             no(operator("worker","graph-plan",env,expected_rc=2))
             assert ok(operator("owner","graph-plan",env))["graph"]==graph
-            for c in cs.values():assert ok(ask("owner",{"request":sign("owner","contract",c)}))==digest(c)
+            for c in cs.values():assert ok(product("owner",("mission","bind"),sign("owner","contract",c)))==digest(c)
         def graph_status(f):
             graph,plan,cs,ps=f
             env=sign("owner","mission-graph-status",{"store":store,"graph":graph})
@@ -394,7 +398,7 @@ def main():
             return direct
         def graph_claim(f,n):
             _,_,cs,ps=f;c=cs[n]
-            return ask("worker",{"request":sign("worker","claim",{"contract":digest(c),"effect":Kernel.effect_id(c)}),"permit":sign("issuer","permit",ps[n])})
+            return product("worker",("mission","claim"),{"request":sign("worker","claim",{"contract":digest(c),"effect":Kernel.effect_id(c)}),"permit":sign("issuer","permit",ps[n])})
         dag,stop_fixture=graph_fixtures
         register_graph(dag);no(graph_claim(dag,"d"));assert actual_count()==1
         graph_effects=[]
@@ -404,19 +408,20 @@ def main():
             assert ok(graph_claim(dag,n))=="CLAIMED"
             if n=="a":stop("kernel");start("kernel")
             resumed=next_turn(graph_status(dag));assert resumed["action"]=="REQUEST_DISPATCH" and resumed["effect"]==effect
-            send=sign("broker","send",{"effect":effect});no(ask("worker",{"request":send}))
-            assert ok(ask("broker",{"request":send}))=="OBSERVED"
+            send=sign("broker","send",{"effect":effect});no(ask("worker",{"request":send}));no(product("worker",("mission","dispatch-fixture"),send))
+            assert ok(product("broker",("mission","dispatch-fixture"),send))=="OBSERVED"
             if n=="a":no(graph_claim(dag,"b"))
             if n=="b":no(graph_claim(dag,"d"))
             oracle_turn=next_turn(graph_status(dag));assert oracle_turn["action"]=="REQUEST_ORACLE" and oracle_turn["effect"]==effect
-            observation=ok(ask("oracle",{"request":sign("oracle","evidence-read",{"store":store,"effect":effect})}))
+            observation=ok(product("oracle",("mission","evidence"),sign("oracle","evidence-read",{"store":store,"effect":effect})))
             real_decision=sign("oracle","decision",{"effect":effect,"receipt":digest(observation["receipt"]),"evidence":observation["evidence"],"result":"PASS"})
             no(ask("worker",{"request":real_decision}))
-            assert ok(ask("oracle",{"request":real_decision}))=="PASS"
-            assert ok(ask("broker",{"request":send}))=="TERMINAL"
+            assert ok(product("oracle",("mission","decide"),real_decision))=="PASS"
+            assert ok(product("broker",("mission","dispatch-fixture"),send))=="TERMINAL"
             graph_effects.append(effect)
         assert graph_status(dag)["state"]=="TERMINAL_PASS" and actual_count()==5
         checks.append("B15 actual distinct UID DAG four verified fixture effects; early joins and peer replay denied; process restart resumes only claimed node")
+        checks.append("PRODUCT_INGRESS: packaged AIOS mission plan/bind/claim/dispatch-fixture/evidence/decide/status/next on real separated UID IPC; wrong role refused; restart resumes graph")
         # B26: a separately provisioned owner bridge allows exactly one
         # authenticated OpenDuet-role UID to register/read/STOP one signed graph.
         # No key or signed envelope is readable by the controller process.
@@ -433,10 +438,10 @@ def main():
         bridge_config.write_text(json.dumps(binding));os.chown(bridge_config,users["owner"].pw_uid,users["owner"].pw_gid);bridge_config.chmod(0o600)
         bs=base/"owner-task-socket";bs.mkdir();os.chown(bs,users["owner"].pw_uid,gid);bs.chmod(0o2750)
         bridge_sock=bs/"control.sock"
-        bridge_code="from scripts.dr_reset_task_control import main;main()"
+        bridge_code="from cli.vnext import main;raise SystemExit(main())"
         bridge_args=["--config",config,"--binding",bridge_config,"--state-root",bridge_root]
-        run("owner",bridge_code,"provision",*bridge_args)
-        bridge=subprocess.Popen(role_argv("owner",bridge_code,"serve",*bridge_args,"--socket",bridge_sock),
+        run("owner",bridge_code,"task-control","provision",*bridge_args)
+        bridge=subprocess.Popen(role_argv("owner",bridge_code,"task-control","serve",*bridge_args,"--socket",bridge_sock),
                                 env=ENV,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
         bridges.append(bridge)
         deadline=time.monotonic()+15
