@@ -636,6 +636,77 @@ class Kernel:
                 return {"state":"SUBMITTING","submission":submission}
         raise denial
 
+    def _handoff_context(self,db,effect,operation):
+        row=db.execute("SELECT * FROM effects WHERE id=?",(effect,)).fetchone()
+        if row is None or row["state"]!="SUBMITTING" or row["submission"] is None:
+            raise Denied("no active frozen submission; reconcile only")
+        sub=json.loads(row["submission"]);c=self._load(db,row["contract"])
+        if (sub["effect"],sub["operation"],sub["store"],sub["contract"],sub["receiver"],sub["receiver_instance"])!=(
+                effect,operation,self.ledger.store_id,row["contract"],c["receiver"],c["receiver_instance"]):
+            raise Denied("handoff submission binding")
+        if digest({k:v for k,v in sub.items() if k!="operation"})!=operation:
+            raise Denied("handoff operation digest mismatch")
+        if self.anchor is None or self.anchor.receiver_identity(self.ledger.store_id,sub["receiver"])!=sub["receiver_instance"]:
+            raise Denied("handoff receiver not enrolled")
+        reserved=self.anchor.receiver_reservation(self.ledger.store_id,operation,sub["receiver"],sub["receiver_instance"],digest(sub))
+        if type(reserved) is not bool or reserved:
+            raise Denied("receiver reservation unavailable or reserved; reconcile only")
+        if c["capability"] in REPO_WRITER_CAPABILITIES:
+            from core import vnext_repo_review
+            rec=vnext_repo_review._plan(self,db,c["mission"])
+            if vnext_repo_review._observed(self,db,rec) is not None:
+                raise Denied("review already observed; reconcile only")
+        p=json.loads(db.execute("SELECT body FROM permits WHERE id=?",(row["permit"],)).fetchone()["body"])
+        return sub,c,p
+
+    def _retained_handoff(self,db,sub):
+        row=db.execute("SELECT envelope FROM proofs WHERE subject=? AND kind='receiver-handoff'",
+                       (sub["operation"],)).fetchall()
+        if not row:return None
+        if len(row)!=1:raise Denied("conflicting handoff proofs")
+        env=json.loads(row[0]["envelope"])
+        broker,b,signed=self._signed(env,"broker","receiver-handoff")
+        if broker!=sub["broker"] or b!={"effect":sub["effect"],"operation":sub["operation"],"submission":digest(sub)}:
+            raise Denied("stored handoff binding")
+        return signed
+
+    def prepare_receiver_handoff(self,envelope):
+        """Broker records exact immutable proposal; never reserves or launches."""
+        broker,b,signed=self._signed(envelope,"broker","receiver-handoff")
+        exact(b,"effect operation submission")
+        for v in b.values():hex_digest(v)
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            sub,c,p=self._handoff_context(db,b["effect"],b["operation"])
+            if broker!=sub["broker"] or b["submission"]!=digest(sub):raise Denied("broker handoff binding")
+            deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
+            if denial is not None:raise denial
+            prior=self._retained_handoff(db,sub)
+            if prior is not None and prior!=signed:raise Denied("conflicting broker handoff")
+            if prior is None:
+                admissions.append((c["issuer"],p["id"],deadlines[0],c.get("graph")))
+                proof=self._proof(db,sub["operation"],"receiver-handoff",signed)
+                self._event(db,"RECEIVER_HANDOFF_PREPARED",sub["effect"],
+                    {"operation":sub["operation"],"submission":digest(sub),"proof":proof})
+            return {"operation":sub["operation"],"submission":digest(sub),"handoff_proof":digest(signed),
+                    "status":"HANDOFF_PREPARED","authority":"NONE","provider_launch":"NOT_AUTHORIZED"}
+
+    def read_receiver_handoff(self,envelope):
+        receiver,b,_=self._signed(envelope,"receiver","receiver-handoff-read")
+        exact(b,"store effect operation receiver_instance")
+        for v in b.values():hex_digest(v)
+        if b["store"]!=self.ledger.store_id:raise Denied("wrong handoff store")
+        with self._transaction() as db:
+            sub,c,p=self._handoff_context(db,b["effect"],b["operation"])
+            if (receiver,b["receiver_instance"])!=(sub["receiver"],sub["receiver_instance"]):
+                raise Denied("handoff receiver binding")
+            deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
+            if denial is not None:raise denial
+            prior=self._retained_handoff(db,sub)
+            if prior is None:raise Denied("broker handoff not prepared")
+            return {"status":"HANDOFF_PREPARED","submission":sub,"broker_request":prior,
+                    "handoff_proof":digest(prior),"authority":"NONE","provider_launch":"NOT_AUTHORIZED"}
+
     def cooperative_receiver_gate(self,envelope,receiver,instance):
         return self._receiver_gate(envelope,receiver,instance,COOPERATIVE_CAPABILITY)
 

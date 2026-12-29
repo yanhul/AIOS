@@ -115,3 +115,67 @@ def test_wrong_operation_instance_and_role_fail_closed(recovery):
     for role,b in (("worker",body),("receiver",{**body,"operation":"f"*64}),("receiver",{**body,"receiver_instance":"f"*64})):
         with pytest.raises(Denied):h.kernel.receiver_reconciliation_status(h.sign(role,"receiver-reconciliation-status",b))
     assert count(h.receiver)==0
+
+
+def handoff_env(h,sub):
+    return h.sign("broker","receiver-handoff",{"effect":sub["effect"],"operation":sub["operation"],"submission":digest(sub)})
+
+
+def test_broker_handoff_retained_exact_once_no_reservation(recovery):
+    h,sub,req,args,calls,_=recovery
+    with pytest.raises(IPCError):cli.accept_handoff(*args)
+    env=handoff_env(h,sub)
+    prepared=h.kernel.prepare_receiver_handoff(env)
+    assert prepared["provider_launch"]=="NOT_AUTHORIZED" and prepared["authority"]=="NONE"
+    assert h.kernel.prepare_receiver_handoff(env)==prepared
+    retained=cli.accept_handoff(*args)
+    assert retained["submission"]==digest(sub) and retained["handoff_proof"]==digest(env) and retained["provider_launch"]=="NOT_AUTHORIZED"
+    assert cli.accept_handoff(*args)==retained
+    assert h.sql("SELECT count(*) FROM events WHERE kind='RECEIVER_HANDOFF_PREPARED'")==[(1,)]
+    with sqlite3.connect(h.receiver.filename) as db:
+        row=db.execute("SELECT operation,submission,broker FROM handoffs").fetchall()
+    assert row==[(sub["operation"],canonical(sub),canonical(env))]
+    assert count(h.receiver)==0 and not h.anchor.receiver_reservation(h.ledger.store_id,sub["operation"],"receiver",h.receiver.instance,digest(sub))
+
+
+def test_wrong_broker_and_receiver_handoff_binding_denied(recovery):
+    h,sub,req,args,calls,_=recovery
+    env=handoff_env(h,sub)
+    for role,b in (("worker",env["body"]),("broker",{**env["body"],"submission":"f"*64})):
+        with pytest.raises(Denied):h.kernel.prepare_receiver_handoff(h.sign(role,"receiver-handoff",b))
+    h.kernel.prepare_receiver_handoff(env)
+    body={"store":h.ledger.store_id,"effect":h.effect,"operation":sub["operation"],"receiver_instance":h.receiver.instance}
+    for role,b in (("worker",body),("receiver",{**body,"receiver_instance":"f"*64})):
+        with pytest.raises(Denied):h.kernel.read_receiver_handoff(h.sign(role,"receiver-handoff-read",b))
+    assert count(h.receiver)==0
+
+
+def test_handoff_tampered_reply_never_retained(recovery,monkeypatch):
+    h,sub,req,args,calls,request=recovery
+    h.kernel.prepare_receiver_handoff(handoff_env(h,sub))
+    def altered(*a):
+        reply=request(*a)
+        reply["value"]["submission"]["target"]="altered"
+        return reply
+    monkeypatch.setattr(cli,"request",altered)
+    with pytest.raises(Denied):cli.accept_handoff(*args)
+    with sqlite3.connect(h.receiver.filename) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='handoffs'").fetchone()
+
+
+def test_handoff_revoke_and_reserved_operation_denied(recovery):
+    h,sub,req,args,calls,_=recovery
+    env=handoff_env(h,sub);h.kernel.prepare_receiver_handoff(env);cli.accept_handoff(*args)
+    h.revoke()
+    with pytest.raises(Denied):h.kernel.prepare_receiver_handoff(env)
+    with pytest.raises(IPCError):cli.accept_handoff(*args)
+    assert count(h.receiver)==0
+
+
+def test_reserved_operation_no_new_handoff(recovery):
+    h,sub,req,args,calls,_=recovery
+    env=handoff_env(h,sub);h.kernel.prepare_receiver_handoff(env)
+    h.receiver.send(req)
+    with pytest.raises(Denied,match="reserved"):h.kernel.prepare_receiver_handoff(env)
+    with pytest.raises(IPCError):cli.accept_handoff(*args)
+    assert count(h.receiver)==1

@@ -80,6 +80,10 @@ class ReferenceEndpoint:
             return self.kernel.begin_cooperative(request)
         if kind == "unknown":
             return self.kernel.mark_unknown(request)
+        if kind == "receiver-handoff":
+            return self.kernel.prepare_receiver_handoff(request)
+        if kind == "receiver-handoff-read":
+            return self.kernel.read_receiver_handoff(request)
         if kind == "receiver-reconciliation-status":
             return self.kernel.receiver_reconciliation_status(request)
         if kind == "receipt":

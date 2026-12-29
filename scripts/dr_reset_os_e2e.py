@@ -306,6 +306,23 @@ def main():
         submitted=ok(product("broker",("mission","submit"),sign("broker","submit",{"effect":reffect})))
         assert submitted["state"]=="SUBMITTING"
         rsub=submitted["submission"];rop=rsub["operation"]
+        handoff=sign("broker","receiver-handoff",{"effect":reffect,"operation":rop,"submission":digest(rsub)})
+        no(ask("worker",{"request":handoff}))
+        prepared=ok(product("broker",("mission","handoff"),handoff))
+        assert prepared=={"operation":rop,"submission":digest(rsub),"handoff_proof":digest(handoff),"status":"HANDOFF_PREPARED","authority":"NONE","provider_launch":"NOT_AUTHORIZED"}
+        read=sign("receiver","receiver-handoff-read",{"store":store,"effect":reffect,"operation":rop,"receiver_instance":rbody["instance"]})
+        no(ask("worker",{"request":read}))
+        retained=json.loads(run("receiver",rcode,"receiver","accept-handoff",*rargs,"--effect",reffect,"--operation",rop))
+        assert retained["status"]=="HANDOFF_RETAINED" and retained["handoff_proof"]==digest(handoff) and retained["provider_launch"]=="NOT_AUTHORIZED"
+        assert json.loads(run("receiver",rcode,"receiver","accept-handoff",*rargs,"--effect",reffect,"--operation",rop))==retained
+        with sqlite3.connect((receiver_root/"receiver.sqlite").as_uri()+"?mode=ro",uri=True) as db:
+            assert db.execute("SELECT count(*) FROM handoffs").fetchone()[0]==1 and db.execute("SELECT count(*) FROM applied").fetchone()[0]==0
+        # An independent STOP prevents a fresh read of the handoff; the
+        # previously retained metadata is explicitly NOT a launch grant.
+        rstop=sign("owner","mission-graph-stop",{"store":store,"graph":rg_id})
+        assert ok(operator("owner","graph-stop-witness",rstop))["state"]=="STOPPED_WITNESSED"
+        no(ask("receiver",{"request":read}));no(ask("broker",{"request":handoff}))
+        checks.append("BROKER_RECEIVER_HANDOFF: actual signed broker frozen submission, separate enrolled receiver UID private durable metadata once, wrong peer/STOP denied, no reservation or launch")
         query=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":reffect,"operation":rop,"receiver_instance":rbody["instance"]})
         no(ask("worker",{"request":query}))
         status=ok(ask("receiver",{"request":query}))

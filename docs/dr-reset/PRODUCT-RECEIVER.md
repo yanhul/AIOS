@@ -71,3 +71,22 @@ effect. Recovery survives revocation because it records a historical fact,
 not a new effect. Independent oracle verification still determines the final
 decision. The cross-role provider launch fence remains unresolved; this
 command cannot create a receipt, reserve an operation or call a provider.
+
+
+## Broker-to-receiver handoff
+
+After `aios mission submit` freezes the exact one-shot operation, the
+broker signs `receiver-handoff` with the effect, operation and canonical
+submission digest and submits it through `aios mission handoff`. The
+kernel binds the broker to its authoritative SUBMITTING row, checks the
+enrolled instance and W, and anchors exactly one handoff proof.
+
+The enrolled receiver invokes `aios receiver accept-handoff` using its
+own role key, state root and exact effect/operation. It obtains and checks the
+authoritative immutable submission and broker proof over peer-authenticated
+IPC, then stores a unique canonical handoff in its private database.
+Repetition cannot replace the proof. Wrong role, STOP, revoked or expired
+authority and a pre-existing W reservation refuse fresh delivery. A
+previously retained handoff is preparation metadata with authority NONE and
+provider_launch NOT_AUTHORIZED, **not** a reservation or permission to
+start an external model. Historical receipt reconciliation remains separate.

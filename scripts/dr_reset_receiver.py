@@ -212,16 +212,54 @@ def reconcile(cfg,receiver,root,key_path,effect,operation):
     return {**out,"status":"RECONCILED","receipt":proof,"kernel_state":reply["value"]}
 
 
+def accept_handoff(cfg,receiver,root,key_path,effect,operation):
+    """Retain authenticated submission metadata, no provider launch authority."""
+    hex_digest(effect);hex_digest(operation)
+    descriptor,key=local_descriptor(cfg,receiver,root,key_path)
+    body={"store":cfg["store"],"effect":effect,"operation":operation,
+          "receiver_instance":descriptor["body"]["instance"]}
+    query=sign(key,receiver,"receiver-handoff-read",body)
+    reply=request(cfg["kernel_socket"],cfg["kernel_uid"],{"request":query})
+    if type(reply) is not dict or reply.get("ok") is not True:raise IPCError("handoff unavailable or denied")
+    value=reply.get("value");exact(value,"status submission broker_request handoff_proof authority provider_launch")
+    sub=value["submission"];broker=value["broker_request"]
+    if value["status"]!="HANDOFF_PREPARED" or value["authority"]!="NONE" or value["provider_launch"]!="NOT_AUTHORIZED":
+        raise Denied("unexpected handoff authority")
+    if type(sub) is not dict or any(sub.get(k)!=v for k,v in body.items()) or sub.get("receiver")!=receiver:
+        raise Denied("handoff submission receiver binding")
+    if digest({k:v for k,v in sub.items() if k!="operation"})!=operation or sub.get("version")!=VERSION:
+        raise Denied("handoff immutable operation mismatch")
+    principals,_=registry(cfg)
+    b=verify_envelope(principals,broker,{"broker"},"receiver-handoff")
+    if broker["signer"]!=sub["broker"] or b!={"effect":effect,"operation":operation,"submission":digest(sub)} or value["handoff_proof"]!=digest(broker):
+        raise Denied("handoff signed broker binding")
+    path=state_dir(root)/"receiver.sqlite";_db_check(path)
+    row=(canonical(sub),canonical(broker),canonical(query))
+    with sqlite3.connect(path,isolation_level=None,timeout=15) as db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute("CREATE TABLE IF NOT EXISTS handoffs(operation TEXT PRIMARY KEY,submission TEXT NOT NULL,broker TEXT NOT NULL,receiver_read TEXT NOT NULL)")
+            previous=db.execute("SELECT submission,broker,receiver_read FROM handoffs WHERE operation=?",(operation,)).fetchone()
+            if previous is None:db.execute("INSERT INTO handoffs VALUES(?,?,?,?)",(operation,*row))
+            elif previous!=row:raise Denied("conflicting retained handoff")
+            db.commit()
+        except BaseException:
+            db.rollback();raise
+    return {**body,"status":"HANDOFF_RETAINED","submission":digest(sub),"handoff_proof":digest(broker),
+            "authority":"NONE","provider_launch":"NOT_AUTHORIZED","retry":False}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command",choices=("init","describe","enroll","check","reconcile"))
+    p.add_argument("command",choices=("init","describe","enroll","check","reconcile","accept-handoff"))
     p.add_argument("--config",required=True,type=Path)
     p.add_argument("--receiver");p.add_argument("--state-root",type=Path);p.add_argument("--key",type=Path)
     p.add_argument("--effect");p.add_argument("--operation")
     a=p.parse_args(argv)
     try:
         cfg=load_config(a.config)
-        if a.command!="reconcile" and (a.effect is not None or a.operation is not None):raise Denied("operation arguments only for reconciliation")
+        if a.command not in ("reconcile","accept-handoff") and (a.effect is not None or a.operation is not None):raise Denied("operation arguments only for reconciliation")
         if a.command=="enroll":
             if any(x is not None for x in (a.receiver,a.state_root,a.key)):raise Denied("enrollment takes signed packet only")
             raw=sys.stdin.buffer.read(MAX_FRAME+1)
@@ -229,9 +267,10 @@ def main(argv=None):
             value=enroll(cfg,json.loads(raw.decode("utf-8"),object_pairs_hook=_object,parse_constant=_nonfinite))
         else:
             if None in (a.receiver,a.state_root,a.key):raise Denied("receiver identity and private state/key required")
-            if a.command=="reconcile":
+            if a.command in ("reconcile","accept-handoff"):
                 if a.effect is None or a.operation is None:raise Denied("exact effect and operation required")
-                value=reconcile(cfg,a.receiver,a.state_root,a.key,a.effect,a.operation)
+                fn=reconcile if a.command=="reconcile" else accept_handoff
+                value=fn(cfg,a.receiver,a.state_root,a.key,a.effect,a.operation)
             elif a.command=="check":value=check(cfg,a.receiver,a.state_root,a.key)
             else:value,_=local_descriptor(cfg,a.receiver,a.state_root,a.key,initialize=a.command=="init")
         print(json.dumps(value,sort_keys=True));return 2 if a.command=="reconcile" and value.get("status")=="HOLD_MISSING_RECEIPT" else 0

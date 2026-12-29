@@ -12,6 +12,8 @@
     "submit",
     "unknown",
     "receipt",
+    "receiver-handoff",
+    "receiver-handoff-read",
     "receiver-reconciliation-status",
     "memory-promote",
     "memory-read",

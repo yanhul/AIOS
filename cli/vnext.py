@@ -28,6 +28,7 @@ RELAY=MappingProxyType({
     ("mission","bind"):("owner","contract"),
     ("mission","claim"):("worker","claim"),
     ("mission","submit"):("broker","submit"),
+    ("mission","handoff"):("broker","receiver-handoff"),
     ("mission","dispatch-fixture"):("broker","send"),
     ("mission","unknown"):("broker","unknown"),
     ("mission","receipt"):("receiver","receipt"),
@@ -49,6 +50,7 @@ LOCAL=MappingProxyType({
     ("receiver","init"):"receiver-init", ("receiver","describe"):"receiver-describe",
     ("receiver","enroll"):"receiver-enroll", ("receiver","check"):"receiver-check",
     ("receiver","reconcile"):"receiver-reconcile",
+    ("receiver","accept-handoff"):"receiver-accept-handoff",
 })
 ROUTES=tuple(sorted((*OPERATOR,*RELAY,*LOCAL)))
 
