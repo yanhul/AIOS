@@ -1,5 +1,5 @@
 {
-  "version": "B14-reference-1",
+  "version": "B15-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -131,6 +131,7 @@
     "docs/dr-reset/B12-CODE-QUARANTINE.md",
     "docs/dr-reset/B13-PLAN-WRITER.md",
     "docs/dr-reset/B14-DURABLE-MISSION-DAG.md",
+    "docs/dr-reset/B15-OS-GRAPH-QUALIFICATION.md",
     "docs/dr-reset/B2-RECOVERY.md",
     "docs/dr-reset/B3-TIMON-STAGING.md",
     "docs/dr-reset/B4-LEGACY-MIGRATION.md",

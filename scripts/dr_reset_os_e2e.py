@@ -23,6 +23,8 @@ import zipfile
 
 from core.vnext_authority import VERSION,CAPABILITY,MANIFEST,POLICY,Kernel,digest
 from scripts.dr_reset_build_bundle import build
+from core.vnext_mission import template
+from core.vnext_graph_scheduler import next_turn
 
 ROOT=Path(__file__).resolve().parents[1]
 ROLES=("owner","issuer","worker","broker","oracle","witness")
@@ -141,6 +143,18 @@ def main():
             p=dict(id=f"p{n}",contract=digest(c),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
             grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=p["id"],permit_digest=digest(p),expires=now+270)))
             contracts.append(c);permits.append(p);effects.append(Kernel.effect_id(c))
+        # B15: provision only exact graph-bound permits before the W starts.
+        graph_fixtures=[]
+        for graph_name,deps in (("os-dag",{"a":[],"b":["a"],"c":["a"],"d":["b","c"]}),("os-stop",{"a":[]})):
+            originals={n:{**contracts[0],"mission":graph_name,"node":"node-"+n,"source":digest({"fixture":graph_name,"node":n})} for n in deps}
+            graph_plan={"store":store,"tenant":"public","project":"fixture","name":graph_name,
+                        "nodes":[{"id":n,"template_sha256":template(originals[n]),"deps":deps[n]} for n in sorted(deps)],"expires":now+320}
+            graph=digest(graph_plan);gcontracts={n:{**c,"graph":graph,"graph_node":n} for n,c in originals.items()};gpermits={}
+            for n,c in gcontracts.items():
+                p=dict(id=graph_name+"-"+n,contract=digest(c),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
+                grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=p["id"],permit_digest=digest(p),expires=now+270)))
+                gpermits[n]=p
+            graph_fixtures.append((graph,graph_plan,gcontracts,gpermits))
         config=base/"fixture.json"
         config.write_text(json.dumps({"mode":"B5_ISOLATED_FIXTURE","store":store,"initial_head":genesis["head"],
             "principals":keys,"kernel_uid":users["kernel"].pw_uid,"witness":"witness",
@@ -283,6 +297,54 @@ def main():
         checks.append("independent W outage fails closed")
         start("witness")
         assert ok(ask("broker",{"request":send1}))=="TERMINAL"
+        # B15: same actual nonroot UIDs, root-owned exact release and local
+        # Unix socket transport, owner-signed graph plans. No live provider.
+        def register_graph(f):
+            graph,plan,cs,ps=f
+            env=sign("owner","mission-graph-plan",plan)
+            no(ask("worker",{"request":env}))
+            assert ok(ask("owner",{"request":env}))["graph"]==graph
+            for c in cs.values():assert ok(ask("owner",{"request":sign("owner","contract",c)}))==digest(c)
+        def graph_status(f):
+            graph,plan,cs,ps=f
+            env=sign("owner","mission-graph-status",{"store":store,"graph":graph})
+            no(ask("worker",{"request":env}))
+            return ok(ask("owner",{"request":env}))
+        def graph_claim(f,n):
+            _,_,cs,ps=f;c=cs[n]
+            return ask("worker",{"request":sign("worker","claim",{"contract":digest(c),"effect":Kernel.effect_id(c)}),"permit":sign("issuer","permit",ps[n])})
+        dag,stop_fixture=graph_fixtures
+        register_graph(dag);no(graph_claim(dag,"d"));assert actual_count()==1
+        graph_effects=[]
+        for n in ("a","b","c","d"):
+            gs=graph_status(dag);turn=next_turn(gs);c=dag[2][n];effect=Kernel.effect_id(c)
+            assert turn["action"]=="REQUEST_CLAIM" and turn["node"]==n and turn["effect"]==effect and turn["authority"]=="NONE"
+            assert ok(graph_claim(dag,n))=="CLAIMED"
+            if n=="a":stop("kernel");start("kernel")
+            resumed=next_turn(graph_status(dag));assert resumed["action"]=="REQUEST_DISPATCH" and resumed["effect"]==effect
+            send=sign("broker","send",{"effect":effect});no(ask("worker",{"request":send}))
+            assert ok(ask("broker",{"request":send}))=="OBSERVED"
+            if n=="a":no(graph_claim(dag,"b"))
+            if n=="b":no(graph_claim(dag,"d"))
+            oracle_turn=next_turn(graph_status(dag));assert oracle_turn["action"]=="REQUEST_ORACLE" and oracle_turn["effect"]==effect
+            observation=ok(ask("oracle",{"request":sign("oracle","evidence-read",{"store":store,"effect":effect})}))
+            real_decision=sign("oracle","decision",{"effect":effect,"receipt":digest(observation["receipt"]),"evidence":observation["evidence"],"result":"PASS"})
+            no(ask("worker",{"request":real_decision}))
+            assert ok(ask("oracle",{"request":real_decision}))=="PASS"
+            assert ok(ask("broker",{"request":send}))=="TERMINAL"
+            graph_effects.append(effect)
+        assert graph_status(dag)["state"]=="TERMINAL_PASS" and actual_count()==5
+        checks.append("B15 actual distinct UID DAG four verified fixture effects; early joins and peer replay denied; process restart resumes only claimed node")
+        register_graph(stop_fixture);assert ok(graph_claim(stop_fixture,"a"))=="CLAIMED"
+        gstop=sign("owner","mission-graph-stop",{"store":store,"graph":stop_fixture[0]})
+        no(ask("worker",{"request":gstop}));stopped=ok(ask("owner",{"request":gstop}))
+        assert stopped["state"]=="STOPPED_LOCAL" and stopped["provider_cancel"]=="NOT_CONFIRMED"
+        gs=graph_status(stop_fixture);assert gs["nodes"][0]["state"]=="CANCELLED_BEFORE_SEND" and next_turn(gs)["action"]=="WAIT_OR_TERMINAL"
+        cancelled_effect=Kernel.effect_id(stop_fixture[2]["a"])
+        stopped_send=ask("broker",{"request":sign("broker","send",{"effect":cancelled_effect})})
+        assert stopped_send.get("ok") is False or stopped_send.get("value")=="CANCELLED_BEFORE_SEND"
+        assert actual_count()==5
+        checks.append("B15 owner graph STOP cancels claimed node over peer-UID IPC; no false provider cancellation")
         stop("kernel")
         restore(snap)
         start("kernel")
@@ -292,7 +354,7 @@ def main():
         assert actual_count()==0
         checks.append("restored old ledger refused by independent retained witness head")
         result={"status":"PASS_B5_LINUX_REFERENCE","production":"HOLD","actual_distinct_uids":len(users),
-                "checks":checks,"actual_effects_before_restore":1,"actual_effects_after_restore":0,
+                "checks":checks,"actual_effects_before_restore":5,"actual_effects_after_restore":0,"actual_graph_effects":len(graph_effects),"actual_graph_stops":1,
                 "external_model_calls":0,"scope":"isolated local counter + distinct UID signed socket IPC"}
         print(json.dumps(result,sort_keys=True))
     finally:
