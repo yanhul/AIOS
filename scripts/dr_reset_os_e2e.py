@@ -305,7 +305,7 @@ def main():
         git("add","-A")
         git("-c","user.name=CI reviewer","-c","user.email=review@example.invalid","commit","-qm","candidate")
         review_sha=git("rev-parse","HEAD")
-        import base64,hashlib
+        import base64
         from core.vnext_repo_decision import ORCHESTRA_COMMIT,ORCHESTRA_TREE,ORACLE_DIGEST
         # Typed B8 IPC fixture, not a claim that Orchestra executes here.
         review_suite=json.dumps({"cases":[{"id":"fixture","argv":["/usr/bin/printf","after\n"],
@@ -329,7 +329,6 @@ def main():
         observation=ok(json.loads(run("oracle",code,*args,data=json.dumps(plan_envelope))))
         assert observation["status"]=="OBSERVED_REVIEW_ONLY" and observation["verification"]=="NOT_RUN" and observation["authority"]=="NONE"
         assert observation["observation"]["candidate_commit"]==review_sha
-        import hashlib
         assert observation["observation"]["changes"][0]["after"]["sha256"]==hashlib.sha256(b"after\n").hexdigest()
         assert ok(operator("owner","review-status",sign("owner","repo-review-status",{"store":store,"plan":registered["review_id"]})))==observation
         checks.append("distinct oracle UID independently captures signed Git proposal; no test PASS or authority")
