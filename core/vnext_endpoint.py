@@ -80,6 +80,8 @@ class ReferenceEndpoint:
             return self.kernel.begin_cooperative(request)
         if kind == "unknown":
             return self.kernel.mark_unknown(request)
+        if kind == "receiver-reconciliation-status":
+            return self.kernel.receiver_reconciliation_status(request)
         if kind == "receipt":
             return self.kernel.receive_cooperative(request)
         if kind == "memory-promote":

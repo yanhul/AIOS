@@ -12,6 +12,7 @@
     "submit",
     "unknown",
     "receipt",
+    "receiver-reconciliation-status",
     "memory-promote",
     "memory-read",
     "legacy-history",

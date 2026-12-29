@@ -726,6 +726,35 @@ class Kernel:
                 return "UNKNOWN_AFTER_SEND"
             return row["state"]
 
+    def receiver_reconciliation_status(self,envelope):
+        """Exact historical submission/reservation view; never grants launch."""
+        receiver,request,_=self._signed(envelope,"receiver","receiver-reconciliation-status")
+        exact(request,"store effect operation receiver_instance")
+        for name in request:hex_digest(request[name])
+        if self.anchor is None or request["store"]!=self.ledger.store_id:
+            raise Denied("reconciliation requires exact anchored store")
+        with self._transaction() as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(request["effect"],)).fetchone()
+            if row is None or row["submission"] is None:
+                raise Denied("no exact prior submission")
+            sub=json.loads(row["submission"])
+            if (sub["store"],sub["effect"],sub["operation"],sub["receiver"],sub["receiver_instance"])!=(
+                    request["store"],request["effect"],request["operation"],receiver,request["receiver_instance"]):
+                raise Denied("receiver reconciliation binding")
+            if self.anchor.receiver_identity(self.ledger.store_id,receiver)!=request["receiver_instance"]:
+                raise Denied("receiver instance not registered")
+            reserved=self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],
+                receiver,sub["receiver_instance"],digest(sub))
+            if type(reserved) is not bool:raise Denied("unknown receiver reservation")
+            state=row["state"]
+            if state not in ("SUBMITTING","UNKNOWN_AFTER_SEND","OBSERVED","TERMINAL"):
+                raise Denied("not a historical receiver submission")
+            receipt=None if row["receipt"] is None else digest(json.loads(row["receipt"]))
+            if ((state in ("OBSERVED","TERMINAL"))!=(receipt is not None)) or (receipt is not None and not reserved):
+                raise Denied("inconsistent receipt and reservation")
+            return {**request,"state":state,"submission":digest(sub),"receipt":receipt,
+                    "reserved":reserved,"authority":"NONE"}
+
     def receive_cooperative(self,envelope):
         receiver,receipt,signed=self._signed(envelope,"receiver","receipt")
         exact(receipt,"store effect operation submission evidence outcome receiver_instance proposal"

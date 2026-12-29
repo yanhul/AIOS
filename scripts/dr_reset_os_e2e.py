@@ -244,9 +244,6 @@ def main():
             "witness_key":str(dirs["witness"]/"key"),"anchor_db":str(anchor),"ledger":str(ledger),
             "kernel_socket":str(sockets["kernel"]),"witness_socket":str(sockets["witness"]),"grant":grants}))
         config.chmod(0o644)
-        run("witness","import sys;from core.vnext_service import witness_init,load_config;witness_init(load_config(sys.argv[1]))",config)
-        start("witness");start("kernel")
-        checks.append("B20 actual systemd transient units with separate UID, no-new-privileges, zero capabilities and seccomp")
         # Separate actual receiver owns only its private DB and key. W
         # enrollment requires both its descriptor and the owner's endorsement.
         receiver_root=dirs["receiver"]/"state";receiver_root.mkdir(mode=0o700)
@@ -256,6 +253,20 @@ def main():
         descriptor=json.loads(run("receiver",rcode,"receiver","init",*rargs))
         rbody=descriptor["body"];assert rbody["receiver"]=="receiver" and rbody["store"]==store and rbody["receiver_key"]==keys["receiver"]["key"]
         assert json.loads(run("receiver",rcode,"receiver","describe",*rargs))==descriptor
+        # Provision the eighth (and final allowed) exact W grant before the
+        # services start. It only permits a modeled SUBMITTING transition;
+        # no receiver reservation or execution is requested.
+        rc={**contracts[0],"mission":"receiver-enrolled","node":"receiver-node","capability":COOPERATIVE_CAPABILITY,
+            "manifest":COOPERATIVE_MANIFEST,"receiver":"receiver","receiver_instance":rbody["instance"],"source":"e"*64}
+        rg={"store":store,"tenant":rc["tenant"],"project":rc["project"],"name":"receiver-enrolled",
+            "nodes":[{"id":"receiver","template_sha256":template(rc),"deps":[]}],"expires":rc["expires"]}
+        rg_id=digest(rg);rc.update(graph=rg_id,graph_node="receiver")
+        rp=dict(id="receiver-recovery",contract=digest(rc),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
+        grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=rp["id"],permit_digest=digest(rp),expires=now+270)))
+        cfg=json.loads(config.read_text());cfg["grant"]=grants;config.write_text(json.dumps(cfg))
+        run("witness","import sys;from core.vnext_service import witness_init,load_config;witness_init(load_config(sys.argv[1]))",config)
+        start("witness");start("kernel")
+        checks.append("B20 actual systemd transient units with separate UID, no-new-privileges, zero capabilities and seccomp")
         assert json.loads(run("receiver",rcode,"receiver","check",*rargs))["status"]=="NOT_ENROLLED"
         endorse=sign("owner","witness-receiver-enroll",{"store":store,"receiver":"receiver","instance":rbody["instance"],"descriptor":digest(descriptor)})
         no(ask("receiver",{"op":"receiver-enroll","args":[descriptor,endorse]},"witness"))
@@ -274,12 +285,8 @@ def main():
         no(ask("receiver",{"op":"reserve_receiver","args":[store,"c"*64,"receiver",rbody["instance"],"d"*64]},"witness"))
         # Kernel can bind the enrolled identity to a signed graph contract,
         # but enrollment alone does not create an effect/permit/launch.
-        rc={**contracts[0],"mission":"receiver-enrolled","node":"receiver-node","capability":COOPERATIVE_CAPABILITY,
-            "manifest":COOPERATIVE_MANIFEST,"receiver":"receiver","receiver_instance":rbody["instance"],"source":"e"*64}
-        rg={"store":store,"tenant":rc["tenant"],"project":rc["project"],"name":"receiver-enrolled",
-            "nodes":[{"id":"receiver","template_sha256":template(rc),"deps":[]}],"expires":rc["expires"]}
         graph=ok(operator("owner","graph-plan",sign("owner","mission-graph-plan",rg)))["graph"]
-        rc.update(graph=graph,graph_node="receiver")
+        assert graph==rg_id
         no(ask("owner",{"request":sign("owner","contract",{**rc,"receiver_instance":"f"*64})}))
         assert ok(product("owner",("mission","bind"),sign("owner","contract",rc)))==digest(rc)
         assert actual_count()==0
@@ -291,6 +298,29 @@ def main():
         with sqlite3.connect((receiver_root/"receiver.sqlite").as_uri()+"?mode=ro",uri=True) as db:
             assert db.execute("SELECT count(*) FROM applied").fetchone()[0]==0
         checks.append("RECEIVER_ENROLLMENT: actual ninth UID private receiver DB/key, dual signed owner endorsement W, immutable identity, kernel binds exact receiver, wrong peer/replacement denied, no execution")
+        # Actual role-to-role read-only reconciliation. The broker's frozen
+        # submission is real, but there is no delivery/reservation/receipt.
+        # A wrong peer cannot query, and no missing receipt grants launch.
+        reffect=Kernel.effect_id(rc)
+        assert ok(product("worker",("mission","claim"),{"request":sign("worker","claim",{"contract":digest(rc),"effect":reffect}),"permit":sign("issuer","permit",rp)}))=="CLAIMED"
+        submitted=ok(product("broker",("mission","submit"),sign("broker","submit",{"effect":reffect})))
+        assert submitted["state"]=="SUBMITTING"
+        rsub=submitted["submission"];rop=rsub["operation"]
+        query=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":reffect,"operation":rop,"receiver_instance":rbody["instance"]})
+        no(ask("worker",{"request":query}))
+        status=ok(ask("receiver",{"request":query}))
+        assert status["reserved"] is False and status["state"]=="SUBMITTING" and status["receipt"] is None and status["submission"]==digest(rsub) and status["authority"]=="NONE"
+        try:run("receiver",rcode,"receiver","reconcile",*rargs,"--effect",reffect,"--operation",rop)
+        except subprocess.CalledProcessError as exc:
+            hold=json.loads(exc.stdout);assert exc.returncode==2 and hold["status"]=="HOLD_MISSING_RECEIPT" and hold["provider_execution"]=="UNKNOWN" and hold["retry"] is False
+        else:raise AssertionError("missing receiver receipt treated as success")
+        fake_receipt=sign("receiver","receipt",{"store":store,"effect":reffect,"operation":rop,
+            "submission":digest(rsub),"receiver_instance":rbody["instance"],
+            "evidence":digest({"operation":rop,"submission":rsub}),"outcome":"OBSERVED_SUCCESS"})
+        no(ask("receiver",{"request":fake_receipt}))
+        assert ok(ask("receiver",{"request":query}))==status and actual_count()==0
+        checks.append("RECEIVER_RECONCILIATION: actual broker SUBMITTING and separate receiver UID signed status, witness reservation absent, missing receipt HOLD, unreserved signed receipt and wrong peer denied, zero provider calls")
+
         # The actual worker cannot read the trusted stores or any other key.
         secrets=[ledger,anchor,*(dirs[r]/"key" for r in ("owner","issuer","broker","oracle","witness","receiver"))]
         denied=json.loads(run("worker","import json,sys;r=[]\nfor p in sys.argv[1:]:\n try:\n  open(p,'rb').read();r.append(False)\n except PermissionError:r.append(True)\nprint(json.dumps(r))",*secrets))
@@ -433,11 +463,13 @@ def main():
         stop("witness")
         denied_reply=ask("broker",{"request":send1}); no(denied_reply)
         no(operator("owner","status",status1,expected_rc=2))
+        no(ask("receiver",{"request":query}))
         assert denied_reply["reason"]=="ANCHOR_DENIED", denied_reply
         assert actual_count()==1
         checks.append("independent W outage fails closed")
         start("witness")
         assert json.loads(run("receiver",rcode,"receiver","check",*rargs))==enrolled
+        assert ok(ask("receiver",{"request":query}))==status
         assert ok(ask("broker",{"request":send1}))=="TERMINAL"
         # B15: same actual nonroot UIDs, root-owned exact release and local
         # Unix socket transport, owner-signed graph plans. No live provider.
@@ -542,6 +574,7 @@ def main():
         start("kernel")
         denied_reply=ask("broker",{"request":send1}); no(denied_reply)
         no(operator("owner","status",status1,expected_rc=2))
+        no(ask("receiver",{"request":query}))
         assert denied_reply["reason"]=="ANCHOR_DENIED", denied_reply
         assert actual_count()==0
         checks.append("restored old ledger refused by independent retained witness head")

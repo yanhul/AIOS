@@ -48,3 +48,26 @@ The disposable Linux CI exercises the actual ninth UID, separate private
 receiver DB/key, owner-signed enrollment over authenticated W socket,
 kernel contract binding, rejected peers/re-enrollment and persistence
 across W restart. No receiver effect or external model is launched.
+
+## Receipt-only recovery
+
+After a process restart or uncertain receipt delivery, the independently
+enrolled receiver can reconcile an exact historical operation:
+
+```sh
+python aios.py receiver reconcile --config /absolute/service.json \
+  --receiver receiver --state-root /absolute/receiver-state --key /absolute/receiver.key \
+  --effect <effect-digest> --operation <operation-digest>
+```
+
+The signed, UID-bound kernel status request matches the exact authoritative
+submission and immutable witness reservation. The receiver reads its existing
+private `applied` row, verifies the retained signature and authoritative
+submission digest, and delivers **only** that exact receipt. When the authenticated status already shows a matching committed receipt,
+recovery skips delivery; concurrent deliveries remain kernel-idempotent. Missing receipt,
+missing reservation, conflicting evidence and an uncertain response never
+grant a resend or launch: missing evidence is HOLD, not proof of no provider
+effect. Recovery survives revocation because it records a historical fact,
+not a new effect. Independent oracle verification still determines the final
+decision. The cross-role provider launch fence remains unresolved; this
+command cannot create a receipt, reserve an operation or call a provider.

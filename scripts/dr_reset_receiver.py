@@ -20,7 +20,7 @@ from core.vnext_authority import VERSION,Denied,canonical,digest,exact,hex_diges
 from core.vnext_anchor import AnchorDenied
 from core.vnext_ipc import MAX_FRAME,IPCError,_object,_nonfinite
 from core.vnext_service import load_config,registry,request
-from core.vnext_witness_ipc import receiver_descriptor,receiver_endorsement
+from core.vnext_witness_ipc import receiver_descriptor,receiver_endorsement,verify_envelope
 
 SCHEMA="aios.receiver-store.v1"
 
@@ -144,14 +144,84 @@ def check(cfg,receiver,root,key_path):
     return value
 
 
+def retained_receipt(cfg,receiver,root,operation,view):
+    """Only read the exact retained receipt; never generate/sign an effect."""
+    path=state_dir(root)/"receiver.sqlite";_db_check(path)
+    with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as db:
+        # Reject oversized or malformed rows before relaying to the kernel.
+        row=db.execute("SELECT submission,receipt FROM applied WHERE operation=? "
+                       "AND length(CAST(submission AS BLOB))<=? AND length(CAST(receipt AS BLOB))<=?",
+                       (operation,MAX_FRAME,MAX_FRAME)).fetchone()
+        if row is None:
+            if db.execute("SELECT 1 FROM applied WHERE operation=?",(operation,)).fetchone():
+                raise Denied("oversized retained receiver record")
+            return None
+    sub,receipt=(json.loads(raw,object_pairs_hook=_object,parse_constant=_nonfinite) for raw in row)
+    if (canonical(sub),canonical(receipt))!=tuple(row):
+        raise Denied("noncanonical retained receiver record")
+    principals,_=registry(cfg)
+    b=verify_envelope(principals,receipt,{"receiver"},"receipt")
+    exact(b,"store effect operation submission evidence outcome receiver_instance"+(" proposal" if "proposal" in b else ""))
+    for field in ("store","effect","operation","submission","evidence","receiver_instance"):hex_digest(b[field])
+    if (receipt["signer"],b["store"],b["effect"],b["operation"],b["receiver_instance"],b["submission"],b["outcome"])!=(
+            receiver,view["store"],view["effect"],operation,view["receiver_instance"],view["submission"],"OBSERVED_SUCCESS"):
+        raise Denied("retained receipt does not bind authoritative submission")
+    if digest(sub)!=view["submission"] or (sub["store"],sub["effect"],sub["operation"],sub["receiver"],sub["receiver_instance"])!=(
+            view["store"],view["effect"],operation,receiver,view["receiver_instance"]):
+        raise Denied("retained submission differs from authority")
+    return receipt
+
+
+def reconcile(cfg,receiver,root,key_path,effect,operation):
+    hex_digest(effect);hex_digest(operation)
+    descriptor,key=local_descriptor(cfg,receiver,root,key_path)
+    body={"store":cfg["store"],"effect":effect,"operation":operation,
+          "receiver_instance":descriptor["body"]["instance"]}
+    env=sign(key,receiver,"receiver-reconciliation-status",body)
+    def call(envelope):
+        return request(cfg["kernel_socket"],cfg["kernel_uid"],{"request":envelope})
+    reply=call(env)
+    if type(reply) is not dict or reply.get("ok") is not True:
+        raise IPCError("receiver operation status unavailable or denied")
+    view=reply.get("value")
+    exact(view,"store effect operation receiver_instance state submission receipt reserved authority")
+    if any(view[k]!=v for k,v in body.items()) or view["authority"]!="NONE" or type(view["reserved"]) is not bool:
+        raise IPCError("unexpected receiver reconciliation status")
+    hex_digest(view["submission"])
+    if view["state"] not in ("SUBMITTING","UNKNOWN_AFTER_SEND","OBSERVED","TERMINAL"):
+        raise IPCError("unexpected historical receiver state")
+    committed=view["state"] in ("OBSERVED","TERMINAL")
+    if committed:
+        hex_digest(view["receipt"])
+        if not view["reserved"]:raise IPCError("historical receipt lacks reservation")
+    elif view["receipt"] is not None:raise IPCError("unexpected committed receipt")
+    out={**body,"kernel_state":view["state"],"reserved":view["reserved"],"authority":"NONE","retry":False}
+    receipt=retained_receipt(cfg,receiver,root,operation,view)
+    if receipt is None:
+        return {**out,"status":"HOLD_MISSING_RECEIPT","provider_execution":"UNKNOWN"}
+    if not view["reserved"]:raise Denied("retained receipt lacks witness reservation")
+    proof=digest(receipt)
+    if committed:
+        if view["receipt"]!=proof:raise Denied("conflicting retained receipt")
+        return {**out,"status":"ALREADY_RECONCILED","receipt":proof}
+    # One explicit historical receipt delivery. No provider call. If response
+    # is lost or denied, do not fabricate success or retry automatically.
+    reply=call(receipt)
+    if type(reply) is not dict or reply.get("ok") is not True or reply.get("value") not in ("OBSERVED","TERMINAL"):
+        raise IPCError("receipt delivery uncertain; check status")
+    return {**out,"status":"RECONCILED","receipt":proof,"kernel_state":reply["value"]}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command",choices=("init","describe","enroll","check"))
+    p.add_argument("command",choices=("init","describe","enroll","check","reconcile"))
     p.add_argument("--config",required=True,type=Path)
     p.add_argument("--receiver");p.add_argument("--state-root",type=Path);p.add_argument("--key",type=Path)
+    p.add_argument("--effect");p.add_argument("--operation")
     a=p.parse_args(argv)
     try:
         cfg=load_config(a.config)
+        if a.command!="reconcile" and (a.effect is not None or a.operation is not None):raise Denied("operation arguments only for reconciliation")
         if a.command=="enroll":
             if any(x is not None for x in (a.receiver,a.state_root,a.key)):raise Denied("enrollment takes signed packet only")
             raw=sys.stdin.buffer.read(MAX_FRAME+1)
@@ -159,12 +229,15 @@ def main(argv=None):
             value=enroll(cfg,json.loads(raw.decode("utf-8"),object_pairs_hook=_object,parse_constant=_nonfinite))
         else:
             if None in (a.receiver,a.state_root,a.key):raise Denied("receiver identity and private state/key required")
-            if a.command=="check":value=check(cfg,a.receiver,a.state_root,a.key)
+            if a.command=="reconcile":
+                if a.effect is None or a.operation is None:raise Denied("exact effect and operation required")
+                value=reconcile(cfg,a.receiver,a.state_root,a.key,a.effect,a.operation)
+            elif a.command=="check":value=check(cfg,a.receiver,a.state_root,a.key)
             else:value,_=local_descriptor(cfg,a.receiver,a.state_root,a.key,initialize=a.command=="init")
-        print(json.dumps(value,sort_keys=True));return 0
+        print(json.dumps(value,sort_keys=True));return 2 if a.command=="reconcile" and value.get("status")=="HOLD_MISSING_RECEIPT" else 0
     except (OSError,IPCError):
-        print(json.dumps({"status":"UNKNOWN","authority":"NONE","reason":"local storage or W reply unavailable; inspect existing identity, no auto retry"}));return 3
+        print(json.dumps({"status":"UNKNOWN","authority":"NONE","retry":False,"reason":"local storage or authenticated service reply unavailable; inspect existing evidence, no auto retry"}));return 3
     except (Denied,AnchorDenied,ValueError,TypeError,KeyError,sqlite3.Error,RecursionError):
-        print(json.dumps({"status":"DENIED","authority":"NONE","reason":"invalid receiver identity, owner endorsement or immutable W enrollment"}));return 2
+        print(json.dumps({"status":"DENIED","authority":"NONE","reason":"invalid receiver identity, enrollment or retained receipt binding"}));return 2
 
 if __name__=="__main__":raise SystemExit(main())
