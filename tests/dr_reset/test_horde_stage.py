@@ -145,3 +145,23 @@ def test_independent_oracle_rechecks_raw_provider_evidence(tmp_path):
         changed=response();changed["id"]="chatcmpl-other"
         db.execute("UPDATE horde_attempts SET response=?",(json.dumps(changed).encode(),))
     with pytest.raises(ValueError,match="raw response"):oracle.verify(cfg.AFTER,expected_tree=artifact_tree(cfg.AFTER),effect=h.effect,operation=sub["operation"])
+
+@pytest.mark.parametrize("fault",[False,True])
+def test_run_preserves_caller_umask_and_private_files(tmp_path,fault):
+    import os,stat
+    root=tmp_path/"umask";root.mkdir(mode=0o700)
+    original=os.umask(0o022)
+    try:
+        result=run(root,launch=lambda:Process(encoded(content="bad") if fault else encoded()))
+        assert result["verdict"]==("HOLD" if fault else "PASS")
+        actual=os.umask(0o022)
+        assert actual==0o022
+        state=root/"controller"
+        for name in ("fixture-keys.json","summary.json","ledger.sqlite","anchor.sqlite","receiver.sqlite"):
+            assert stat.S_IMODE((state/name).stat().st_mode)==0o600
+        # A subsequent test's cwd must remain traversable when its owner
+        # changes to the sandbox UID, without loosening any private B28 files.
+        later=tmp_path/"later";later.mkdir()
+        assert stat.S_IMODE(later.stat().st_mode)==0o755
+    finally:
+        os.umask(original)

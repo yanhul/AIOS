@@ -19,12 +19,14 @@ from core.vnext_horde_stage import HordeReceiver,validate_response,launch_fixed
 
 def run(root,*,launch=launch_fixed):
     root=Path(root)
-    os.umask(0o077)
     if root!=root.resolve(strict=True) or not root.is_dir() or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077 or list(root.iterdir()):
         raise Denied("fresh private root required")
     state=root/"controller";state.mkdir(mode=0o700)
     keys={n:Ed25519PrivateKey.generate() for n in ("owner","issuer","worker","broker","oracle","witness","receiver")}
-    with (state/"fixture-keys.json").open("x") as f:
+    # Do not change the embedding process's global umask. All controller
+    # files have explicit private creation modes under the private root.
+    fd=os.open(state/"fixture-keys.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"w") as f:
         json.dump({n:k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()).hex() for n,k in keys.items()},f)
     principals={n:Principal(n,k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)) for n,k in keys.items()}
     def sign(role,kind,b):
@@ -73,7 +75,8 @@ def run(root,*,launch=launch_fixed):
     summary.update(graph=graph,effect=effect,operation=sub["operation"],
         graph_status=call("owner","mission-graph-status",{"store":ledger.store_id,"graph":graph}))
     if summary["verdict"]=="PASS" and summary["graph_status"]["state"]!="TERMINAL_PASS":summary["verdict"]="HOLD"
-    (state/"summary.json").write_text(json.dumps(summary,sort_keys=True)+"\n")
+    fd=os.open(state/"summary.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"w") as f:f.write(json.dumps(summary,sort_keys=True)+"\n")
     return summary
 
 def main():
