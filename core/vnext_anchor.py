@@ -38,6 +38,7 @@ class FixtureAnchor:
             db.execute("CREATE TABLE IF NOT EXISTS negative(store TEXT NOT NULL,domain TEXT NOT NULL,subject TEXT NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(store,domain,subject))")
             db.execute("CREATE TABLE IF NOT EXISTS receivers(store TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,PRIMARY KEY(store,receiver))")
             db.execute("CREATE TABLE IF NOT EXISTS receiver_enrollments(store TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,descriptor TEXT NOT NULL,owner_proof TEXT NOT NULL,PRIMARY KEY(store,receiver))")
+            db.execute("CREATE TABLE IF NOT EXISTS graph_stops(store TEXT NOT NULL,graph TEXT NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(store,graph))")
             db.execute("CREATE TABLE IF NOT EXISTS receiver_ops(store TEXT NOT NULL,operation TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,submission TEXT NOT NULL,PRIMARY KEY(store,operation))")
 
     @contextmanager
@@ -123,7 +124,11 @@ class FixtureAnchor:
             head,pending=self._get(db,store)
             if head!=pre or pending!=post:
                 raise AnchorDenied("anchor fence conflict")
-            for issuer,permit in admissions:
+            for admission in admissions:
+                if len(admission)==2:issuer,permit=admission;graph=None
+                elif len(admission)==3:issuer,permit,graph=admission
+                else:raise AnchorDenied("invalid admission binding")
+                self._require_graph_active(db,store,graph)
                 if db.execute("SELECT 1 FROM negative WHERE store=? AND ((domain='issuer' AND subject=?) OR (domain='permit' AND subject=?))",
                               (store,issuer,permit)).fetchone():
                     raise AnchorDenied("revoked at independent commit fence")
@@ -192,13 +197,14 @@ class FixtureAnchor:
                               (store,operation)).fetchone()==(receiver,instance,submission)
 
     @contextmanager
-    def receiver_fence(self,store,local_head,issuer,permit,operation,receiver,instance,submission):
+    def receiver_fence(self,store,local_head,issuer,permit,operation,receiver,instance,submission,graph=None):
         """Cooperative fixture receiver linearizes its commit against negatives."""
         _digest(store);_digest(local_head)
         with self._transaction() as db:
             head,pending=self._get(db,store)
             if pending is not None or head!=local_head:
                 raise AnchorDenied("receiver requires exact committed head")
+            self._require_graph_active(db,store,graph)
             if db.execute("SELECT receiver,instance,submission FROM receiver_ops WHERE store=? AND operation=?",
                           (store,operation)).fetchone()!=(receiver,instance,submission):
                 raise AnchorDenied("receiver reservation mismatch")
@@ -206,6 +212,29 @@ class FixtureAnchor:
                           (store,issuer,permit)).fetchone():
                 raise AnchorDenied("revoked at receiver")
             yield
+
+    @staticmethod
+    def _require_graph_active(db,store,graph):
+        if graph is None:return
+        _digest(graph)
+        if db.execute("SELECT 1 FROM graph_stops WHERE store=? AND graph=?",(store,graph)).fetchone():
+            raise AnchorDenied("mission stopped at independent fence")
+
+    def record_graph_stop(self,store,graph,envelope):
+        # Negative-only, monotonic. Witness's signed owner ingress validates
+        # the exact store/graph. A STOP requires no live kernel or permit.
+        _digest(store);_digest(graph)
+        with self._transaction() as db:
+            self._get(db,store)
+            proof=json.dumps(envelope,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)
+            db.execute("INSERT OR IGNORE INTO graph_stops VALUES(?,?,?)",(store,graph,proof))
+            return json.loads(db.execute("SELECT proof FROM graph_stops WHERE store=? AND graph=?",(store,graph)).fetchone()[0])
+
+    def is_graph_stopped(self,store,graph):
+        _digest(store);_digest(graph)
+        with self._transaction() as db:
+            self._get(db,store)
+            return db.execute("SELECT 1 FROM graph_stops WHERE store=? AND graph=?",(store,graph)).fetchone() is not None
 
     def finish(self,store,post):
         for value in (store,post): _digest(value)

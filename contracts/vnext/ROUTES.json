@@ -105,6 +105,7 @@
     "adapters/pcb_eda/adapter.py",
     "scripts/aios_authority_signer.py"
   ],
+  "witness_graph_operations": ["graph-stop", "is_graph_stopped"],
   "witness_receiver_operations": ["receiver-enroll", "receiver-status"],
   "product_entrypoint": "aios.py",
   "bundle_entrypoint": "python -m cli.vnext",

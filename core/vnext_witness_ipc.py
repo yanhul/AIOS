@@ -16,8 +16,8 @@ from core.vnext_authority import VERSION,canonical,digest,hex_digest,identifier,
 from core.vnext_ipc import IPCError,LocalServer,connect,peer_uid,recv_frame,send_frame
 
 SIMPLE={"verify":2,"reserve":3,"receiver_identity":2,"reserve_receiver":5,
-        "receiver_reservation":5,"is_negative":3,"record_negative":4}
-FENCE={"fence":4,"receiver_fence":8}
+        "receiver_reservation":5,"is_negative":3,"record_negative":4,"is_graph_stopped":2}
+FENCE={"fence":4,"receiver_fence":9}
 
 
 def verify_envelope(principals,envelope,roles,kind):
@@ -76,6 +76,9 @@ class RemoteAnchor:
     def receiver_reservation(self,*args):return self._rpc("receiver_reservation",*args)
     def is_negative(self,*args):return self._rpc("is_negative",*args)
     def record_negative(self,*args):return self._rpc("record_negative",*args)
+    def is_graph_stopped(self,*args):return self._rpc("is_graph_stopped",*args)
+    def record_graph_stop(self,store,graph,envelope):
+        return self._rpc("graph-stop",store,graph,envelope)
     def checkpoint(self,issuer,permit,challenge):return self._rpc("checkpoint",issuer,permit,challenge)
 
     @contextmanager
@@ -160,6 +163,16 @@ class WitnessService:
         if self._enrolled(receiver,instance) is None:raise AnchorDenied("receiver not enrolled")
 
 
+    def _graph_stop(self,store,graph,envelope,uid):
+        body=verify_envelope(self.principals,envelope,{"owner"},"mission-graph-stop")
+        exact(body,"store graph");hex_digest(graph)
+        if store!=self.store or body!={"store":store,"graph":graph} or uid not in (self.kernel_uid,self.uids[envelope["signer"]]):
+            raise AnchorDenied("graph STOP peer/store binding")
+        proof=self.anchor.record_graph_stop(store,graph,envelope)
+        if verify_envelope(self.principals,proof,{"owner"},"mission-graph-stop")!=body:
+            raise AnchorDenied("retained graph STOP proof mismatch")
+        return {"graph":graph,"state":"STOPPED_WITNESSED","proof":digest(proof),"authority":"NONE","provider_cancel":"NOT_CONFIRMED"}
+
     def _negative(self,domain,subject,envelope):
         if not any((domain,subject) in (("permit",g["permit"]),("issuer",g["issuer"])) for g in self.grants.values()):
             raise AnchorDenied("negative outside provisioned grant")
@@ -212,6 +225,8 @@ class WitnessService:
                             raise AnchorDenied("negative peer binding")
                         service._negative(args[1],args[2],args[3])
                         send_frame(s,{"ok":True,"value":None});return
+                    if op=="graph-stop" and len(args)==3:
+                        send_frame(s,{"ok":True,"value":service._graph_stop(*args,uid)});return
                     if uid!=service.kernel_uid:raise AnchorDenied("kernel-only W operation")
                     if op=="checkpoint" and len(args)==3:
                         send_frame(s,{"ok":True,"value":service._checkpoint(*args)});return
@@ -234,7 +249,7 @@ class WitnessService:
                         funcs={"verify":service.anchor.verify,"reserve":service.anchor.reserve,
                                "reserve_receiver":service.anchor.reserve_receiver,
                                "receiver_reservation":service.anchor.receiver_reservation,
-                               "is_negative":service.anchor.is_negative}
+                               "is_negative":service.anchor.is_negative,"is_graph_stopped":service.anchor.is_graph_stopped}
                         value=funcs[op](*args)
                     send_frame(s,{"ok":True,"value":value})
                 except (ValueError,TypeError,KeyError,AttributeError,OSError):

@@ -153,3 +153,20 @@ def request(path,server_uid,value):
     with connect(path,server_uid) as client:
         send_frame(client,value)
         return recv_frame(client)
+
+
+def stop_witness(cfg,envelope,send=None):
+    """Owner's monotonic graph negative, independent of the kernel socket."""
+    principals,uids=registry(cfg)
+    name=cfg["witness"]
+    if principals[name].role!="witness":raise Denied("invalid witness principal")
+    body=envelope["body"];exact(body,"store graph")
+    if body["store"]!=cfg["store"]:raise Denied("wrong graph STOP store")
+    hex_digest(body["graph"])
+    reply=(request if send is None else send)(cfg["witness_socket"],uids[name],
+            {"op":"graph-stop","args":[body["store"],body["graph"],envelope]})
+    expected={"graph":body["graph"],"state":"STOPPED_WITNESSED","proof":digest(envelope),
+              "authority":"NONE","provider_cancel":"NOT_CONFIRMED"}
+    if type(reply) is not dict or reply.get("ok") is not True or reply.get("value")!=expected:
+        raise IPCError("independent graph STOP not confirmed")
+    return reply

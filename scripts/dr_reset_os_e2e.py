@@ -558,6 +558,20 @@ def main():
         register_graph(stop_fixture);assert ok(graph_claim(stop_fixture,"a"))=="CLAIMED"
         gstop=sign("owner","mission-graph-stop",{"store":store,"graph":stop_fixture[0]})
         no(ask("worker",{"request":gstop}));no(operator("worker","graph-stop",gstop,expected_rc=2))
+        # The actual OpenDuet controller can issue STOP while kernel is
+        # down. Owner bridge records the graph negative at independent W.
+        stop("kernel")
+        offline=task_call("intruder","stop");assert offline["status"]=="UNKNOWN" and offline["value"] is None
+        assert ok(ask("kernel",{"op":"is_graph_stopped","args":[store,graph]},"witness")) is True
+        no(ask("worker",{"op":"graph-stop","args":[store,graph,gstop]},"witness"))
+        witnessed=ok(operator("owner","graph-stop-witness",gstop))
+        assert witnessed=={"graph":graph,"state":"STOPPED_WITNESSED","proof":digest(gstop),"authority":"NONE","provider_cancel":"NOT_CONFIRMED"}
+        start("kernel")
+        stopped_before_local=graph_status(stop_fixture)
+        assert stopped_before_local["state"]=="HOLD_UNKNOWN" and next_turn(stopped_before_local)["action"]=="WAIT_OR_TERMINAL"
+        no(ask("broker",{"request":sign("broker","send",{"effect":Kernel.effect_id(stop_fixture[2]["a"])})}))
+        assert actual_count()==5
+        checks.append("INDEPENDENT_GRAPH_STOP: actual OpenDuet STOP while kernel down, W owner-signed negative retained, restart denies claimed send, no provider cancellation claim")
         stopped=ok(task_call("intruder","stop"));assert stopped["local_fence"]=="CONFIRMED"
         assert ok(operator("owner","graph-stop",gstop))["state"]=="STOPPED_LOCAL"
         assert stopped["state"]=="STOPPED_LOCAL" and stopped["provider_cancel"]=="NOT_CONFIRMED"

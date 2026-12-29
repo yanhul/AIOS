@@ -196,14 +196,14 @@ class Kernel:
                                 self.anchor.reserve(self.ledger.store_id,pre,candidate)
                                 fences.enter_context(self.anchor.fence(
                                     self.ledger.store_id,pre,candidate,
-                                    [(issuer,permit) for issuer,permit,_ in admissions]))
+                                    [(issuer,permit,graph) for issuer,permit,_,graph in admissions]))
                             except (AnchorDenied, OSError) as exc:
                                 kinds = {r[0] for r in db.execute("SELECT kind FROM events WHERE seq>?",(seq,))}
                                 if admissions or not (kinds and kinds <= {"REVOKED","CANCELLED_BEFORE_SEND"}):
                                     raise Denied("anchor reservation or commit fence failed") from exc
                                 # Negative-only local write may proceed even if
                                 # anchor unavailable. Divergence blocks ACTIVE.
-                    if any(self._now() >= deadline for _,_,deadline in admissions):
+                    if any(self._now() >= deadline for _,_,deadline,_ in admissions):
                         raise Denied("authority expired at commit gate")
                 # L5 has committed while any independent fence is still held.
                 committed = True
@@ -428,7 +428,7 @@ class Kernel:
             deadlines=[]
             denial = self._active(db, c, p, deadlines)
             if denial is None:
-                admissions.append((c["issuer"],p["id"],deadlines[0]))
+                admissions.append((c["issuer"],p["id"],deadlines[0],c.get("graph")))
                 if "graph" in c:
                     from core import vnext_mission
                     vnext_mission.reserve_domain(self,db,c)
@@ -576,7 +576,7 @@ class Kernel:
         denial = self._active(db, c, p, deadlines)
         if denial is not None:
             return row, None, denial
-        admissions.append((c["issuer"],p["id"],deadlines[0]))
+        admissions.append((c["issuer"],p["id"],deadlines[0],c.get("graph")))
         self._proof(db,effect,"send",signed_send)
         return row, {"version": VERSION, "store":self.ledger.store_id,"effect": effect, "contract": row["contract"],
                      "permit": row["permit"], "worker": row["worker"], "broker": broker,
@@ -618,7 +618,7 @@ class Kernel:
             deadlines=[]
             denial=self._active(db,c,p,deadlines)
             if denial is None:
-                admissions.append((c["issuer"],p["id"],deadlines[0]))
+                admissions.append((c["issuer"],p["id"],deadlines[0],c.get("graph")))
                 submission={"version":VERSION,"store":self.ledger.store_id,"effect":effect,
                             "contract":row["contract"],"permit":p["id"],"permit_digest":digest(p),
                             "issuer":c["issuer"],"receiver":c["receiver"],"receiver_instance":c["receiver_instance"],"broker":broker,
@@ -695,7 +695,7 @@ class Kernel:
                     self.anchor.reserve_receiver(self.ledger.store_id,submission["operation"],
                                                  receiver,instance,digest(submission))
                     with self.anchor.receiver_fence(self.ledger.store_id,head,c["issuer"],p["id"],
-                                                    submission["operation"],receiver,instance,digest(submission)):
+                                                    submission["operation"],receiver,instance,digest(submission),c.get("graph")):
                         self.check_receiver_deadline(deadlines[0])
                         yield submission,deadlines[0]
             if denial is not None:

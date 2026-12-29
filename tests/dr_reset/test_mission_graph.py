@@ -189,3 +189,45 @@ def test_graph_demo_does_not_change_caller_umask(tmp_path):
         assert observed==0o022
         assert stat.S_IMODE((root/'summary.json').stat().st_mode)==0o600
     finally:os.umask(previous)
+
+
+def test_independent_stop_before_receiver_send_and_local_reconciliation(tmp_path):
+    h=Harness(tmp_path,anchored=True,cooperative=True);g,cs,_=make(h,{'a':[]});claim(h,cs['a']);e=h.effect
+    sub=call(h,'broker','submit',{'effect':e})['submission']
+    stop=h.sign('owner','mission-graph-stop',{'store':h.ledger.store_id,'graph':g})
+    # Independent owner negative while kernel unavailable; no local event.
+    h.anchor.record_graph_stop(h.ledger.store_id,g,stop)
+    assert not h.sql("select seq from events where kind='MISSION_GRAPH_STOPPED'")
+    h.kernel=h.new_kernel()
+    assert status(h,g)['state']=='HOLD_UNKNOWN'
+    with pytest.raises(Denied,match='mission stopped'):
+        h.receiver.send(h.sign('broker','receiver-send',{'effect':e,'operation':sub['operation']}))
+    assert h.receiver.lookup(sub['operation']) is None
+    assert h.kernel.begin_cooperative(h.sign('broker','submit',{'effect':e}))['submission'] is None
+    assert call(h,'owner','mission-graph-stop',stop['body'])['state']=='STOPPED_LOCAL'
+    assert h.anchor.is_graph_stopped(h.ledger.store_id,g)
+
+
+def test_independent_stop_in_commit_fence_after_active_check(tmp_path,monkeypatch):
+    h=Harness(tmp_path,anchored=True);g,cs,_=make(h,{'a':[]});claim(h,cs['a'])
+    stop=h.sign('owner','mission-graph-stop',{'store':h.ledger.store_id,'graph':g})
+    original=h.anchor.fence
+    def after_active(store,pre,post,admissions):
+        h.anchor.record_graph_stop(store,g,stop)
+        return original(store,pre,post,admissions)
+    monkeypatch.setattr(h.anchor,'fence',after_active)
+    with pytest.raises(Denied,match='fence'):h.send()
+    assert h.count()==0
+
+
+def test_independent_stop_after_receiver_reservation_denies_commit(tmp_path,monkeypatch):
+    h=Harness(tmp_path,anchored=True,cooperative=True);g,cs,_=make(h,{'a':[]});claim(h,cs['a']);e=h.effect
+    sub=call(h,'broker','submit',{'effect':e})['submission']
+    stop=h.sign('owner','mission-graph-stop',{'store':h.ledger.store_id,'graph':g})
+    real=h.anchor.receiver_fence
+    def after_reservation(store,*args):
+        h.anchor.record_graph_stop(store,g,stop)
+        return real(store,*args)
+    monkeypatch.setattr(h.anchor,'receiver_fence',after_reservation)
+    with pytest.raises(Denied,match='anchor transaction failed'):h.receiver.send(h.sign('broker','receiver-send',{'effect':e,'operation':sub['operation']}))
+    assert h.receiver.lookup(sub['operation']) is None

@@ -20,12 +20,15 @@ def bound(tmp_path, monkeypatch):
     actual = os.stat(tmp_path).st_uid
     monkeypatch.setattr(tc.os, "getuid", lambda: actual)
     cfg = {"store": "a"*64, "kernel_socket": "/fixture/kernel.sock", "kernel_uid": 20001,
-           "principals": {"owner": {"uid": actual or uid, "role": "owner", "key": key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()}}}
+           "witness":"witness","witness_socket":"/fixture/witness.sock",
+           "principals": {"owner": {"uid": actual or uid, "role": "owner", "key": key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()},
+                          "witness":{"uid":20004,"role":"witness","key":"a"*64}}}
     if actual == 0:
         # Test filesystem behavior under root only in this unit fixture; the
         # actual deployment registry intentionally rejects root.
         from core.vnext_authority import Principal
-        monkeypatch.setattr(tc, "registry", lambda _: ({"owner": Principal("owner", key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))}, {"owner": 0}))
+        registry=lambda _: ({"owner": Principal("owner", key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)),"witness":Principal("witness",bytes.fromhex("a"*64))}, {"owner": 0,"witness":20004})
+        monkeypatch.setattr(tc, "registry", registry);monkeypatch.setattr("core.vnext_service.registry",registry)
     plan = {"store": cfg["store"], "tenant": "public", "project": "fixture", "name": "task",
             "nodes": [{"id": "a", "template_sha256": "b"*64, "deps": []}], "expires": 2**31}
     graph = digest(plan)
@@ -39,6 +42,8 @@ def bound(tmp_path, monkeypatch):
     calls = []
     def request(path, uid, message):
         calls.append((path, uid, message))
+        if path==cfg["witness_socket"]:
+            return {"ok":True,"value":{"graph":graph,"state":"STOPPED_WITNESSED","proof":digest(message["args"][2]),"authority":"NONE","provider_cancel":"NOT_CONFIRMED"}}
         kind = message["request"]["kind"]
         v = {"graph": graph, "authority": "NONE"}
         if kind == "mission-graph-plan":
@@ -62,7 +67,8 @@ def test_start_status_and_stop_bound(bound):
     assert c.invoke(msg("status"), 20002)["value"]["graph"] == b["graph"]
     assert c.invoke(msg("stop"), 20002)["value"] == {"state":"STOPPED_LOCAL","local_fence":"CONFIRMED","provider_cancel":"NOT_CONFIRMED"}
     assert c.invoke(msg("plan"), 20002)["status"] == "DENIED"
-    assert [x[2]["request"] for x in calls] == [b["envelopes"][op] for op in ("plan","status","stop")]
+    assert [x[2]["request"] for x in calls if "request" in x[2]] == [b["envelopes"][op] for op in ("plan","status","stop")]
+    assert calls[2][2]=={"op":"graph-stop","args":[cfg["store"],b["graph"],b["envelopes"]["stop"]]}
 
 
 @pytest.mark.parametrize("uid,message", [(20003,msg("plan")), (20002,msg("send")), (20002,msg("plan","task-2")), (20002,{**msg("plan"),"envelope":{}})])
@@ -89,7 +95,7 @@ def test_unknown_after_plan_intent_no_replay(bound, monkeypatch):
 def test_stop_before_plan_denied_kernel_still_fences(bound, monkeypatch):
     c, cfg, b, calls = bound
     monkeypatch.setattr(tc, "request", lambda *a: calls.append(a) or {"ok":False,"reason":"DENIED"})
-    assert c.invoke(msg("stop"), 20002)["status"] == "DENIED"
+    assert c.invoke(msg("stop"), 20002)["status"] == "UNKNOWN"
     assert tc.TaskControl(cfg,b,c.root).invoke(msg("plan"), 20002)["status"] == "DENIED"
     assert len(calls) == 1
 
@@ -126,3 +132,14 @@ def test_state_rebound_or_missing_refuses_without_send(bound):
     with pytest.raises(OSError):c.invoke(msg("plan"),20002)
     assert not calls
     with pytest.raises(FileExistsError):tc.TaskControl(cfg,b,c.root).provision()
+
+
+def test_stop_reaches_witness_when_bridge_lock_busy(bound):
+    import fcntl
+    c,cfg,b,calls=bound
+    fd=c._open_lock()
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        assert c.invoke(msg("stop"),20002)["status"]=="UNKNOWN"
+        assert len(calls)==1 and calls[0][0]==cfg["witness_socket"] and calls[0][2]["op"]=="graph-stop"
+    finally:os.close(fd)

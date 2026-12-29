@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from core.vnext_authority import VERSION, Denied, canonical, digest, exact, hex_digest, identifier
 from core.vnext_ipc import IPCError, LocalServer, peer_uid, recv_frame, send_frame, _object, _nonfinite
 from core.vnext_mission import validate_plan
-from core.vnext_service import load_config, registry, request
+from core.vnext_service import load_config, registry, request, stop_witness
 
 SCHEMA = "aios.task-control.v1"
 OPERATIONS = {"plan": "mission-graph-plan", "status": "mission-graph-status", "stop": "mission-graph-stop"}
@@ -160,8 +160,14 @@ class TaskControl:
             raise Denied("unbound task request")
         fd = self._open_lock()
         try:
-            # Non-blocking interprocess lock prevents unbounded queues. STOP
-            # during a request is UNKNOWN and must not be reported as confirmed.
+            # Authenticated owner STOP records its negative at W even while
+            # another request holds the bridge lock or the kernel is offline.
+            # The existing OpenDuet reply remains UNKNOWN until local ACK.
+            witnessed=False
+            if op=="stop":
+                try:stop_witness(self.cfg,self.binding["envelopes"]["stop"],send=request);witnessed=True
+                except (OSError,IPCError,ValueError,TypeError,KeyError):pass
+            # Non-blocking interprocess lock prevents unbounded queues.
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -177,6 +183,8 @@ class TaskControl:
             if op == "stop" and not state["stop_requested"]:
                 state["stop_requested"] = True
                 self._save(state)  # fences all later plans even if kernel unavailable
+            if op=="stop" and not witnessed:
+                return self.result(op,"UNKNOWN")
             try:
                 reply = request(self.cfg["kernel_socket"], self.cfg["kernel_uid"], {"request": self.binding["envelopes"][op]})
                 if type(reply) is not dict or type(reply.get("ok")) is not bool:

@@ -82,3 +82,29 @@ dispatcher with actual separated UIDs, signed graph plan/bind/claim,
 dispatch, evidence, terminal decision, restart/status and OpenDuet bridge;
 the source entrypoint and package are also tested directly. This proves
 the application ingress, not generalized production adapter execution.
+
+
+## Independent graph STOP
+
+`aios mission stop` first writes the exact owner-signed, monotonic graph
+negative to the independent W service. If the kernel is unreachable it
+returns `STOPPED_WITNESSED`, not local or provider cancellation confirmation.
+`aios mission stop-witness` explicitly contacts only W. Both requests bind
+the store and graph; the owner peer UID and signature are checked. The
+negative may arrive before a graph is registered. It is never reset or
+dependent on an ACTIVE permit.
+
+Claim, dispatch, memory admission and the receiver's local effect fence
+check the graph negative. The W commit fence repeats the check under its
+transaction lock, including a STOP between the earlier ACTIVE check and
+commit. A restarted kernel observes W-only STOP as HOLD_UNKNOWN, with no
+new scheduler dispatch. An explicit owner reconciliation writes the local
+STOP event and cancels only CLAIMED effects; submitted/observed historical
+receipts remain reconcilable. OpenDuet's bound owner bridge forwards STOP
+to W even when the kernel is down or the bridge lock is busy; its older
+strict reply format remains UNKNOWN until local STOP is confirmed.
+
+This closes graph-level negative delivery across the local separated role
+boundary, not the distributed remote provider acceptance/cancellation
+boundary. No launch grant is added; a previously in-flight request is
+not declared cancelled.

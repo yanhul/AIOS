@@ -2,11 +2,13 @@
 
 The graph is immutable and binds exact contract templates. A scheduler cannot
 turn status into authority. Dependencies require signed, anchored terminal
-PASS; UNKNOWN, OBSERVED, CANCELLED and FAIL are not satisfied. STOP is a local
-anchored fence, not a claim of remote provider cancellation.
+PASS; UNKNOWN, OBSERVED, CANCELLED and FAIL are not satisfied. STOP is a
+monotonic independent witness negative plus local reconciliation, not a
+claim of remote provider cancellation.
 """
 import json
 from core.vnext_authority import Denied,canonical,digest,exact,hex_digest,identifier,integer
+from core.vnext_anchor import AnchorDenied
 
 MAX_NODES=32
 
@@ -67,13 +69,14 @@ def register(kernel,envelope):
         prior=event(db,'MISSION_GRAPH',graph)
         if prior is not None:return record(kernel,db,graph)
         if plan['expires']<=kernel._now():raise Denied('expired mission plan')
+        if stopped(kernel,db,graph):raise Denied('mission stopped')
         proof=kernel._proof(db,graph,'mission-graph-plan',signed)
         row={'graph':graph,'owner':owner,'plan':plan,'proof':proof,'authority':'NONE'}
         kernel._event(db,'MISSION_GRAPH',graph,row)
         return row
 
 
-def stopped(kernel,db,graph):
+def local_stopped(kernel,db,graph):
     row=event(db,'MISSION_GRAPH_STOPPED',graph)
     if row is None:return False
     p=db.execute("SELECT envelope FROM proofs WHERE digest=? AND subject=? AND kind='mission-graph-stop'",(row['proof'],graph)).fetchone()
@@ -82,6 +85,15 @@ def stopped(kernel,db,graph):
     if owner!=row['owner'] or b!={'store':kernel.ledger.store_id,'graph':graph} or digest(signed)!=row['proof']:
         raise Denied('mission stop proof mismatch')
     return True
+
+
+def stopped(kernel,db,graph):
+    if local_stopped(kernel,db,graph):return True
+    if kernel.anchor is None:raise Denied("mission needs independent stop journal")
+    try:result=kernel.anchor.is_graph_stopped(kernel.ledger.store_id,graph)
+    except (AnchorDenied,OSError) as exc:raise Denied("independent mission stop journal unavailable") from exc
+    if type(result) is not bool:raise Denied("unknown independent mission stop state")
+    return result
 
 
 def node_key(graph,node):return digest({'graph':graph,'node':node})
@@ -157,7 +169,11 @@ def stop(kernel,envelope):
     with kernel._transaction() as db:
         rec=record(kernel,db,b['graph'])
         if owner!=rec['owner'] or b['store']!=kernel.ledger.store_id:raise Denied('wrong mission owner/store')
-        previous=stopped(kernel,db,b['graph'])
+        # W records the owner-signed negative before the local commit. If a
+        # later kernel error loses the ACK, the negative still blocks launch.
+        if kernel.anchor is None:raise Denied('mission STOP requires independent anchor')
+        kernel.anchor.record_graph_stop(b['store'],b['graph'],signed)
+        previous=local_stopped(kernel,db,b['graph'])
         if not previous:
             proof=kernel._proof(db,b['graph'],'mission-graph-stop',signed)
             kernel._event(db,'MISSION_GRAPH_STOPPED',b['graph'],{'proof':proof,'owner':owner})
@@ -175,7 +191,7 @@ def status(kernel,envelope):
     with kernel._transaction() as db:
         rec=record(kernel,db,b['graph'])
         if owner!=rec['owner'] or b['store']!=kernel.ledger.store_id:raise Denied('wrong mission owner/store')
-        is_stopped=stopped(kernel,db,b['graph']);expired=rec['plan']['expires']<=kernel._now()
+        is_local_stopped=local_stopped(kernel,db,b['graph']);is_stopped=stopped(kernel,db,b['graph']);expired=rec['plan']['expires']<=kernel._now()
         states={n['id']:_effect_state(kernel,db,rec,n['id']) for n in rec['plan']['nodes']};rows=[]
         experiment=None
         if 'domain' in rec['plan']:
@@ -212,7 +228,7 @@ def status(kernel,envelope):
                     if stage is None:entry['readiness']='WAITING_DOMAIN_ORACLE'
                     elif stage['body']['outcome']=='FAIL':entry['readiness']='DOMAIN_FAIL'
             rows.append(entry)
-        aggregate='TERMINAL_PASS' if all(r['state']=='TERMINAL_PASS' for r in rows) else ('STOPPED_LOCAL' if is_stopped else ('EXPIRED' if expired else ('HOLD_UNKNOWN' if any(r['state']=='UNKNOWN_AFTER_SEND' for r in rows) else ('HOLD_FAIL' if any(r['state'] in ('TERMINAL_FAIL','CANCELLED_BEFORE_SEND') for r in rows) else 'IN_PROGRESS'))))
+        aggregate='TERMINAL_PASS' if all(r['state']=='TERMINAL_PASS' for r in rows) else ('STOPPED_LOCAL' if is_local_stopped else ('HOLD_UNKNOWN' if is_stopped else ('EXPIRED' if expired else ('HOLD_UNKNOWN' if any(r['state']=='UNKNOWN_AFTER_SEND' for r in rows) else ('HOLD_FAIL' if any(r['state'] in ('TERMINAL_FAIL','CANCELLED_BEFORE_SEND') for r in rows) else 'IN_PROGRESS')))))
         if aggregate in ('IN_PROGRESS','TERMINAL_PASS') and experiment is not None:
             if any(r['readiness'] in ('BLOCKED_DOMAIN','DOMAIN_FAIL') for r in rows):aggregate='HOLD_DOMAIN'
             elif aggregate=='TERMINAL_PASS' and not all(r['domain_outcome']=='PASS' for r in rows):aggregate='WAITING_DOMAIN_EVIDENCE'

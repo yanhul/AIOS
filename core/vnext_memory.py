@@ -108,7 +108,7 @@ def promote(kernel,envelope):
         deadlines=[]
         denial=kernel._active(db,c,p,deadlines)
         if denial is None:
-            admissions.append((c["issuer"],p["id"],min(deadlines[0],request["expires"])))
+            admissions.append((c["issuer"],p["id"],min(deadlines[0],request["expires"]),c.get("graph")))
             mid=_identity(c)
             prior=_latest(db,"MEMORY_CONFIRMED",mid)
             request_hash=digest(signed)
@@ -171,7 +171,7 @@ def retrieve(kernel,envelope):
             denial=kernel._active(db,subject,permit,deadlines)
             if denial is not None:
                 break
-            checked.append((subject["issuer"],permit["id"],min(deadlines[0],record["expires"])))
+            checked.append((subject["issuer"],permit["id"],min(deadlines[0],record["expires"]),subject.get("graph")))
         else:
             admissions.extend(checked)
             kernel._proof(db,record["memory_id"],"memory-read",signed)

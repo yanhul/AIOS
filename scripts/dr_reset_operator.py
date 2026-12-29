@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 from core.vnext_authority import Denied, exact, hex_digest, identifier
 from core.vnext_ipc import MAX_FRAME, IPCError, _object, _nonfinite
-from core.vnext_service import load_config, registry, request
+from core.vnext_service import load_config, registry, request, stop_witness
 from core.vnext_graph_scheduler import next_turn
 
 
@@ -36,9 +36,20 @@ def invoke(config, command, envelope):
     operations={"review-plan":"repo-review-plan","review-status":"repo-review-status", "graph-plan":"mission-graph-plan",
                 "graph-status":"mission-graph-status","graph-next":"mission-graph-status","graph-stop":"mission-graph-stop",
                 "experiment-plan":"experiment-plan","experiment-status":"experiment-status","experiment-freeze":"experiment-freeze","experiment-stage":"experiment-stage","experiment-exposure":"experiment-exposure","experiment-coverage":"experiment-coverage"}
+    if command=="graph-stop-witness":
+        if envelope["kind"]!="mission-graph-stop" or type(body) is not dict or body.get("store")!=config["store"]:
+            raise Denied("wrong signed graph STOP")
+        return stop_witness(config,envelope,send=request)
     if command in operations:
         if envelope["kind"]!=operations[command] or type(body) is not dict or body.get("store")!=config["store"]:
             raise Denied("wrong signed operator message")
+        if command=="graph-stop":
+            observed=stop_witness(config,envelope,send=request)
+            try:reply=request(config["kernel_socket"],config["kernel_uid"],{"request":envelope})
+            except (OSError,IPCError):return observed
+            expected={"graph":body["graph"],"state":"STOPPED_LOCAL","authority":"NONE","provider_cancel":"NOT_CONFIRMED"}
+            if type(reply) is not dict or reply.get("ok") is not True or reply.get("value")!=expected:return observed
+            return reply
         reply=request(config["kernel_socket"],config["kernel_uid"],{"request":envelope})
         if command=="graph-next" and type(reply) is dict and reply.get("ok") is True:
             snapshot=reply.get("value")
@@ -60,7 +71,7 @@ def invoke(config, command, envelope):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status", "graph-plan", "graph-status", "graph-next", "graph-stop", "experiment-plan", "experiment-status", "experiment-freeze", "experiment-stage", "experiment-exposure", "experiment-coverage"))
+    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status", "graph-plan", "graph-status", "graph-next", "graph-stop", "graph-stop-witness", "experiment-plan", "experiment-status", "experiment-freeze", "experiment-stage", "experiment-exposure", "experiment-coverage"))
     p.add_argument("--config", required=True, type=Path)
     a = p.parse_args(argv)
     try:

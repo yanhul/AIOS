@@ -16,6 +16,7 @@ from types import MappingProxyType
 OPERATOR=MappingProxyType({
     ("mission","plan"):"graph-plan", ("mission","status"):"graph-status",
     ("mission","next"):"graph-next", ("mission","stop"):"graph-stop",
+    ("mission","stop-witness"):"graph-stop-witness",
     ("review","plan"):"review-plan", ("review","status"):"review-status",
     ("experiment","plan"):"experiment-plan", ("experiment","status"):"experiment-status",
     ("experiment","freeze"):"experiment-freeze", ("experiment","stage"):"experiment-stage",
