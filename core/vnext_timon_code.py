@@ -10,7 +10,7 @@ import json
 import os
 import stat
 from core.vnext_authority import (Denied,canonical,digest,REPO_CODE_CAPABILITY,
-    REPO_CODE_PATH,REPO_CODE_TARGET)
+    REPO_CODE_PATH,REPO_CODE_TARGET,REPO_CODE_INPUT)
 from core.vnext_git_capture import Capture
 from core.vnext_repo_review import validate_plan
 from core.vnext_timon_stage import TimonCLI,TimonProposalReceiver,MODEL
@@ -35,7 +35,7 @@ def public_input(git_dir,plan):
     fact=reader.inventory(tree).get(REPO_CODE_PATH)
     if fact is None or fact["mode"]!="100644":raise Denied("missing regular public IPC module")
     data=reader.object(fact["blob"],"blob")
-    if not 0<len(data)<=MAX_CODE:raise Denied("public code size")
+    if not 0<len(data)<=MAX_CODE or sha(data)!=REPO_CODE_INPUT:raise Denied("public code not the pinned original defect input")
     return data
 
 
@@ -145,3 +145,113 @@ class RepoCodeReceiver(TimonProposalReceiver):
 def assemble_code_candidate(source_git_dir,output_git_dir,plan,data):
     before=public_input(source_git_dir,plan);validate_code_scope(before,data)
     return _assemble_single(source_git_dir,output_git_dir,plan,data,REPO_CODE_PATH)
+
+
+def read_stopped_code_rejection(client,mission,operation):
+    """Read a proven stopped B11 extra-cache rejection; never clean or import it."""
+    import re
+    import sqlite3
+    import tempfile
+    import py_compile
+    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_timon_evidence
+    if type(mission) is not str or not MISSION.fullmatch(mission) or not re.fullmatch('[0-9a-f]{64}',operation):
+        raise Denied('invalid stopped code operation')
+    agent='aios-dr-reset-'+operation[:12]
+    if client._git('rev-parse','HEAD',cwd=client.repo)!=TIMON_SHA or client._git('rev-parse','HEAD^{tree}',cwd=client.repo)!=TIMON_TREE:
+        raise Denied('wrong pinned Timon CLI')
+    client._git('diff','--quiet','HEAD',cwd=client.repo)
+    result=json.loads(client._run([client.cli,'status',mission],timeout=20).stdout)
+    if (result.get('agent_name'),result.get('backend_override'),result.get('model_override'))!=(agent,'opencode',MODEL):
+        raise Denied('wrong stopped code mission route or agent')
+    lines=[];stops=[]
+    for log in sorted((client.state/'tmp').glob('daemon-*.log')):
+        with log.open(errors='replace') as f:
+            for line in f:
+                if f'[strict-route:{mission[:8]}]' in line:lines.append(line.rstrip('\n'))
+                if f'[stop] agent {agent} by daemon:' in line:stops.append(line.rstrip('\n'))
+    if len(stops)!=1:raise Denied('missing unique scoped stop')
+    with sqlite3.connect((client.state/'timon.db').as_uri()+'?mode=ro',uri=True) as db:
+        row=db.execute('SELECT free_only FROM missions WHERE id=? AND agent_name=?',(mission,agent)).fetchone()
+    evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0])
+    live=json.loads((client.home/'turn-evidence.json').read_text())
+    for k in ('mission','route','route_digest','free_only','turn_complete','total_cost_usd'):
+        if live.get(k)!=(mission if k=='mission' else evidence[k]):raise Denied('prior live code proof mismatch')
+    if live.get('turn_proof')!='live-turn-complete' or not re.fullmatch('[0-9a-f]{64}',live.get('result_digest','')):
+        raise Denied('missing live code proof')
+    baseline=json.loads((client.home/'fixture-baseline.json').read_text());base=baseline['base']
+    if not re.fullmatch('[0-9a-f]{40}',base) or client._git_metadata(base)!=baseline['git_metadata']:
+        raise Denied('workspace metadata differs from trusted baseline')
+    # Exactly one known generated cache. Any other unexpected file stays UNKNOWN.
+    ws=client.workspace;cache_dir=ws/'__pycache__';cache=cache_dir/'candidate.cpython-313.pyc'
+    if {p.name for p in ws.iterdir()}!={'.git','candidate.py','__pycache__'} or not stat.S_ISDIR(cache_dir.lstat().st_mode) or {p.name for p in cache_dir.iterdir()}!={cache.name}:
+        raise Denied('other or unsafe workspace entries')
+    if client._git('rev-parse','HEAD')!=base or client._git('remote') or client._git('--no-optional-locks','status','--porcelain','--untracked-files=all')!='M candidate.py\n?? __pycache__/candidate.cpython-313.pyc':
+        raise Denied('unexpected stopped Git state')
+    if client._run(['git','-C',ws,'show','HEAD:candidate.py']).stdout!=client.before:
+        raise Denied('wrong public code baseline')
+    def bounded(p,limit):
+        fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+        try:
+            st=os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or not 0<st.st_size<=limit:raise Denied('unsafe rejected artifact')
+            with os.fdopen(fd,'rb',closefd=False) as f:raw=f.read(limit+1)
+            after=os.fstat(fd)
+            if len(raw)!=st.st_size or (st.st_ino,st.st_mtime_ns,st.st_ctime_ns,st.st_size)!=(after.st_ino,after.st_mtime_ns,after.st_ctime_ns,after.st_size):raise Denied('artifact changed during read')
+            return raw
+        finally:os.close(fd)
+    source=ws/'candidate.py';data=bounded(source,MAX_CODE);cache_bytes=bounded(cache,65536)
+    validate_code_scope(client.before,data)
+    # Compile only into fresh private controller scratch; never load candidate bytecode.
+    from pathlib import Path
+    with tempfile.TemporaryDirectory(dir=client.home) as d:
+        canary=Path(d)/'reproduced.pyc';py_compile.compile(str(source),cfile=str(canary),doraise=True)
+        if bounded(canary,65536)!=cache_bytes:raise Denied('cache not reproducible from actual source')
+    if bounded(source,MAX_CODE)!=data or bounded(cache,65536)!=cache_bytes or client._git_metadata(base)!=baseline['git_metadata']:
+        raise Denied('stopped workspace changed')
+    proof={**evidence,'mission':mission,'review_id':digest(client.plan),'source_base_commit':client.plan['base_commit'],
+           'workspace_base_commit':base,'input_sha256':sha(client.before),'suite_sha256':client.plan['suite'],
+           'actual_sha256':sha(data),'cache_sha256':sha(cache_bytes),'live_result_digest':live['result_digest'],
+           'git_verification':'source-plus-quarantined-cache','reason':'EXTRA_WORKSPACE_ARTIFACT'}
+    return data,cache_bytes,proof
+
+
+def reconcile_code_rejected(receiver,sub,client):
+    """Separate negative evidence only: original B11 is never admitted."""
+    import sqlite3
+    from core.vnext_authority import VERSION
+    if sub['capability']!=REPO_CODE_CAPABILITY or sub['receiver_instance']!=receiver.instance:raise Denied('wrong rejected code receiver')
+    op=sub['operation']
+    with sqlite3.connect(receiver.filename.as_uri()+'?mode=ro',uri=True) as db:
+        row=db.execute('SELECT mission,state FROM timon_attempts WHERE operation=?',(op,)).fetchone()
+    if row is None or row[1] not in ('UNKNOWN','REJECTED') or not row[0] or receiver.lookup(op) is not None:
+        raise Denied('missing eligible unknown code writer operation')
+    data,cache,proof=read_stopped_code_rejection(client,row[0],op)
+    if (proof['review_id'],proof['input_sha256'],proof['suite_sha256'],proof['actual_sha256'],proof['cache_sha256'])!=(sub['review_id'],sub['proposal_input'],sub['source'],sha(data),sha(cache)):
+        raise Denied('rejected code identity mismatch')
+    body={'store':sub['store'],'effect':sub['effect'],'operation':op,'submission':digest(sub),'receiver_instance':receiver.instance,
+          'outcome':'OBSERVED_REJECTED','proposal':proof,'evidence':digest({'operation':op,'submission':sub,'proposal':proof,'outcome':'OBSERVED_REJECTED'})}
+    env={'signer':receiver.receiver,'kind':'repo-code-rejected-receipt','body':body}
+    receipt={**env,'signature':receiver.key.sign(canonical({'version':VERSION,**env}).encode()).hex()}
+    with sqlite3.connect(receiver.filename) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS rejected_code_artifacts(operation TEXT PRIMARY KEY,submission TEXT NOT NULL,data BLOB NOT NULL,cache BLOB NOT NULL,receipt TEXT NOT NULL)')
+        prior=db.execute('SELECT submission,data,cache,receipt FROM rejected_code_artifacts WHERE operation=?',(op,)).fetchone()
+        if prior is not None:
+            if prior!=(canonical(sub),data,cache,canonical(receipt)):raise Denied('conflicting negative code evidence')
+            return receipt
+        changed=db.execute("UPDATE timon_attempts SET state='REJECTED' WHERE operation=? AND mission=? AND state='UNKNOWN'",(op,row[0])).rowcount
+        if changed!=1:raise Denied('rejected code writer state changed')
+        db.execute('INSERT INTO rejected_code_artifacts VALUES(?,?,?,?,?)',(op,canonical(sub),data,cache,canonical(receipt)))
+    return receipt
+
+
+def independently_observe_code_rejection(kernel,receiver_db,sub,receipt,client):
+    import sqlite3
+    from pathlib import Path
+    signer,body,signed=kernel._signed(receipt,'receiver','repo-code-rejected-receipt')
+    if signer!=sub['receiver'] or body['operation']!=sub['operation']:raise Denied('wrong rejected code receiver evidence')
+    data,cache,proof=read_stopped_code_rejection(client,body['proposal']['mission'],sub['operation'])
+    with sqlite3.connect(Path(receiver_db).as_uri()+'?mode=ro',uri=True) as db:
+        row=db.execute('SELECT submission,data,cache,receipt FROM rejected_code_artifacts WHERE operation=?',(sub['operation'],)).fetchone()
+    if row!=(canonical(sub),data,cache,canonical(signed)) or body['proposal']!=proof or sha(data)!=proof['actual_sha256'] or sha(cache)!=proof['cache_sha256']:
+        raise Denied('independent rejected code artifact evidence mismatch')
+    return {'effect':sub['effect'],'rejection':signed,'actual_sha256':sha(data),'result':'FAIL'}

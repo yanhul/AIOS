@@ -113,6 +113,7 @@ def test_pinned_suite_and_single_attempt(pilot):
     _,h,_,plan,c,*_=pilot
     call(h,'owner','repo-review-plan',plan)
     with pytest.raises(Denied,match='pinned acceptance suite'):call(h,'owner','contract',{**c,'source':'a'*64})
+    with pytest.raises(Denied,match='original public defect input'):call(h,'owner','contract',{**c,'proposal_input':'a'*64})
     call(h,'owner','contract',c)
     with pytest.raises(Denied,match='one writer contract'):call(h,'owner','contract',{**c,'expires':169})
 
@@ -121,3 +122,40 @@ def test_revocation_blocks_code_launch(pilot):
     _,effect,sub=register(pilot);h.revoke('permit','repo-p');fake=Fake(plan,before,after)
     with pytest.raises(Denied):receiver.run(h.sign('broker','receiver-send',{'effect':effect,'operation':sub['operation']}),sub,fake)
     assert fake.launches==0
+
+
+def test_code_quarantine_rejection_is_terminal_fail_not_success(pilot,monkeypatch,tmp_path):
+    from core import vnext_timon_code as module
+    from core.vnext_timon_code import reconcile_code_rejected,independently_observe_code_rejection
+    repo,h,receiver,plan,c,before,after,*_=pilot
+    _,effect,sub=register(pilot)
+    class Rejected(Fake):
+        def observe(self,*_):raise Denied('unexpected files or Git metadata changes')
+    f=Rejected(plan,before,after);req=h.sign('broker','receiver-send',{'effect':effect,'operation':sub['operation']})
+    with pytest.raises(Denied):receiver.run(req,sub,f)
+    assert call(h,'broker','unknown',{'effect':effect,'operation':sub['operation']})=='UNKNOWN_AFTER_SEND'
+    cache=b'exact generated cache fixture'
+    proof={'mission':f.mission_id(None),'review_id':sub['review_id'],'source_base_commit':plan['base_commit'],'workspace_base_commit':'b'*40,
+           'input_sha256':sha(before),'suite_sha256':sub['source'],'actual_sha256':sha(after),'cache_sha256':sha(cache),'route':'opencode/deepseek-v4.1-flash-free',
+           'route_digest':'a'*64,'result_digest':'b'*64,'live_result_digest':'c'*64,'total_cost_usd':0,'free_only':True,'turn_complete':True,
+           'turn_proof':'result-before-scoped-stop','git_verification':'source-plus-quarantined-cache','reason':'EXTRA_WORKSPACE_ARTIFACT'}
+    monkeypatch.setattr(module,'read_stopped_code_rejection',lambda *_:(after,cache,proof))
+    receipt=reconcile_code_rejected(receiver,sub,f)
+    d=independently_observe_code_rejection(h.kernel,receiver.filename,sub,receipt,f)
+    with monkeypatch.context() as m:
+        m.setattr(module,'read_stopped_code_rejection',lambda *_:(after,b'tampered cache',proof))
+        with pytest.raises(Denied,match='independent rejected code artifact'):independently_observe_code_rejection(h.kernel,receiver.filename,sub,receipt,f)
+    assert h.sql("select count(*) from events where kind='TERMINAL'")[0][0]==0
+    with pytest.raises(Denied,match='negative review cannot pass'):call(h,'oracle','repo-writer-rejection',{**d,'result':'PASS'})
+    with pytest.raises(Denied):h.kernel.receive_cooperative(receipt)
+    assert call(h,'oracle','repo-writer-rejection',d)=='FAIL'
+    assert call(h,'oracle','repo-writer-rejection',d)=='FAIL'
+    assert h.sql("select count(*) from events where kind='UNKNOWN_AFTER_SEND'")[0][0]==1
+    assert h.sql("select count(*) from events where kind='REPO_WRITER_REJECTED'")[0][0]==1
+    status=call(h,'owner','effect-status',{'store':h.ledger.store_id,'effect':effect,'contract':digest(c)})
+    assert status['result']=='FAIL' and status['rejection']=='EXTRA_WORKSPACE_ARTIFACT' and status['cache_sha256']==sha(cache) and status['suite_sha256']==sub['source'] and 'expected_sha256' not in status
+    import sqlite3
+    with sqlite3.connect(receiver.filename) as db:
+        assert db.execute('select count(*) from proposal_artifacts').fetchone()[0]==0
+        assert db.execute('select data,cache from rejected_code_artifacts').fetchone()==(after,cache)
+    assert f.launches==1

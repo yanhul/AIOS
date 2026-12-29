@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AIOS DR-RESET B11 reference request",
+  "title": "AIOS DR-RESET B12 reference request",
   "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes. evidence-read is a signed oracle-only local fixture service view. Repo-review plan and oracle observation are advisory only; no effect or PASS. Repo-review-decision is a signed independent bounded review only, never effect authority.",
   "$defs": {
     "contract": {
@@ -2287,7 +2287,14 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "rejection": {
-          "$ref": "#/$defs/repo-doc-rejected-receiptEnvelope"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/repo-doc-rejected-receiptEnvelope"
+            },
+            {
+              "$ref": "#/$defs/repo-code-rejected-receiptEnvelope"
+            }
+          ]
         },
         "actual_sha256": {
           "type": "string",
@@ -2317,6 +2324,166 @@
         },
         "body": {
           "$ref": "#/$defs/repo-writer-rejection"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "repo-code-rejected-receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "effect",
+        "operation",
+        "submission",
+        "receiver_instance",
+        "evidence",
+        "outcome",
+        "proposal"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "operation": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "submission": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receiver_instance": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "evidence": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "outcome": {
+          "const": "OBSERVED_REJECTED"
+        },
+        "proposal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mission",
+            "review_id",
+            "source_base_commit",
+            "workspace_base_commit",
+            "input_sha256",
+            "suite_sha256",
+            "actual_sha256",
+            "route",
+            "route_digest",
+            "result_digest",
+            "live_result_digest",
+            "total_cost_usd",
+            "free_only",
+            "turn_complete",
+            "turn_proof",
+            "git_verification",
+            "reason",
+            "cache_sha256"
+          ],
+          "properties": {
+            "mission": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+            },
+            "review_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "source_base_commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "workspace_base_commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "input_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "actual_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "route": {
+              "const": "opencode/deepseek-v4.1-flash-free"
+            },
+            "route_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "result_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "live_result_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "total_cost_usd": {
+              "const": 0
+            },
+            "free_only": {
+              "const": true
+            },
+            "turn_complete": {
+              "const": true
+            },
+            "turn_proof": {
+              "const": "result-before-scoped-stop"
+            },
+            "git_verification": {
+              "const": "source-plus-quarantined-cache"
+            },
+            "reason": {
+              "const": "EXTRA_WORKSPACE_ARTIFACT"
+            },
+            "suite_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "cache_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "repo-code-rejected-receiptEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "repo-code-rejected-receipt"
+        },
+        "body": {
+          "$ref": "#/$defs/repo-code-rejected-receipt"
         },
         "signature": {
           "type": "string",
