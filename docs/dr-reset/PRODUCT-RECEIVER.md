@@ -117,3 +117,34 @@ transaction only, not authority to run arbitrary programs or network
 providers; external provider acceptance and cancellation still require
 a separate contract. Do not mix older processes that do not use these
 locks with a transferred-fence store.
+
+### Opt-in public Timon local launch (source checkout only)
+
+The separate receiver can use `python -m scripts.dr_reset_timon_receiver` with
+an owner-signed exact B13 public writer plan, a graph-bound submission, and an
+already retained authenticated broker handoff. Kernel and receiver configuration
+must pin the same `public_timon_review` plan digest; absent configuration denies
+both start and observation requests. The reference bundle does not contain this
+new entrypoint. Provision the existing pinned strict-free Timon installation and
+a fresh approved workspace independently. Do not install or start it from a
+model-proposed command. The receiver credentials and receipt DB are outside the
+workspace, and the source file is anonymously checked against the pinned public
+GitHub commit before sending its bytes.
+
+A single durable local attempt precedes all preparation; after one W reservation,
+both transferred locks are retained through the exact CLI Popen, with close_fds
+and an expiry check. The signed watch request tests the exact graph, handoff,
+permit, issuer and reservation; on loss of authority the receiver interrupts
+local polling and requests scoped agent stop. Only a verified matching zero-cost
+complete turn and checked source-projection artifact can become a retained
+proposal receipt. The independent oracle remains required; no publication or
+execution authority follows from the receipt. Lost ACK requires historical
+reconciliation, never a second spawn.
+
+**HOLD for a live production provider:** this fence covers local CLI creation,
+not Timon's asynchronous backend launch, restart/resume paths, or remote model
+acceptance. Timon 0a18594 invokes `host.spawn` after awaited route/preflight
+operations in `agent.ts` 2890–2906; a local CLI's return or stop is not proof
+that the backend never ran. The exact daemon launch point and restart paths
+require independent one-shot admission, and remote cancellation is unconfirmed.
+There is no automatic owner approval, model call, or production unlock here.

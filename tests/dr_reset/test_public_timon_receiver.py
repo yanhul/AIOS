@@ -1,0 +1,191 @@
+"""Exact public proposal socket admission and STOP; no network model calls."""
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import pytest
+from core.vnext_authority import Denied,digest
+from core.vnext_fence import transaction_lock
+from core.vnext_ipc import recv_frame,send_frame,recv_fence_fds
+from core.vnext_service import KernelService
+from core.vnext_timon_writer import public_writer_graph
+from core.vnext_timon_stage import TimonCLI,SpawnUncertain
+from scripts.dr_reset_timon_receiver import attempt,fenced_start
+from tests.dr_reset.test_public_writer import pilot
+from tests.dr_reset.test_timon_repo import register
+from tests.dr_reset.test_receiver_reconciliation import handoff_env
+from tests.dr_reset.test_repo_review import call
+
+
+@pytest.fixture
+def graph_pilot(pilot):
+    repo,h,receiver,plan,c,*rest=pilot
+    g,c=public_writer_graph(c)
+    call(h,"owner","mission-graph-plan",g)
+    p=(repo,h,receiver,plan,c,*rest)
+    _,effect,sub=register(p)
+    env=handoff_env(h,sub);h.kernel.prepare_receiver_handoff(env)
+    body={"store":h.ledger.store_id,"effect":effect,"operation":sub["operation"],
+          "receiver_instance":receiver.instance,"handoff_proof":digest(env)}
+    return h,sub,body,plan,c
+
+
+def test_exact_profile_and_one_shot_with_graph_stop(graph_pilot):
+    h,sub,b,plan,c=graph_pilot
+    q=h.sign("receiver","receiver-start-public-timon",b)
+    watch=h.sign("receiver","receiver-watch-public-timon",b)
+    with pytest.raises(Denied):
+        with h.kernel.timon_transfer_gate(q,"f"*64):pytest.fail("wrong review")
+    with pytest.raises(Denied):
+        h.kernel.timon_observation_status(watch,digest(plan))
+    with h.kernel.timon_transfer_gate(q,digest(plan)) as (actual,deadline,fds):
+        assert actual==sub and len(fds)==2
+    assert h.kernel.timon_observation_status(watch,digest(plan))["authority"]=="NONE"
+    with pytest.raises(Denied):
+        with h.kernel.timon_transfer_gate(q,digest(plan)):pytest.fail("second start")
+    stop=h.sign("owner","mission-graph-stop",{"store":h.ledger.store_id,"graph":c["graph"]})
+    h.anchor.record_graph_stop(h.ledger.store_id,c["graph"],stop)
+    with pytest.raises(Denied):h.kernel.timon_observation_status(watch,digest(plan))
+
+
+def test_local_counter_cannot_repurpose_grant(graph_pilot):
+    h,_,b,plan,_=graph_pilot
+    with pytest.raises(Denied):
+        with h.kernel.cooperative_transfer_gate(h.sign("receiver","receiver-execute-local",b)):pytest.fail("cross capability")
+
+
+def test_service_disabled_by_default(graph_pilot):
+    h,_,b,plan,_=graph_pilot
+    a,z=socket.socketpair()
+    with a,z:
+        send_frame(a,{"request":h.sign("receiver","receiver-start-public-timon",b)})
+        KernelService(h.kernel,{"receiver":os.getuid()}).handler()(z,None,None)
+        assert recv_frame(a)["ok"] is False
+
+
+def test_real_socket_start_and_no_inherited_fences(graph_pilot,tmp_path,monkeypatch):
+    h,sub,b,plan,_=graph_pilot
+    # The test fixture has a synthetic clock; retain it for authority while
+    # translating only the receiver's wall-clock deadline in this unit test.
+    h.kernel.clock=lambda:h.time
+    monkeypatch.setattr("scripts.dr_reset_timon_receiver.time.time",lambda:h.time)
+    db=tmp_path/"attempts";sqlite3.connect(db).close()
+    attempt(db,sub["operation"],"PREPARING",create=True)
+    a,z=socket.socketpair()
+    service=KernelService(h.kernel,{"receiver":os.getuid()},public_timon_review=digest(plan))
+    t=threading.Thread(target=service.handler(),args=(z,None,None),daemon=True)
+    t.start()
+    monkeypatch.setattr("scripts.dr_reset_timon_receiver.connect",lambda *args:a)
+    class Client:
+        def launch(self,actual):
+            assert actual==sub
+            with sqlite3.connect(db) as d:
+                assert d.execute("SELECT state FROM public_timon_attempts").fetchone()==("LOCAL_START_UNKNOWN",)
+            # Even with application FDs open, a real child does not inherit
+            # them; it can observe only its own descriptors.
+            for path in (h.ledger.filename,h.anchor.filename):
+                with pytest.raises(TimeoutError):
+                    with transaction_lock(path,timeout=.05):pytest.fail("fence absent at Popen")
+            p=subprocess.Popen([sys.executable,"-c","import os;print(os.listdir('/proc/self/fd'))"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,close_fds=True)
+            return p
+    try:
+        proc=fenced_start({"kernel_socket":"unused","kernel_uid":os.getuid(),"witness":"witness"},
+                          "receiver",db,h.keys["receiver"],b,sub,{"witness":os.getuid()},Client())
+        out,err=proc.communicate(timeout=5)
+        assert proc.returncode==0 and out.strip()==b"['0', '1', '2', '3']"
+        t.join(2);assert not t.is_alive()
+        for path in (h.ledger.filename,h.anchor.filename):
+            with transaction_lock(path,timeout=.1):pass
+        assert h.kernel.timon_observation_status(h.sign("receiver","receiver-watch-public-timon",b),digest(plan))["remote_acceptance"]=="UNKNOWN"
+        with pytest.raises(sqlite3.IntegrityError):attempt(db,sub["operation"],"PREPARING",create=True)
+    finally:
+        a.close();z.close()
+
+
+def test_guard_interruption_terminates_only_local_cli(tmp_path):
+    c=TimonCLI(tmp_path/"repo",tmp_path/"state",tmp_path/"ws",tmp_path/"home")
+    c.watch=lambda:(_ for _ in ()).throw(Denied("STOP"))
+    c.launch_started_ms=0
+    p=subprocess.Popen([sys.executable,"-c","import time;time.sleep(60)"],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    with pytest.raises(SpawnUncertain,match="remote acceptance unknown"):c.mission_id(p)
+    assert p.poll() is not None
+
+
+def test_pre_negative_prevents_new_start(graph_pilot):
+    h,sub,b,plan,c=graph_pilot
+    h.revoke(subject=sub["permit"])
+    with pytest.raises(Denied):
+        with h.kernel.timon_transfer_gate(h.sign("receiver","receiver-start-public-timon",b),digest(plan)):
+            pytest.fail("revoked effect reached launch")
+    assert not h.anchor.receiver_reservation(h.ledger.store_id,sub["operation"],"receiver",sub["receiver_instance"],digest(sub))
+
+
+def test_cli_source_only_not_in_reference_bundle():
+    import json
+    from pathlib import Path
+    registry=json.loads((Path(__file__).resolve().parents[2]/"contracts/vnext/ROUTES.json").read_text())
+    assert "scripts/dr_reset_timon_receiver.py" not in registry["reference_bundle_files"]
+
+
+@pytest.mark.parametrize("lose_ack",[False,True])
+def test_product_receiver_persists_exact_artifact_and_no_respawn(graph_pilot,tmp_path,monkeypatch,lose_ack):
+    from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,NoEncryption
+    from core.vnext_authority import canonical
+    from core.vnext_endpoint import ReferenceEndpoint
+    from core.vnext_ipc import IPCError
+    from scripts import dr_reset_receiver as receiver_cli, dr_reset_timon_receiver as product
+    from tests.dr_reset.test_public_writer import BEFORE,A,WriterFake
+    h,sub,b,plan,c=graph_pilot
+    root=tmp_path/"product-receiver";root.mkdir(mode=0o700)
+    db=root/"receiver.sqlite"
+    with sqlite3.connect(h.receiver.filename) as src,sqlite3.connect(db) as dest:src.backup(dest)
+    db.chmod(0o600)
+    identity={"store":h.ledger.store_id,"receiver":"receiver","instance":sub["receiver_instance"],
+              "receiver_key":h.principals["receiver"].key.hex()}
+    env=handoff_env(h,sub)
+    with sqlite3.connect(db) as d:
+        d.execute("CREATE TABLE receiver_identity(schema TEXT PRIMARY KEY,body TEXT NOT NULL)")
+        d.execute("INSERT INTO receiver_identity VALUES(?,?)",(receiver_cli.SCHEMA,canonical(identity)))
+        d.execute("CREATE TABLE handoffs(operation TEXT PRIMARY KEY,submission TEXT,broker TEXT,receiver_read TEXT)")
+        d.execute("INSERT INTO handoffs VALUES(?,?,?,?)",(sub["operation"],canonical(sub),canonical(env),"{}"))
+    key=tmp_path/"key";key.write_text(h.keys["receiver"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()).hex());key.chmod(0o600)
+    uid=os.getuid();uids={n:uid+100+i for i,n in enumerate(h.principals)};uids["receiver"]=uid
+    cfg={"store":h.ledger.store_id,"kernel_socket":"unused","kernel_uid":uid+200,"witness":"witness",
+         "ledger":str(h.path),"anchor_db":str(h.anchor.filename),"public_timon_review":digest(plan),
+         "principals":{n:{"uid":uids[n],"role":p.role,"key":p.key.hex()} for n,p in h.principals.items()}}
+    assert product.retained(cfg,"receiver",root,key,b["effect"],b["operation"],h.sign("owner","repo-review-plan",plan))[3]==sub
+    endpoint=ReferenceEndpoint(h.kernel)
+    calls=[]
+    def request(path,uid,packet):
+        req=packet["request"];calls.append(req["kind"])
+        if req["kind"]=="receiver-watch-public-timon":
+            return {"ok":True,"value":h.kernel.timon_observation_status(req,digest(plan))}
+        result=endpoint.handle(canonical(packet).encode())
+        if req["kind"]=="receipt" and lose_ack:raise IPCError("lost ACK")
+        return {"ok":True,"value":result}
+    monkeypatch.setattr(product,"request",request)
+    monkeypatch.setattr(product,"confirmed_public",lambda *args:None)
+    fake=WriterFake(plan,BEFORE,A)
+    class Process:
+        def poll(self):return 0
+    fake.launch=lambda actual:(setattr(fake,"launches",fake.launches+1) or Process())
+    monkeypatch.setattr(product,"PublicWriterCLI",lambda *args,**kwargs:fake)
+    def start(cfg,receiver,path,key,body,submission,uids,client):
+        with h.kernel.timon_transfer_gate(h.sign(receiver,"receiver-start-public-timon",body),digest(plan)) as (actual,_,fds):
+            product.attempt(path,body["operation"],"LOCAL_START_UNKNOWN")
+            return client.launch(actual)
+    monkeypatch.setattr(product,"fenced_start",start)
+    args=(cfg,"receiver",root,key,b["effect"],b["operation"],h.sign("owner","repo-review-plan",plan))
+    paths=dict(timon_repo=tmp_path,timon_state=tmp_path,workspace=tmp_path,source_git_dir=tmp_path,prompt=b"unused")
+    if lose_ack:
+        with pytest.raises(IPCError):product.run(*args,**paths)
+    else:assert product.run(*args,**paths)["status"]=="PROPOSAL_OBSERVED"
+    with sqlite3.connect(db) as d:
+        assert d.execute("SELECT state FROM public_timon_attempts").fetchone()==("OBSERVED",)
+        assert d.execute("SELECT data FROM proposal_artifacts").fetchone()==(A,)
+    assert h.sql("SELECT state FROM effects WHERE id=?",(b["effect"],))==[("OBSERVED",)]
+    with pytest.raises(Denied):product.run(*args,**paths)
+    assert fake.launches==1 and calls.count("receipt")==1

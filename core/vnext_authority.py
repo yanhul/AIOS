@@ -638,7 +638,7 @@ class Kernel:
                 return {"state":"SUBMITTING","submission":submission}
         raise denial
 
-    def _handoff_context(self,db,effect,operation):
+    def _handoff_context(self,db,effect,operation,*,reserved_expected=False):
         row=db.execute("SELECT * FROM effects WHERE id=?",(effect,)).fetchone()
         if row is None or row["state"]!="SUBMITTING" or row["submission"] is None:
             raise Denied("no active frozen submission; reconcile only")
@@ -651,7 +651,7 @@ class Kernel:
         if self.anchor is None or self.anchor.receiver_identity(self.ledger.store_id,sub["receiver"])!=sub["receiver_instance"]:
             raise Denied("handoff receiver not enrolled")
         reserved=self.anchor.receiver_reservation(self.ledger.store_id,operation,sub["receiver"],sub["receiver_instance"],digest(sub))
-        if type(reserved) is not bool or reserved:
+        if type(reserved) is not bool or reserved is not reserved_expected:
             raise Denied("receiver reservation unavailable or reserved; reconcile only")
         if c["capability"] in REPO_WRITER_CAPABILITIES:
             from core import vnext_repo_review
@@ -779,14 +779,28 @@ class Kernel:
     @contextmanager
     def cooperative_transfer_gate(self,envelope):
         """Local counter only: separate receiver owns both exclusion FDs."""
-        receiver,b,_=self._signed(envelope,"receiver","receiver-execute-local")
+        with self._transfer_gate(envelope,"receiver-execute-local",COOPERATIVE_CAPABILITY) as grant:
+            yield grant
+
+    @contextmanager
+    def timon_transfer_gate(self,envelope,review):
+        """Explicit operator-pinned public proposal. Local CLI start ONLY."""
+        hex_digest(review)
+        with self._transfer_gate(envelope,"receiver-start-public-timon",REPO_PUBLIC_WRITER_CAPABILITY,review) as grant:
+            yield grant
+
+    @contextmanager
+    def _transfer_gate(self,envelope,kind,capability,review=None):
+        receiver,b,_=self._signed(envelope,"receiver",kind)
         exact(b,"store effect operation receiver_instance handoff_proof")
         for v in b.values():hex_digest(v)
         if b["store"]!=self.ledger.store_id or self.anchor is None:raise Denied("receiver execution store")
         with self._transaction(transferable=True) as (db,local_fd):
             sub,c,p=self._handoff_context(db,b["effect"],b["operation"])
-            if (c["capability"],sub["receiver"],sub["receiver_instance"])!=(COOPERATIVE_CAPABILITY,receiver,b["receiver_instance"]):
-                raise Denied("only the exact local cooperative receiver is qualified")
+            if (c["capability"],sub["receiver"],sub["receiver_instance"])!=(capability,receiver,b["receiver_instance"]):
+                raise Denied("only the exact qualified receiver capability is allowed")
+            if review is not None and (sub.get("review_id")!=review or "graph" not in c):
+                raise Denied("public Timon requires pinned review and graph")
             signed=self._retained_handoff(db,sub)
             if signed is None or digest(signed)!=b["handoff_proof"]:raise Denied("receiver execution handoff binding")
             deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
@@ -797,6 +811,24 @@ class Kernel:
                     receiver,sub["receiver_instance"],digest(sub),c.get("graph"),transferable=True) as witness_fd:
                 self.check_receiver_deadline(deadlines[0])
                 yield sub,deadlines[0],(local_fd,witness_fd)
+
+    def timon_observation_status(self,envelope,review):
+        """Read-only permission to continue observing; never a launch grant."""
+        hex_digest(review)
+        receiver,b,_=self._signed(envelope,"receiver","receiver-watch-public-timon")
+        exact(b,"store effect operation receiver_instance handoff_proof")
+        for v in b.values():hex_digest(v)
+        if b["store"]!=self.ledger.store_id or self.anchor is None:raise Denied("wrong observation store")
+        with self._transaction() as db:
+            sub,c,p=self._handoff_context(db,b["effect"],b["operation"],reserved_expected=True)
+            if (sub["receiver"],sub["receiver_instance"],sub["capability"],sub.get("review_id"))!=(
+                    receiver,b["receiver_instance"],REPO_PUBLIC_WRITER_CAPABILITY,review) or "graph" not in c:
+                raise Denied("public Timon observation binding")
+            signed=self._retained_handoff(db,sub)
+            if signed is None or digest(signed)!=b["handoff_proof"]:raise Denied("observation handoff binding")
+            denial=self._active(db,c,p,persist=False)
+            if denial is not None:raise denial
+            return {**b,"status":"OBSERVATION_ACTIVE","authority":"NONE","remote_acceptance":"UNKNOWN"}
 
     def check_receiver_deadline(self,deadline):
         integer(deadline)

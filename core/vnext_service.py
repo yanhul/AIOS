@@ -50,7 +50,9 @@ def denial_reason(message):
 
 
 class KernelService:
-    def __init__(self,kernel,uids):
+    def __init__(self,kernel,uids,*,public_timon_review=None):
+        if public_timon_review is not None:hex_digest(public_timon_review)
+        self.public_timon_review=public_timon_review
         self.kernel=kernel
         self.uids=dict(uids)
 
@@ -73,7 +75,14 @@ class KernelService:
                         exact(raw,"request")
                         service.execute_local(s,raw["request"])
                         return
-                    if raw["request"].get("kind")=="evidence-read":
+                    if raw["request"].get("kind") in ("receiver-start-public-timon","receiver-watch-public-timon"):
+                        exact(raw,"request")
+                        if service.public_timon_review is None:raise Denied("public Timon profile disabled")
+                        if raw["request"]["kind"]=="receiver-start-public-timon":
+                            service.start_public_timon(s,raw["request"])
+                            return
+                        result=service.kernel.timon_observation_status(raw["request"],service.public_timon_review)
+                    elif raw["request"].get("kind")=="evidence-read":
                         exact(raw,"request")
                         result=service.evidence(raw["request"])
                     else:
@@ -106,6 +115,16 @@ class KernelService:
         # and may be explicitly reconciled if this acknowledgement is lost.
         result=self.kernel.receive_cooperative(finish["receipt"])
         send_frame(s,{"ok":True,"value":result})
+
+    def start_public_timon(self,s,envelope):
+        """Fence the local CLI start, not Internet acceptance or cancellation."""
+        with self.kernel.timon_transfer_gate(envelope,self.public_timon_review) as (sub,deadline,fds):
+            send_frame(s,{"ok":True,"value":{"status":"PUBLIC_TIMON_LOCAL_START_FENCED","submission":sub,
+                       "deadline":deadline,"authority":"LOCAL_START_ONLY","remote_acceptance":"UNKNOWN"}})
+            send_fence_fds(s,fds)
+            finish=recv_frame(s);exact(finish,"finish")
+            if finish["finish"]!="release":raise Denied("invalid local fence release")
+        send_frame(s,{"ok":True,"value":{"status":"LOCAL_FENCE_RELEASED","authority":"NONE","remote_acceptance":"UNKNOWN"}})
 
     def evidence(self,envelope):
         """Read-only signed oracle view of the actual local counter fixture."""
@@ -168,7 +187,7 @@ def serve_kernel(cfg):
     ledger=Ledger(Path(cfg["ledger"]))
     if ledger.store_id!=cfg["store"]:raise Denied("wrong provisioned store")
     kernel=Kernel(ledger,principals,anchor.checkpoint,anchor=anchor)
-    KernelService(kernel,uids).serve(cfg["kernel_socket"])
+    KernelService(kernel,uids,public_timon_review=cfg.get("public_timon_review")).serve(cfg["kernel_socket"])
 
 
 def request(path,server_uid,value):

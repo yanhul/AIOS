@@ -226,7 +226,7 @@ class TimonCLI:
         self.launch_started_ms=int(time.time()*1000)
         return subprocess.Popen([str(self.cli),"spawn",self.agent,"Perform the exact one-file correction now.",
             "--preamble","minimal","--idempotency-key",sub["operation"],"--backend","opencode","--model",MODEL],
-            env=self.env,cwd=self.workspace,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            env=self.env,cwd=self.workspace,stdout=subprocess.PIPE,stderr=subprocess.PIPE,close_fds=True)
 
     def _correlate_read_only(self):
         # The unique staging agent is created anew for the operation. Never
@@ -240,10 +240,26 @@ class TimonCLI:
         return rows[0][0] if len(rows)==1 and MISSION.fullmatch(rows[0][0]) else None
 
     def mission_id(self,proc):
-        try: out,err=proc.communicate(timeout=30)
+        watch=getattr(self,"watch",None)
+        try:
+            if watch is None:out,err=proc.communicate(timeout=30)
+            else:
+                end=time.monotonic()+30
+                while True:
+                    watch()
+                    remaining=end-time.monotonic()
+                    if remaining<=0:raise subprocess.TimeoutExpired(proc.args,30)
+                    try:out,err=proc.communicate(timeout=min(2,remaining));break
+                    except subprocess.TimeoutExpired:continue
+                watch()
         except subprocess.TimeoutExpired as exc:
             proc.kill();out,err=proc.communicate()
             raise SpawnUncertain("spawn response unknown; stderr_sha="+hash_bytes(err),
+                                 self._correlate_read_only()) from exc
+        except BaseException as exc:
+            if proc.poll() is None:proc.kill()
+            proc.communicate()
+            raise SpawnUncertain("local spawn observation interrupted; remote acceptance unknown",
                                  self._correlate_read_only()) from exc
         if proc.returncode!=0:
             # Keep a typed diagnostic without exposing transcript, headers,
@@ -266,7 +282,19 @@ class TimonCLI:
 
     def _observe_turn(self,mission):
         # Actual CLI polls ?view=status; its one full result remains local only.
-        res=self._run([self.cli,"wait",mission,"--timeout=120","--json"],timeout=145,allow_fail=True)
+        watch=getattr(self,"watch",None)
+        if watch is None:
+            res=self._run([self.cli,"wait",mission,"--timeout=120","--json"],timeout=145,allow_fail=True)
+        else:
+            end=time.monotonic()+120
+            while True:
+                watch()
+                remaining=end-time.monotonic()
+                if remaining<=0:raise Denied("poll timeout; observe existing mission, never respawn")
+                window=max(1,min(5,int(remaining)))
+                res=self._run([self.cli,"wait",mission,"--timeout="+str(window),"--json"],timeout=window+10,allow_fail=True)
+                watch()
+                if res.returncode!=3:break
         if res.returncode==3:
             raise Denied("poll timeout; observe existing mission, never respawn")
         if res.returncode:
