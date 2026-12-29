@@ -4,6 +4,7 @@ Peer UID is checked with SO_PEERCRED; application signatures are still
 required by the authority endpoint. No TCP listener, no arbitrary commands.
 """
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -41,7 +42,11 @@ def _read(sock,n):
 def recv_frame(sock):
     n=struct.unpack("!I",_read(sock,4))[0]
     if not 0<n<=MAX_FRAME:raise IPCError("frame bound")
-    try:return json.loads(_read(sock,n).decode(),object_pairs_hook=_object,parse_constant=_nonfinite)
+    def _float(text):
+        value=float(text)
+        if not math.isfinite(value):raise IPCError("nonfinite JSON")
+        return value
+    try:return json.loads(_read(sock,n).decode(),object_pairs_hook=_object,parse_constant=_nonfinite,parse_float=_float)
     except (UnicodeError,ValueError,RecursionError) as exc:raise IPCError("invalid JSON frame") from exc
 
 
