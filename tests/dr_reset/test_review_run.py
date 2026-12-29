@@ -100,6 +100,8 @@ def actual_driver(fixture,tmp_path,monkeypatch):
     def verify(cfg,packet,opts,*,admission):
         runs.append(admission)
         assert opts.root.is_dir() and list(opts.root.iterdir())==[]
+        assert opts.git_dir==opts.root.parent/"git-copy"/".git"
+        assert capture(opts.git_dir,p,args.candidate)==obs
         assert packet["observation"]["body"]==obs
         return h.sign("oracle","repo-review-decision",{**d,"run_admission":admission})
     monkeypatch.setattr(driver,"sign_review",verify)
@@ -120,7 +122,7 @@ def test_operational_review_one_run_and_retained_decision(actual_driver,tmp_path
     assert rc==0 and result["status"]=="REVIEW_PASS_ONLY"
     assert calls==["repo-review-observation","repo-review-run-admit","repo-review-decision"] and len(runs)==1
     assert status(h,p)["proof"]==result["decision_proof"]
-    assert {"intent.json","observation.json","observed.json","admission-request.json","admitted.json","decision.json","summary.json","oracle-run"}=={f.name for f in root.iterdir()}
+    assert {"intent.json","observation.json","observed.json","admission-request.json","admitted.json","decision.json","summary.json","oracle-run","git-copy"}=={f.name for f in root.iterdir()}
     assert all((f.stat().st_mode&0o777)==0o600 for f in root.iterdir() if f.is_file())
     with pytest.raises(Denied):driver.once(cfg,root,owner,args)
     rc,res=driver.once(cfg,fresh(tmp_path,"new-root"),owner,args)
@@ -201,3 +203,32 @@ def test_blocked_namespace_preflight_does_not_consume_admission(actual_driver,tm
         driver.once(cfg,root,owner,args)
     assert not calls and not runs and not list(root.iterdir())
     assert status(h,p)['status']=='AWAITING_OBSERVATION'
+
+
+def test_private_copy_does_not_write_original_or_import_config(actual_driver,tmp_path,monkeypatch):
+    import subprocess
+    h,p,owner,args,cfg,calls,runs,_=actual_driver
+    original=args.git_dir
+    before={str(f.relative_to(original)):f.read_bytes() for f in original.rglob("*") if f.is_file()}
+    root=fresh(tmp_path,"copy-proof")
+    observation=capture(original,p,args.candidate)
+    dest=driver.private_git_copy(original,p,observation,root)
+    assert dest!=original and capture(dest,p,args.candidate)==observation
+    subprocess.run(["/usr/bin/git","--git-dir="+str(dest),"hash-object","-w","--stdin"],
+                   input=b"private verification object",capture_output=True,check=True)
+    after={str(f.relative_to(original)):f.read_bytes() for f in original.rglob("*") if f.is_file()}
+    assert before==after and not (dest/"objects/info/alternates").exists()
+    assert "remote " not in (dest/"config").read_text()
+    assert not list((dest/"hooks").glob("*")) if (dest/"hooks").exists() else True
+
+
+def test_verifier_runtime_exception_retains_hold_after_admission(actual_driver,tmp_path,monkeypatch):
+    h,p,owner,args,cfg,calls,runs,_=actual_driver
+    def fail(*a,**kw):raise RuntimeError("could not hash files")
+    monkeypatch.setattr(driver,"sign_review",fail)
+    root=fresh(tmp_path,"verifier-error")
+    rc,result=driver.once(cfg,root,owner,args)
+    assert rc==2 and result["status"]=="HOLD" and result["phase"]=="VERIFIER_RUNNING" and result["retry"] is False
+    assert json.loads((root/"summary.json").read_text())==result
+    assert status(h,p)["status"]=="REVIEW_RUN_ADMITTED" and status(h,p)["verification"]=="UNKNOWN"
+    assert calls==["repo-review-observation","repo-review-run-admit"] and not (root/"decision.json").exists()

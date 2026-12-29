@@ -12,10 +12,12 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import sqlite3
 import subprocess
 import sys
 import sysconfig
 import time
+import zlib
 from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -24,6 +26,7 @@ from core.vnext_authority import VERSION,Denied,canonical,digest,hex_digest
 from core.vnext_anchor import AnchorDenied
 from core.vnext_ipc import MAX_FRAME,IPCError,_object,_nonfinite
 from core.vnext_repo_review import validate_plan,validate_observation,oid
+from core.vnext_git_capture import Capture,capture
 from core.vnext_repo_decision import ORACLE_RUN_MODE,MAX_SUITE,suite_cases,validate_decision
 from core.vnext_service import load_config,registry,request
 from core.vnext_witness_ipc import verify_envelope
@@ -120,6 +123,37 @@ def runtime_preflight():
         raise Denied('review runtime namespace capability unavailable; no admission consumed') from exc
 
 
+def private_git_copy(original,plan,observation,root):
+    """Build a private writable Git object store from verified exact objects.
+
+    Orchestra uses hash-object -w during snapshot verification. Never give
+    it a writable original repository, copied hooks/config or alternates.
+    The two pinned commits and their complete trees are sufficient for the
+    bounded review; no remote, checkout, filter, credential or parent fetch.
+    """
+    reader=Capture(original)
+    base_tree,_=reader.commit(plan["base_commit"])
+    tree,parents=reader.commit(observation["candidate_commit"])
+    if (base_tree,tree,parents)!=(plan["base_tree"],observation["candidate_tree"],[plan["base_commit"]]):
+        raise Denied("review copy exact candidate identity mismatch")
+    reader.inventory(base_tree);reader.inventory(tree)
+    work=root/"git-copy";work.mkdir(mode=0o700)
+    subprocess.run(["/usr/bin/git","init","--quiet","--object-format=sha1","--template=",
+                    "--initial-branch=review",str(work)],check=True,timeout=20,stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                   env={"PATH":"/usr/bin:/bin","HOME":str(root),"GIT_CONFIG_NOSYSTEM":"1",
+                        "GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"},cwd="/")
+    target=work/".git";objects=target/"objects"
+    for oid_value,(kind,raw) in reader.cache.items():
+        directory=objects/oid_value[:2];directory.mkdir(mode=0o700,exist_ok=True)
+        data=(kind+" "+str(len(raw))+"\0").encode()+raw
+        fd=os.open(directory/oid_value[2:],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"wb") as f:f.write(zlib.compress(data))
+    if capture(target,plan,observation["candidate_commit"])!=observation:
+        raise Denied("private Git review copy differs from signed observation")
+    return target
+
+
 def once(cfg,root,owner,args):
     root=private_root(root)
     principals,_=registry(cfg)
@@ -150,6 +184,8 @@ def once(cfg,root,owner,args):
         obs=sign_observation(cfg,owner,args.git_dir,args.candidate,args.oracle_key)
         if obs["signer"]!=plan["oracle"]:raise Denied("wrong observation signer")
         durable(root,"observation.json",obs)
+        phase="COPY_PREPARING"
+        private_git=private_git_copy(args.git_dir,plan,obs["body"],root)
         phase="OBSERVATION_SUBMITTING"
         observed=send(obs,{"review_id":pid,"oracle":plan["oracle"],"observation":obs["body"],
                            "proof":digest(obs),"status":"OBSERVED_REVIEW_ONLY","verification":"NOT_RUN","authority":"NONE"})
@@ -162,7 +198,7 @@ def once(cfg,root,owner,args):
         durable(root,"admitted.json",ack)
         phase="VERIFIER_RUNNING"
         oracle_root=root/"oracle-run";oracle_root.mkdir(mode=0o700)
-        opts=SimpleNamespace(oracle_key=args.oracle_key,git_dir=args.git_dir,orchestra_git_dir=args.orchestra_git_dir,
+        opts=SimpleNamespace(oracle_key=args.oracle_key,git_dir=private_git,orchestra_git_dir=args.orchestra_git_dir,
                              deps=args.deps,suite=args.suite,root=oracle_root)
         decision=sign_review(cfg,{"plan":owner,"observation":obs},opts,admission=ack["admission"])
         if decision["signer"]!=plan["oracle"] or decision["body"].get("run_admission")!=ack["admission"]:
@@ -184,6 +220,12 @@ def once(cfg,root,owner,args):
     except (Denied,AnchorDenied,ValueError,TypeError,KeyError,RecursionError,ImportError) as exc:
         summary={"ok":False,"status":"HOLD","phase":phase,"review_id":pid,"run":nonce,
                  "authority":"NONE","retry":False,"reason":str(exc)[:160] if isinstance(exc,Denied) else type(exc).__name__}
+        code=2
+    except (RuntimeError,subprocess.SubprocessError,sqlite3.Error) as exc:
+        # A pinned verifier may fail after the one-shot admission is durable.
+        # Retain the phase and error class; never imply that it can be retried.
+        summary={"ok":False,"status":"HOLD","phase":phase,"review_id":pid,"run":nonce,
+                 "authority":"NONE","retry":False,"reason":"verifier/runtime exception "+type(exc).__name__}
         code=2
     durable(root,"summary.json",summary)
     return code,summary

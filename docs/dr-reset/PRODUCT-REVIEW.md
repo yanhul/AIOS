@@ -30,8 +30,12 @@ environment; do not fall back to unsandboxed execution. Preflight is not a
 guarantee that a later sandbox run will succeed.
 
 The oracle verifies its configured peer identity and key, pins immutable
-inputs, retains an intent, signs real Git observation and verifies the
-kernel's exact response. It obtains a one-shot signed admission recording
+inputs, retains an intent and signs real Git observation. Before admission,
+it materializes the two exact verified Git commits and complete trees into a
+fresh private writable object store (no original writes, config, hooks,
+alternates or remote). Orchestra needs to write hash objects while checking
+the read-only candidate snapshot. The original repository stays untouched.
+It verifies the kernel's exact response. It obtains a one-shot signed admission recording
 the plan, observation proof and local run nonce in the anchored ledger.
 One plan cannot obtain two admissions, even with a different local root
 or process restart. The request, acknowledgment and signed decision are
@@ -45,7 +49,8 @@ The owner checks `aios review status`; if the independent oracle has
 already retained the exact signed decision, it may explicitly submit that
 decision with `aios review reconcile-decision` (no second test execution).
 If admission was consumed but evidence was unavailable, the plan remains
-blocked, not re-admitted. No provider call, publishing, trading or
+blocked, not re-admitted. Verifier/runtime exceptions retain a HOLD summary
+with the exact phase and no retry grant. No provider call, publishing, trading or
 production authority is introduced. This is the actual review workflow
 migration; arbitrary external worker execution and deployment qualification
 are separate gates.
