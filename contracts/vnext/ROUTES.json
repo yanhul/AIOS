@@ -172,6 +172,9 @@
     "scripts/dr_reset_timon_writer_reconcile.py",
     "core/vnext_environment.py",
     "scripts/dr_reset_environment.py",
-    "docs/dr-reset/B24-ENVIRONMENT-ADAPTER.md"
+    "docs/dr-reset/B24-ENVIRONMENT-ADAPTER.md",
+    "core/vnext_environment_transport.py",
+    "scripts/dr_reset_environment_exchange.py",
+    "docs/dr-reset/B25-SSH-TRANSPORT.md"
   ]
 }

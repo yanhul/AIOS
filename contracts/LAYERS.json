@@ -82,7 +82,8 @@
       "core.vnext_timon_repo",
       "core.vnext_timon_code",
       "core.vnext_timon_writer",
-      "core.vnext_environment"
+      "core.vnext_environment",
+      "core.vnext_environment_transport"
     ],
     "X": [
       "core",
