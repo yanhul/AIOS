@@ -164,7 +164,7 @@ class Kernel:
         return signer, json.loads(encoded)["body"], {"signer": signer, "kind": kind, "body": json.loads(encoded)["body"], "signature": signature}
 
     @contextmanager
-    def _transaction(self, *, negative=False, admissions=None):
+    def _transaction(self, *, negative=False, admissions=None, transferable=False):
         """L6 reserves an independent head and fences the actual L5 commit.
 
         Lock order: local ledger -> independent anchor. Direct trusted negatives
@@ -178,7 +178,9 @@ class Kernel:
         admissions = [] if admissions is None else admissions
         try:
             with ExitStack() as fences:
-                with self.ledger.transaction() as db:
+                cm=self.ledger.transaction(transferable=True) if transferable else self.ledger.transaction()
+                with cm as resource:
+                    db,local_fd=resource if transferable else (resource,None)
                     if anchored:
                         pre = self.ledger.state_digest(db)
                         try:
@@ -188,7 +190,7 @@ class Kernel:
                                 raise Denied("independent anchor unavailable or divergent") from exc
                             anchored = False
                         seq = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
-                    yield db
+                    yield (db,local_fd) if transferable else db
                     if anchored:
                         candidate = self.ledger.state_digest(db)
                         if candidate != pre:
@@ -773,6 +775,28 @@ class Kernel:
                 raise denial
         except (AnchorDenied,OSError) as exc:
             raise Denied("receiver fence unavailable or revoked") from exc
+
+    @contextmanager
+    def cooperative_transfer_gate(self,envelope):
+        """Local counter only: separate receiver owns both exclusion FDs."""
+        receiver,b,_=self._signed(envelope,"receiver","receiver-execute-local")
+        exact(b,"store effect operation receiver_instance handoff_proof")
+        for v in b.values():hex_digest(v)
+        if b["store"]!=self.ledger.store_id or self.anchor is None:raise Denied("receiver execution store")
+        with self._transaction(transferable=True) as (db,local_fd):
+            sub,c,p=self._handoff_context(db,b["effect"],b["operation"])
+            if (c["capability"],sub["receiver"],sub["receiver_instance"])!=(COOPERATIVE_CAPABILITY,receiver,b["receiver_instance"]):
+                raise Denied("only the exact local cooperative receiver is qualified")
+            signed=self._retained_handoff(db,sub)
+            if signed is None or digest(signed)!=b["handoff_proof"]:raise Denied("receiver execution handoff binding")
+            deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
+            if denial is not None:raise denial
+            head=self.ledger.state_digest(db)
+            self.anchor.reserve_receiver(self.ledger.store_id,sub["operation"],receiver,sub["receiver_instance"],digest(sub))
+            with self.anchor.receiver_fence(self.ledger.store_id,head,c["issuer"],p["id"],sub["operation"],
+                    receiver,sub["receiver_instance"],digest(sub),c.get("graph"),transferable=True) as witness_fd:
+                self.check_receiver_deadline(deadlines[0])
+                yield sub,deadlines[0],(local_fd,witness_fd)
 
     def check_receiver_deadline(self,deadline):
         integer(deadline)

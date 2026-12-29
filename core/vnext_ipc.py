@@ -4,6 +4,7 @@ Peer UID is checked with SO_PEERCRED; application signatures are still
 required by the authority endpoint. No TCP listener, no arbitrary commands.
 """
 import json
+import array
 import math
 import os
 from pathlib import Path
@@ -82,6 +83,35 @@ def send_frame(sock,value):
     raw=json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode()
     if not 0<len(raw)<=MAX_FRAME:raise IPCError("frame bound")
     sock.sendall(struct.pack("!I",len(raw))+raw)
+
+
+def send_fence_fds(sock,fds):
+    if not 1<=len(fds)<=2:raise IPCError("invalid fence descriptor count")
+    payload=array.array("i",fds).tobytes()
+    if sock.sendmsg([b"F"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,payload)])!=1:
+        raise IPCError("fence descriptor transfer failed")
+
+
+def recv_fence_fds(sock,count):
+    if count not in (1,2):raise IPCError("invalid fence descriptor count")
+    fds=[]
+    try:
+        size=array.array("i").itemsize
+        data,ancillary,flags,_=sock.recvmsg(1,socket.CMSG_SPACE(2*size),socket.MSG_CMSG_CLOEXEC)
+        malformed=False
+        for level,kind,raw in ancillary:
+            if level!=socket.SOL_SOCKET or kind!=socket.SCM_RIGHTS:
+                malformed=True;continue
+            if len(raw)%size:malformed=True
+            values=array.array("i");values.frombytes(raw[:len(raw)-len(raw)%size]);fds.extend(values)
+        if malformed or data!=b"F" or flags&(socket.MSG_CTRUNC|socket.MSG_TRUNC) or len(fds)!=count:
+            raise IPCError("incomplete fence descriptor transfer")
+        for fd in fds:
+            if os.get_inheritable(fd):raise IPCError("inheritable fence descriptor")
+        return tuple(fds)
+    except BaseException:
+        for fd in fds:os.close(fd)
+        raise
 
 
 def peer_uid(sock):

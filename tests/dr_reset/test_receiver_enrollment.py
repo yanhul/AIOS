@@ -79,9 +79,14 @@ def test_corrupt_or_raw_only_witness_enrollment_fails_closed(env):
 def test_lost_ack_status_recovery_no_reregistration(env,monkeypatch):
     cfg,_,_,uids,root,key_path,d,endorse,w,_=env
     packet={"descriptor":d,"owner":endorse(d)}
+    actual_uid=os.getuid
     def request_local(cfg,op,args):
-        if op=="receiver-status":return w._receiver_status(args[0],uids["receiver"])
-        return w._enroll(args[0],args[1],uids["owner"])
+        # Simulated RPC changes the peer credential, not the W process UID.
+        # In this same-process fixture restore actual filesystem identity.
+        with monkeypatch.context() as server:
+            server.setattr(receiver.os,"getuid",actual_uid)
+            if op=="receiver-status":return w._receiver_status(args[0],uids["receiver"])
+            return w._enroll(args[0],args[1],uids["owner"])
     monkeypatch.setattr(receiver,"_wrequest",request_local)
     assert receiver.check(cfg,"receiver",root,key_path)["status"]=="NOT_ENROLLED"
     with monkeypatch.context() as mp:

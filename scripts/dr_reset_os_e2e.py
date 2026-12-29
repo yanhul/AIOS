@@ -253,7 +253,7 @@ def main():
         descriptor=json.loads(run("receiver",rcode,"receiver","init",*rargs))
         rbody=descriptor["body"];assert rbody["receiver"]=="receiver" and rbody["store"]==store and rbody["receiver_key"]==keys["receiver"]["key"]
         assert json.loads(run("receiver",rcode,"receiver","describe",*rargs))==descriptor
-        # Provision the eighth (and final allowed) exact W grant before the
+        # Provision exact receiver grants before the
         # services start. It only permits a modeled SUBMITTING transition;
         # no receiver reservation or execution is requested.
         rc={**contracts[0],"mission":"receiver-enrolled","node":"receiver-node","capability":COOPERATIVE_CAPABILITY,
@@ -263,6 +263,13 @@ def main():
         rg_id=digest(rg);rc.update(graph=rg_id,graph_node="receiver")
         rp=dict(id="receiver-recovery",contract=digest(rc),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
         grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=rp["id"],permit_digest=digest(rp),expires=now+270)))
+        rc2={**rc,"mission":"receiver-local-effect","node":"receiver-local-node","source":"d"*64}
+        rc2.pop("graph");rc2.pop("graph_node")
+        rg2={**rg,"name":"receiver-local-effect","nodes":[{"id":"local","template_sha256":template(rc2),"deps":[]}]}
+        rg2_id=digest(rg2);rc2.update(graph=rg2_id,graph_node="local")
+        rp2=dict(id="receiver-local-effect",contract=digest(rc2),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
+        grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=rp2["id"],permit_digest=digest(rp2),expires=now+270)))
+        assert len(grants)==9
         cfg=json.loads(config.read_text());cfg["grant"]=grants;config.write_text(json.dumps(cfg))
         run("witness","import sys;from core.vnext_service import witness_init,load_config;witness_init(load_config(sys.argv[1]))",config)
         start("witness");start("kernel")
@@ -337,6 +344,30 @@ def main():
         no(ask("receiver",{"request":fake_receipt}))
         assert ok(ask("receiver",{"request":query}))==status and actual_count()==0
         checks.append("RECEIVER_RECONCILIATION: actual broker SUBMITTING and separate receiver UID signed status, witness reservation absent, missing receipt HOLD, unreserved signed receipt and wrong peer denied, zero provider calls")
+        # The stopped retained handoff can never enter the local-counter gate.
+        try:run("receiver",rcode,"receiver","execute-local",*rargs,"--effect",reffect,"--operation",rop)
+        except subprocess.CalledProcessError as exc:assert exc.returncode in (2,3)
+        else:raise AssertionError("stopped receiver executed")
+        # A distinct cooperative contract exercises the actual two-FD
+        # transport and private receiver DB commit. No external provider.
+        assert ok(operator("owner","graph-plan",sign("owner","mission-graph-plan",rg2)))["graph"]==rg2_id
+        assert ok(product("owner",("mission","bind"),sign("owner","contract",rc2)))==digest(rc2)
+        leffect=Kernel.effect_id(rc2)
+        assert ok(product("worker",("mission","claim"),{"request":sign("worker","claim",{"contract":digest(rc2),"effect":leffect}),"permit":sign("issuer","permit",rp2)}))=="CLAIMED"
+        lsub=ok(product("broker",("mission","submit"),sign("broker","submit",{"effect":leffect})))["submission"];lop=lsub["operation"]
+        lhandoff=sign("broker","receiver-handoff",{"effect":leffect,"operation":lop,"submission":digest(lsub)})
+        assert ok(product("broker",("mission","handoff"),lhandoff))["provider_launch"]=="NOT_AUTHORIZED"
+        assert json.loads(run("receiver",rcode,"receiver","accept-handoff",*rargs,"--effect",leffect,"--operation",lop))["status"]=="HANDOFF_RETAINED"
+        executed=json.loads(run("receiver",rcode,"receiver","execute-local",*rargs,"--effect",leffect,"--operation",lop))
+        assert executed["status"]=="LOCAL_COUNTER_OBSERVED" and executed["receipt"] and executed["provider_launch"]=="NOT_AUTHORIZED"
+        assert json.loads(run("receiver",rcode,"receiver","reconcile",*rargs,"--effect",leffect,"--operation",lop))["status"]=="ALREADY_RECONCILED"
+        try:run("receiver",rcode,"receiver","execute-local",*rargs,"--effect",leffect,"--operation",lop)
+        except subprocess.CalledProcessError as exc:assert exc.returncode==2
+        else:raise AssertionError("local receiver replay accepted")
+        with sqlite3.connect((receiver_root/"receiver.sqlite").as_uri()+"?mode=ro",uri=True) as db:
+            assert db.execute("SELECT operation FROM applied").fetchall()==[(lop,)]
+        checks.append("TRANSFERRED_LOCAL_RECEIVER_FENCE: actual two SCM_RIGHTS lock FDs across 9 UIDs, local private receiver committed once, receipt reconciled, STOP/replay denied, no provider launch")
+
 
         # The actual worker cannot read the trusted stores or any other key.
         secrets=[ledger,anchor,*(dirs[r]/"key" for r in ("owner","issuer","broker","oracle","witness","receiver"))]

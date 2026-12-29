@@ -13,12 +13,13 @@ import secrets
 import sqlite3
 import stat
 import sys
+import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
-from core.vnext_authority import VERSION,Denied,canonical,digest,exact,hex_digest,identifier
+from core.vnext_authority import VERSION,Denied,canonical,digest,exact,hex_digest,identifier,COOPERATIVE_CAPABILITY
 from core.vnext_anchor import AnchorDenied
-from core.vnext_ipc import MAX_FRAME,IPCError,_object,_nonfinite
+from core.vnext_ipc import MAX_FRAME,IPCError,_object,_nonfinite,connect,send_frame,recv_frame,recv_fence_fds
 from core.vnext_service import load_config,registry,request
 from core.vnext_witness_ipc import receiver_descriptor,receiver_endorsement,verify_envelope
 
@@ -250,16 +251,74 @@ def accept_handoff(cfg,receiver,root,key_path,effect,operation):
             "authority":"NONE","provider_launch":"NOT_AUTHORIZED","retry":False}
 
 
+def execute_local(cfg,receiver,root,key_path,effect,operation):
+    """Commit exactly one private local counter receipt under transferred fences."""
+    hex_digest(effect);hex_digest(operation)
+    descriptor,key=local_descriptor(cfg,receiver,root,key_path)
+    path=state_dir(root)/"receiver.sqlite";_db_check(path)
+    with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as db:
+        row=db.execute("SELECT submission,broker FROM handoffs WHERE operation=?",(operation,)).fetchone()
+        if row is None or db.execute("SELECT 1 FROM applied WHERE operation=?",(operation,)).fetchone():
+            raise Denied("no unconsumed retained handoff; reconcile only")
+    sub,broker=(json.loads(raw,object_pairs_hook=_object,parse_constant=_nonfinite) for raw in row)
+    if (canonical(sub),canonical(broker))!=tuple(row):raise Denied("noncanonical retained handoff")
+    principals,uids=registry(cfg)
+    broker_body=verify_envelope(principals,broker,{"broker"},"receiver-handoff")
+    body={"store":cfg["store"],"effect":effect,"operation":operation,
+          "receiver_instance":descriptor["body"]["instance"],"handoff_proof":digest(broker)}
+    if any(sub.get(k)!=v for k,v in body.items() if k!="handoff_proof") or sub.get("receiver")!=receiver or sub.get("capability")!=COOPERATIVE_CAPABILITY:
+        raise Denied("only exact local counter handoff is qualified")
+    if broker_body!={"effect":effect,"operation":operation,"submission":digest(sub)} or broker["signer"]!=sub["broker"]:
+        raise Denied("local execution broker binding")
+    query=sign(key,receiver,"receiver-execute-local",body)
+    with connect(cfg["kernel_socket"],cfg["kernel_uid"]) as sock:
+        send_frame(sock,{"request":query})
+        reply=recv_frame(sock)
+        if type(reply) is not dict or reply.get("ok") is not True:raise IPCError("local execution admission denied or unavailable")
+        value=reply.get("value");exact(value,"status submission deadline authority")
+        if value["status"]!="LOCAL_COUNTER_FENCED" or value["submission"]!=sub or value["authority"]!="LOCAL_COUNTER_ONLY" or type(value["deadline"]) is not int:
+            raise Denied("local counter fence binding")
+        fds=recv_fence_fds(sock,2)
+        try:
+            infos=[os.fstat(fd) for fd in fds]
+            if len({(st.st_dev,st.st_ino) for st in infos})!=2 or any(
+                not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode)!=0o600 or st.st_nlink!=1 or st.st_uid!=uid
+                for st,uid in zip(infos,(cfg["kernel_uid"],uids[cfg["witness"]]))):
+                raise Denied("wrong transferred authority descriptors")
+            receipt=sign(key,receiver,"receipt",{"store":sub["store"],"effect":effect,"operation":operation,
+                "submission":digest(sub),"receiver_instance":sub["receiver_instance"],
+                "evidence":digest({"operation":operation,"submission":sub}),"outcome":"OBSERVED_SUCCESS"})
+            with sqlite3.connect(path,isolation_level=None,timeout=5) as db:
+                db.execute("PRAGMA synchronous=FULL");db.execute("BEGIN IMMEDIATE")
+                try:
+                    if db.execute("SELECT 1 FROM applied WHERE operation=?",(operation,)).fetchone():
+                        raise Denied("local operation already committed; reconcile only")
+                    db.execute("INSERT INTO applied VALUES(?,?,?)",(operation,canonical(sub),canonical(receipt)))
+                    if time.time()>=value["deadline"]:raise Denied("receiver deadline expired")
+                    db.commit()
+                except BaseException:db.rollback();raise
+        finally:
+            # Close, never explicitly unlock shared open descriptions. The
+            # lock remains inherited even if either origin process died.
+            for fd in fds:os.close(fd)
+        send_frame(sock,{"finish":"commit","receipt":receipt})
+        reply=recv_frame(sock)
+        if type(reply) is not dict or reply.get("ok") is not True or reply.get("value") not in ("OBSERVED","TERMINAL"):
+            raise IPCError("local receipt acknowledgement uncertain; reconcile")
+        return {**body,"status":"LOCAL_COUNTER_OBSERVED","receipt":digest(receipt),"kernel_state":reply["value"],
+                "authority":"NONE","provider_launch":"NOT_AUTHORIZED","retry":False}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command",choices=("init","describe","enroll","check","reconcile","accept-handoff"))
+    p.add_argument("command",choices=("init","describe","enroll","check","reconcile","accept-handoff","execute-local"))
     p.add_argument("--config",required=True,type=Path)
     p.add_argument("--receiver");p.add_argument("--state-root",type=Path);p.add_argument("--key",type=Path)
     p.add_argument("--effect");p.add_argument("--operation")
     a=p.parse_args(argv)
     try:
         cfg=load_config(a.config)
-        if a.command not in ("reconcile","accept-handoff") and (a.effect is not None or a.operation is not None):raise Denied("operation arguments only for reconciliation")
+        if a.command not in ("reconcile","accept-handoff","execute-local") and (a.effect is not None or a.operation is not None):raise Denied("operation arguments only for reconciliation")
         if a.command=="enroll":
             if any(x is not None for x in (a.receiver,a.state_root,a.key)):raise Denied("enrollment takes signed packet only")
             raw=sys.stdin.buffer.read(MAX_FRAME+1)
@@ -267,9 +326,9 @@ def main(argv=None):
             value=enroll(cfg,json.loads(raw.decode("utf-8"),object_pairs_hook=_object,parse_constant=_nonfinite))
         else:
             if None in (a.receiver,a.state_root,a.key):raise Denied("receiver identity and private state/key required")
-            if a.command in ("reconcile","accept-handoff"):
+            if a.command in ("reconcile","accept-handoff","execute-local"):
                 if a.effect is None or a.operation is None:raise Denied("exact effect and operation required")
-                fn=reconcile if a.command=="reconcile" else accept_handoff
+                fn={"reconcile":reconcile,"accept-handoff":accept_handoff,"execute-local":execute_local}[a.command]
                 value=fn(cfg,a.receiver,a.state_root,a.key,a.effect,a.operation)
             elif a.command=="check":value=check(cfg,a.receiver,a.state_root,a.key)
             else:value,_=local_descriptor(cfg,a.receiver,a.state_root,a.key,initialize=a.command=="init")

@@ -49,7 +49,8 @@
       "core.authority_store",
       "core.state",
       "core.snapshot",
-      "core.vnext_ledger"
+      "core.vnext_ledger",
+      "core.vnext_fence"
     ],
     "4": [
       "core.orchestrator",

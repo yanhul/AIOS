@@ -7,6 +7,7 @@ import stat
 import hashlib
 import json
 import secrets
+from core.vnext_fence import transaction_lock
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS metadata(
@@ -64,21 +65,22 @@ class Ledger:
             db.execute("PRAGMA user_version=2")
 
     @contextmanager
-    def transaction(self):
-        db = sqlite3.connect(self.filename, timeout=15, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
-            yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+    def transaction(self,*,transferable=False):
+        with transaction_lock(self.filename) as fence_fd:
+            db = sqlite3.connect(self.filename, timeout=15, isolation_level=None)
+            db.row_factory = sqlite3.Row
+            try:
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+                yield (db,fence_fd) if transferable else db
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+            finally:
+                db.close()
 
     @staticmethod
     def append(db, kind, subject, payload):

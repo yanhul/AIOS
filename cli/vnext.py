@@ -51,6 +51,7 @@ LOCAL=MappingProxyType({
     ("receiver","enroll"):"receiver-enroll", ("receiver","check"):"receiver-check",
     ("receiver","reconcile"):"receiver-reconcile",
     ("receiver","accept-handoff"):"receiver-accept-handoff",
+    ("receiver","execute-local"):"receiver-execute-local",
 })
 ROUTES=tuple(sorted((*OPERATOR,*RELAY,*LOCAL)))
 

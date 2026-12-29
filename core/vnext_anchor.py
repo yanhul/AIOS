@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 import stat
+from core.vnext_fence import transaction_lock
 
 
 class AnchorDenied(ValueError):
@@ -42,25 +43,25 @@ class FixtureAnchor:
             db.execute("CREATE TABLE IF NOT EXISTS receiver_ops(store TEXT NOT NULL,operation TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,submission TEXT NOT NULL,PRIMARY KEY(store,operation))")
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self,*,transferable=False):
         try:
-            db=sqlite3.connect(self.filename,timeout=15,isolation_level=None)
-        except sqlite3.Error as exc:
-            raise AnchorDenied("anchor storage unavailable") from exc
-        try:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
-            yield db
-            db.commit()
-        except sqlite3.Error as exc:
-            db.rollback()
-            raise AnchorDenied("anchor storage unavailable") from exc
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            with transaction_lock(self.filename) as fence_fd:
+                db=sqlite3.connect(self.filename,timeout=15,isolation_level=None)
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    db.execute("PRAGMA synchronous=FULL")
+                    db.execute("BEGIN IMMEDIATE")
+                    yield (db,fence_fd) if transferable else db
+                    db.commit()
+                except sqlite3.Error as exc:
+                    db.rollback()
+                    raise AnchorDenied("anchor storage unavailable") from exc
+                except BaseException:
+                    db.rollback()
+                    raise
+                finally:db.close()
+        except (sqlite3.Error,OSError) as exc:
+            raise AnchorDenied("anchor storage or fence unavailable") from exc
 
     def bootstrap(self,store,head):
         """Explicit trusted provisioning only; never invoked on kernel open."""
@@ -197,10 +198,11 @@ class FixtureAnchor:
                               (store,operation)).fetchone()==(receiver,instance,submission)
 
     @contextmanager
-    def receiver_fence(self,store,local_head,issuer,permit,operation,receiver,instance,submission,graph=None):
+    def receiver_fence(self,store,local_head,issuer,permit,operation,receiver,instance,submission,graph=None,*,transferable=False):
         """Cooperative fixture receiver linearizes its commit against negatives."""
         _digest(store);_digest(local_head)
-        with self._transaction() as db:
+        with self._transaction(transferable=transferable) as resource:
+            db,fd=resource if transferable else (resource,None)
             head,pending=self._get(db,store)
             if pending is not None or head!=local_head:
                 raise AnchorDenied("receiver requires exact committed head")
@@ -211,7 +213,7 @@ class FixtureAnchor:
             if db.execute("SELECT 1 FROM negative WHERE store=? AND ((domain='issuer' AND subject=?) OR (domain='permit' AND subject=?))",
                           (store,issuer,permit)).fetchone():
                 raise AnchorDenied("revoked at receiver")
-            yield
+            yield fd
 
     @staticmethod
     def _require_graph_active(db,store,graph):

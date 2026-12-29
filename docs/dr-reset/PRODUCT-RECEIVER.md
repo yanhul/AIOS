@@ -90,3 +90,30 @@ authority and a pre-existing W reservation refuse fresh delivery. A
 previously retained handoff is preparation metadata with authority NONE and
 provider_launch NOT_AUTHORIZED, **not** a reservation or permission to
 start an external model. Historical receipt reconciliation remains separate.
+
+
+## Transferable local effect fence (Linux)
+
+`aios receiver execute-local` is restricted to the exact cooperative
+counter capability, a retained signed broker handoff and the enrolled
+receiver UID. Kernel and W acquire distinct file-description locks around
+their existing private SQLite transactions. All ledger/witness transactions
+use the same respective lock inode, including negative authority writes.
+The authenticated kernel passes two CLOEXEC file descriptors over Unix
+SCM_RIGHTS after one-shot W reservation and the final ACTIVE/STOP check.
+The receiver verifies both descriptor owners and immutable submission,
+commits its one private counter row, closes (never explicitly unlocks) the
+descriptors and returns its signed receipt. If the ACK is lost, the
+existing receipt-only reconciliation applies; no second execution.
+
+The lock description remains held by the receiver even if either
+originating service or socket dies. This is a same-host trusted-role
+property; it assumes the trusted receiver uses the exact bounded
+transaction, does not explicitly unlock before commit, and the
+service-owned lock inodes are not replaced. A stuck holder may delay a
+negative commit; a timed-out STOP is UNKNOWN, not confirmed. No descriptors
+may be inherited by agent subprocesses. Current qualification is a local
+transaction only, not authority to run arbitrary programs or network
+providers; external provider acceptance and cancellation still require
+a separate contract. Do not mix older processes that do not use these
+locks with a transferred-fence store.

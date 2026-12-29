@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from core.vnext_authority import Kernel,Principal,Denied,canonical,digest,exact,hex_digest
 from core.vnext_ledger import Ledger
 from core.vnext_endpoint import ReferenceEndpoint
-from core.vnext_ipc import LocalServer,IPCError,connect,peer_uid,recv_frame,send_frame
+from core.vnext_ipc import LocalServer,IPCError,connect,peer_uid,recv_frame,send_frame,send_fence_fds
 from core.vnext_anchor import FixtureAnchor
 from core.vnext_witness_ipc import RemoteAnchor,WitnessService
 
@@ -69,6 +69,10 @@ class KernelService:
                     if type(signer) is not str or service.uids.get(signer)!=uid:
                         raise Denied("signer not bound to peer UID")
                     # Signature/contract/permit validation remains in the one kernel.
+                    if raw["request"].get("kind")=="receiver-execute-local":
+                        exact(raw,"request")
+                        service.execute_local(s,raw["request"])
+                        return
                     if raw["request"].get("kind")=="evidence-read":
                         exact(raw,"request")
                         result=service.evidence(raw["request"])
@@ -84,6 +88,24 @@ class KernelService:
                     try:send_frame(s,{"ok":False,"error":"kernel request denied","reason":"DENIED"})
                     except (IPCError,OSError):pass
         return Handler
+
+    def execute_local(self,s,envelope):
+        """Scope is the enrolled receiver's local counter, never a provider."""
+        with self.kernel.cooperative_transfer_gate(envelope) as (sub,deadline,fds):
+            send_frame(s,{"ok":True,"value":{"status":"LOCAL_COUNTER_FENCED","submission":sub,
+                        "deadline":deadline,"authority":"LOCAL_COUNTER_ONLY"}})
+            send_fence_fds(s,fds)
+            finish=recv_frame(s);exact(finish,"finish receipt")
+            if finish["finish"]!="commit":raise Denied("receiver did not confirm local commit")
+            receiver,body,_=self.kernel._signed(finish["receipt"],"receiver","receipt")
+            expected={"store":sub["store"],"effect":sub["effect"],"operation":sub["operation"],
+                "submission":digest(sub),"receiver_instance":sub["receiver_instance"],
+                "evidence":digest({"operation":sub["operation"],"submission":sub}),"outcome":"OBSERVED_SUCCESS"}
+            if receiver!=sub["receiver"] or body!=expected:raise Denied("local counter receipt binding")
+        # Receipt observation is a separate anchored historical transaction,
+        # and may be explicitly reconciled if this acknowledgement is lost.
+        result=self.kernel.receive_cooperative(finish["receipt"])
+        send_frame(s,{"ok":True,"value":result})
 
     def evidence(self,envelope):
         """Read-only signed oracle view of the actual local counter fixture."""

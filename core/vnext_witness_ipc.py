@@ -7,17 +7,18 @@ process/lock is NOT a globally atomic provider revocation proof.
 """
 from contextlib import contextmanager
 import socketserver
+import os
 import re
 import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
 from core.vnext_anchor import AnchorDenied
 from core.vnext_authority import VERSION,canonical,digest,hex_digest,identifier,exact
-from core.vnext_ipc import IPCError,LocalServer,connect,peer_uid,recv_frame,send_frame
+from core.vnext_ipc import IPCError,LocalServer,connect,peer_uid,recv_frame,send_frame,send_fence_fds,recv_fence_fds
 
 SIMPLE={"verify":2,"reserve":3,"receiver_identity":2,"reserve_receiver":5,
         "receiver_reservation":5,"is_negative":3,"record_negative":4,"is_graph_stopped":2}
-FENCE={"fence":4,"receiver_fence":9}
+FENCE={"fence":4,"receiver_fence":9,"receiver_fence_fd":9}
 
 
 def verify_envelope(principals,envelope,roles,kind):
@@ -87,10 +88,15 @@ class RemoteAnchor:
         except (OSError,IPCError) as exc:raise AnchorDenied("witness fence unavailable") from exc
         try:
             send_frame(s,{"op":op,"args":list(args)})
-            if recv_frame(s).get("ok") is not True:raise AnchorDenied("witness fence denied")
+            ack=recv_frame(s)
+            if ack.get("ok") is not True:raise AnchorDenied("witness fence denied")
+            transferred=None
+            if op=="receiver_fence_fd":
+                if ack!={"ok":True,"transfer":True}:raise AnchorDenied("witness transfer denied")
+                transferred=recv_fence_fds(s,1)[0]
             # Server holds the independent SQLite lock until explicit finish
             # or disconnect; no server-side timeout releases an active fence.
-            try:yield
+            try:yield transferred
             except BaseException:
                 # Local transaction aborted. Closing without commit signal
                 # retains the durable pending reservation.
@@ -98,17 +104,19 @@ class RemoteAnchor:
             send_frame(s,{"finish":"commit"})
             if recv_frame(s).get("ok") is not True:raise AnchorDenied("witness finalize uncertain")
         except (IPCError,OSError) as exc:raise AnchorDenied("witness fence IPC failed") from exc
-        finally:s.close()
+        finally:
+            s.close()
+            if "transferred" in locals() and transferred is not None:os.close(transferred)
 
     def fence(self,*args):return self._fence("fence",*args)
-    def receiver_fence(self,*args):return self._fence("receiver_fence",*args)
+    def receiver_fence(self,*args,transferable=False):return self._fence("receiver_fence_fd" if transferable else "receiver_fence",*args)
 
 
 class WitnessService:
     def __init__(self,anchor,store,principals,uids,kernel_uid,witness,signing_key,grant):
         self.anchor=anchor;self.store=store;self.principals=principals;self.uids=uids
         self.kernel_uid=kernel_uid;self.witness=witness;self.signing_key=signing_key
-        if type(grant) is not list or not 1<=len(grant)<=8:
+        if type(grant) is not list or not 1<=len(grant)<=9:
             raise AnchorDenied("bounded fixture grant list required")
         self.grants={}
         for envelope in grant:
@@ -231,10 +239,15 @@ class WitnessService:
                     if op=="checkpoint" and len(args)==3:
                         send_frame(s,{"ok":True,"value":service._checkpoint(*args)});return
                     if op in FENCE and len(args)==FENCE[op] and args[0]==service.store:
-                        if op=="receiver_fence":service._require_enrolled(args[5],args[6])
+                        if op.startswith("receiver_fence"):service._require_enrolled(args[5],args[6])
                         fn=service.anchor.fence if op=="fence" else service.anchor.receiver_fence
-                        with fn(*args):
-                            send_frame(s,{"ok":True})
+                        transfer=op=="receiver_fence_fd"
+                        cm=fn(*args,transferable=True) if transfer else fn(*args)
+                        with cm as fence_fd:
+                            if transfer:
+                                send_frame(s,{"ok":True,"transfer":True})
+                                send_fence_fds(s,[fence_fd])
+                            else:send_frame(s,{"ok":True})
                             s.settimeout(None)
                             if recv_frame(s)!={"finish":"commit"}:raise AnchorDenied("fence aborted")
                         send_frame(s,{"ok":True});return
