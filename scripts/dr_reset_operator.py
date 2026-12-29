@@ -20,7 +20,7 @@ def invoke(config, command, envelope):
     exact(envelope, "signer kind body signature")
     signer = envelope["signer"]
     identifier(signer)
-    role="oracle" if command=="experiment-stage" else "owner"
+    role="oracle" if command in ("experiment-stage","experiment-exposure","experiment-coverage") else "owner"
     if signer not in principals or principals[signer].role != role or uids[signer] != os.getuid():
         raise Denied(role+" UID required")
     body = envelope["body"]
@@ -35,7 +35,7 @@ def invoke(config, command, envelope):
         return request(config["kernel_socket"], config["kernel_uid"], {"request": envelope})
     operations={"review-plan":"repo-review-plan","review-status":"repo-review-status", "graph-plan":"mission-graph-plan",
                 "graph-status":"mission-graph-status","graph-next":"mission-graph-status","graph-stop":"mission-graph-stop",
-                "experiment-plan":"experiment-plan","experiment-status":"experiment-status","experiment-freeze":"experiment-freeze","experiment-stage":"experiment-stage"}
+                "experiment-plan":"experiment-plan","experiment-status":"experiment-status","experiment-freeze":"experiment-freeze","experiment-stage":"experiment-stage","experiment-exposure":"experiment-exposure","experiment-coverage":"experiment-coverage"}
     if command in operations:
         if envelope["kind"]!=operations[command] or type(body) is not dict or body.get("store")!=config["store"]:
             raise Denied("wrong signed operator message")
@@ -60,7 +60,7 @@ def invoke(config, command, envelope):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status", "graph-plan", "graph-status", "graph-next", "graph-stop", "experiment-plan", "experiment-status", "experiment-freeze", "experiment-stage"))
+    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status", "graph-plan", "graph-status", "graph-next", "graph-stop", "experiment-plan", "experiment-status", "experiment-freeze", "experiment-stage", "experiment-exposure", "experiment-coverage"))
     p.add_argument("--config", required=True, type=Path)
     a = p.parse_args(argv)
     try:

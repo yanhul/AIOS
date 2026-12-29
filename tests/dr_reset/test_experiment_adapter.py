@@ -10,11 +10,11 @@ from tests.dr_reset.test_repo_review import call
 from tests.dr_reset.test_mission_graph import claim,finish,status
 
 
-def experiment(h,label='one',register_plan=True):
+def experiment(h,label='one',register_plan=True,**edits):
     plan={'store':h.ledger.store_id,'graph':'a'*64,'repo':'yanhul/try','code_commit':'1'*40,'code_tree':'2'*40,
           'dataset_sha256':'d'*64,'feature_manifest_sha256':'e'*64,'protocol_sha256':'f'*64,'cost_model_sha256':'1'*64,'candidate_sha256':digest({'candidate':label}),
           'partitions':[{'role':'is','start':0,'end':60,'sha256':'3'*64},{'role':'validation','start':60,'end':80,'sha256':'4'*64},{'role':'oos','start':80,'end':100,'sha256':'5'*64}],
-          'oracle':'oracle','expires':195}
+          'oracle':'oracle','expires':195,**edits}
     originals={n:{**h.contract,'mission':'experiment-'+label,'node':n,'source':stage_subject(plan,n),'expires':190} for n in STAGES}
     gplan={'store':h.ledger.store_id,'tenant':'tenant','project':'project','name':'experiment-'+label,'domain':DOMAIN,
            'nodes':[{'id':n,'template_sha256':template(originals[n]),'deps':DEPS[n]} for n in sorted(STAGES)],'expires':200}

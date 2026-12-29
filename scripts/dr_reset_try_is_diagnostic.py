@@ -162,7 +162,7 @@ def run_one(root,reader,bc,runner,runner_pin):
     def reopen():return Kernel(Ledger(root/'ledger.sqlite'),principals,witness,anchor=FixtureAnchor(root/'anchor.sqlite'))
     kernel=reopen()
     def call(role,kind,b,**extra):return ReferenceEndpoint(kernel).handle(canonical({'request':sign(role,kind,b),**extra}).encode())
-    now=int(time.time());plan={'store':ledger.store_id,'graph':'a'*64,'repo':'yanhul/try','code_commit':TRY_COMMIT,'code_tree':tree,'dataset_sha256':DATA_SHA,'feature_manifest_sha256':digest(source_manifest),
+    now=int(time.time());plan={'mode':'historical-is-only','store':ledger.store_id,'graph':'a'*64,'repo':'yanhul/try','code_commit':TRY_COMMIT,'code_tree':tree,'dataset_sha256':DATA_SHA,'feature_manifest_sha256':digest(source_manifest),
         'protocol_sha256':digest({'mode':'historical-IS-diagnostic-only','policy_sha256':policy_sha,'driver_sha256':sha(DRIVER.encode()),'runner':runner_pin,'historical_IS_metrics':expected,'stop_after':'is'}),'cost_model_sha256':cost_sha,'candidate_sha256':candidate,'partitions':parts,'oracle':'oracle','expires':now+500}
     gp,templates=graph_inputs(ledger.store_id,bc,plan,now)
     graph=call('owner','mission-graph-plan',gp)['graph'];plan['graph']=graph;validate(plan);experiment=call('owner','experiment-plan',plan)['experiment']

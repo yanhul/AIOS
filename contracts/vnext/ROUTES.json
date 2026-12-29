@@ -1,5 +1,5 @@
 {
-  "version": "B18-reference-1",
+  "version": "B19-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -31,7 +31,9 @@
     "experiment-plan",
     "experiment-freeze",
     "experiment-status",
-    "experiment-stage"
+    "experiment-stage",
+    "experiment-exposure",
+    "experiment-coverage"
   ],
   "fixture_capabilities": [
     "fixture.counter",

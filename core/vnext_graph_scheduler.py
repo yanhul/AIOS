@@ -20,6 +20,8 @@ def next_turn(snapshot):
     domain=[r for r in rows if r.get('readiness')=='WAITING_DOMAIN_ORACLE']
     if domain:return {**request_turn(snapshot['graph'],domain[0],'REQUEST_DOMAIN_ORACLE'),'experiment':snapshot['domain_experiment']}
     if snapshot['state']=='IN_PROGRESS':
+        coverage=[r for r in rows if r.get('readiness')=='WAITING_COVERAGE_ATTESTATION']
+        if coverage:return {'action':'REQUEST_COVERAGE_ATTESTATION','graph':snapshot['graph'],'experiment':snapshot['domain_experiment'],'authority':'NONE'}
         freeze=[r for r in rows if r.get('readiness')=='WAITING_OWNER_FREEZE']
         if freeze:
             selection=[r for r in rows if r['id']=='is' and r.get('domain_outcome')=='PASS']

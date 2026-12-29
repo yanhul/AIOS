@@ -2952,8 +2952,101 @@
         "expires": {
           "type": "integer",
           "minimum": 1
+        },
+        "mode": {
+          "enum": [
+            "synthetic-reference",
+            "historical-is-only",
+            "fresh-offline"
+          ]
+        },
+        "coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "series",
+            "bar_seconds",
+            "lookback_seconds",
+            "label_horizon_seconds",
+            "intervals"
+          ],
+          "properties": {
+            "series": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+            },
+            "bar_seconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "lookback_seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "label_horizon_seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "intervals": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "role",
+                  "start",
+                  "end"
+                ],
+                "properties": {
+                  "role": {
+                    "enum": [
+                      "is",
+                      "validation",
+                      "oos"
+                    ]
+                  },
+                  "start": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "const": "fresh-offline"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "coverage"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "coverage"
+              ]
+            }
+          }
+        }
+      ]
     },
     "experiment-planEnvelope": {
       "type": "object",
@@ -3148,6 +3241,128 @@
         },
         "body": {
           "$ref": "#/$defs/experiment-stage"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "experiment-exposure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "series",
+        "start",
+        "end",
+        "evidence_sha256"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "series": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "evidence_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "experiment-exposureEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "experiment-exposure"
+        },
+        "body": {
+          "$ref": "#/$defs/experiment-exposure"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "experiment-coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "experiment",
+        "coverage_sha256",
+        "inventory_sha256",
+        "evidence_sha256",
+        "complete"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "experiment": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "coverage_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "inventory_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "evidence_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "complete": {
+          "const": true
+        }
+      }
+    },
+    "experiment-coverageEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "experiment-coverage"
+        },
+        "body": {
+          "$ref": "#/$defs/experiment-coverage"
         },
         "signature": {
           "type": "string",
@@ -3506,6 +3721,30 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/experiment-stageEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/experiment-exposureEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/experiment-coverageEnvelope"
         }
       }
     }

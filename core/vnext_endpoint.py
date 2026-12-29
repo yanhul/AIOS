@@ -46,6 +46,10 @@ class ReferenceEndpoint:
             exact(message, "request permit")
             return self.kernel.claim(request, message["permit"])
         exact(message, "request")
+        if kind == "experiment-exposure":
+            return vnext_experiment.exposure(self.kernel,request)
+        if kind == "experiment-coverage":
+            return vnext_experiment.certify_coverage(self.kernel,request)
         if kind == "experiment-plan":
             return vnext_experiment.register(self.kernel,request)
         if kind == "experiment-freeze":

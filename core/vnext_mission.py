@@ -194,7 +194,7 @@ def status(kernel,envelope):
                     if 'domain' in rec['plan']:
                         from core import vnext_experiment
                         try:vnext_experiment.require_stage(kernel,db,kernel._load(db,cd))
-                        except vnext_experiment.DomainWaiting as exc:readiness='WAITING_OWNER_FREEZE' if 'not frozen' in str(exc) else 'WAITING_DOMAIN_EVIDENCE'
+                        except vnext_experiment.DomainWaiting as exc:readiness='WAITING_OWNER_FREEZE' if 'not frozen' in str(exc) else ('WAITING_COVERAGE_ATTESTATION' if 'coverage' in str(exc) else 'WAITING_DOMAIN_EVIDENCE')
                         except vnext_experiment.DomainBlocked:readiness='BLOCKED_DOMAIN'
                 else:readiness='WAITING_DEPENDENCY'
             else:readiness=state
