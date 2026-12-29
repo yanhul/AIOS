@@ -1,5 +1,5 @@
 {
-  "version": "B12-reference-1",
+  "version": "B13-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -31,7 +31,8 @@
     "fixture.cooperative-counter",
     "fixture.timon-proposal",
     "pilot.timon-aios-doc",
-    "pilot.timon-aios-ipc"
+    "pilot.timon-aios-ipc",
+    "pilot.timon-public-code"
   ],
   "proposal_only_scripts": [
     "scripts/run_workload_adapter.py",
@@ -116,11 +117,13 @@
     "core/vnext_timon_code.py",
     "core/vnext_timon_repo.py",
     "core/vnext_timon_stage.py",
+    "core/vnext_timon_writer.py",
     "core/vnext_witness_ipc.py",
     "docs/dr-reset/ARCHITECTURE.md",
     "docs/dr-reset/B10-REJECTED-RESULT.md",
     "docs/dr-reset/B11-CODE-WRITER.md",
     "docs/dr-reset/B12-CODE-QUARANTINE.md",
+    "docs/dr-reset/B13-PLAN-WRITER.md",
     "docs/dr-reset/B2-RECOVERY.md",
     "docs/dr-reset/B3-TIMON-STAGING.md",
     "docs/dr-reset/B4-LEGACY-MIGRATION.md",
@@ -140,6 +143,7 @@
     "scripts/dr_reset_timon_reconcile.py",
     "scripts/dr_reset_timon_repo_reject.py",
     "scripts/dr_reset_timon_repo_stage.py",
-    "scripts/dr_reset_timon_stage.py"
+    "scripts/dr_reset_timon_stage.py",
+    "scripts/dr_reset_timon_writer.py"
   ]
 }

@@ -35,7 +35,7 @@ def path(value):
 
 
 def validate_plan(b):
-    exact(b,"store tenant project repo base_commit base_tree scope max_changed_bytes oracle suite runner expires")
+    exact(b,"store tenant project repo base_commit base_tree scope max_changed_bytes oracle suite runner expires"+(" writer" if type(b) is dict and "writer" in b else ""))
     hex_digest(b["store"])
     for k in ("tenant","project","oracle"):identifier(b[k])
     if type(b["repo"]) is not str or not REPO.fullmatch(b["repo"]):
@@ -57,6 +57,18 @@ def validate_plan(b):
         paths.append(entry["path"])
     if paths!=sorted(set(paths)):
         raise Denied("duplicate or unordered review scope")
+    if "writer" in b:
+        w=b["writer"]
+        exact(w,"input_sha256 prompt_sha256 functions imports cache_policy")
+        hex_digest(w["input_sha256"]);hex_digest(w["prompt_sha256"])
+        if b["repo"]!="yanhul/AIOS" or len(scope)!=1 or scope[0]["op"]!="modify" or not re.fullmatch(r"core/vnext_[a-z0-9_]+\.py",scope[0]["path"]) or b["max_changed_bytes"]>131072:
+            raise Denied("bounded public code writer scope required")
+        for key in ("functions","imports"):
+            seq=w[key]
+            if type(seq) is not list or len(seq)>32 or (key=="functions" and not seq) or any(type(x) is not str or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}",x) for x in seq) or seq!=sorted(set(seq)):
+                raise Denied("invalid writer symbol scope")
+        if w["cache_policy"] not in ("none","reproducible-pyc-v1"):
+            raise Denied("unsupported writer byproduct policy")
     return b
 
 
