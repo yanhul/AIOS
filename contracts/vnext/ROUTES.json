@@ -1,5 +1,5 @@
 {
-  "version": "B15-reference-1",
+  "version": "B16-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -27,7 +27,11 @@
     "repo-writer-rejection",
     "mission-graph-plan",
     "mission-graph-status",
-    "mission-graph-stop"
+    "mission-graph-stop",
+    "experiment-plan",
+    "experiment-freeze",
+    "experiment-status",
+    "experiment-stage"
   ],
   "fixture_capabilities": [
     "fixture.counter",
@@ -105,6 +109,7 @@
     "core/vnext_authority.py",
     "core/vnext_broker.py",
     "core/vnext_endpoint.py",
+    "core/vnext_experiment.py",
     "core/vnext_git_capture.py",
     "core/vnext_graph_scheduler.py",
     "core/vnext_ipc.py",
@@ -132,6 +137,7 @@
     "docs/dr-reset/B13-PLAN-WRITER.md",
     "docs/dr-reset/B14-DURABLE-MISSION-DAG.md",
     "docs/dr-reset/B15-OS-GRAPH-QUALIFICATION.md",
+    "docs/dr-reset/B16-OFFLINE-EXPERIMENT-ADAPTER.md",
     "docs/dr-reset/B2-RECOVERY.md",
     "docs/dr-reset/B3-TIMON-STAGING.md",
     "docs/dr-reset/B4-LEGACY-MIGRATION.md",
@@ -143,6 +149,7 @@
     "docs/dr-reset/systemd/aios-fixture-kernel.service",
     "docs/dr-reset/systemd/aios-fixture-witness.service",
     "scripts/__init__.py",
+    "scripts/dr_reset_experiment_demo.py",
     "scripts/dr_reset_fixture_service.py",
     "scripts/dr_reset_graph_demo.py",
     "scripts/dr_reset_operator.py",

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AIOS DR-RESET B14 reference request",
+  "title": "AIOS DR-RESET B16 reference request",
   "description": "Structural schema; runtime enforces signatures, exact store, registered receiver, role, policy, authority, time, and state. Receiver-send/checkpoint are trusted fixture service contracts, not public ingress routes. evidence-read is a signed oracle-only local fixture service view. Repo-review plan and oracle observation are advisory only; no effect or PASS. Repo-review-decision is a signed independent bounded review only, never effect authority.",
   "$defs": {
     "contract": {
@@ -2731,6 +2731,9 @@
         "expires": {
           "type": "integer",
           "minimum": 1
+        },
+        "domain": {
+          "const": "try-offline-experiment-v1"
         }
       }
     },
@@ -2841,6 +2844,310 @@
         },
         "body": {
           "$ref": "#/$defs/mission-graph-stop"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "experiment-plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "graph",
+        "repo",
+        "code_commit",
+        "code_tree",
+        "dataset_sha256",
+        "feature_manifest_sha256",
+        "protocol_sha256",
+        "cost_model_sha256",
+        "candidate_sha256",
+        "partitions",
+        "oracle",
+        "expires"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "graph": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "repo": {
+          "const": "yanhul/try"
+        },
+        "code_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "code_tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "dataset_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "feature_manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "protocol_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "cost_model_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "candidate_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "partitions": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "start",
+              "end",
+              "sha256"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "is",
+                  "validation",
+                  "oos"
+                ]
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "oracle": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "expires": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "experiment-planEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "experiment-plan"
+        },
+        "body": {
+          "$ref": "#/$defs/experiment-plan"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "experiment-freeze": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "experiment",
+        "is_proof"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "experiment": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "is_proof": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "experiment-freezeEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "experiment-freeze"
+        },
+        "body": {
+          "$ref": "#/$defs/experiment-freeze"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "experiment-status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "experiment"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "experiment": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "experiment-statusEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "experiment-status"
+        },
+        "body": {
+          "$ref": "#/$defs/experiment-status"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "experiment-stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "experiment",
+        "stage",
+        "effect",
+        "decision_sha256",
+        "subject_sha256",
+        "evidence_sha256",
+        "outcome"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "experiment": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "stage": {
+          "enum": [
+            "compile",
+            "signal",
+            "is",
+            "validation",
+            "oos"
+          ]
+        },
+        "effect": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "decision_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "subject_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "evidence_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "outcome": {
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        }
+      }
+    },
+    "experiment-stageEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "experiment-stage"
+        },
+        "body": {
+          "$ref": "#/$defs/experiment-stage"
         },
         "signature": {
           "type": "string",
@@ -3151,6 +3458,54 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/mission-graph-stopEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/experiment-planEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/experiment-freezeEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/experiment-statusEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/experiment-stageEnvelope"
         }
       }
     }

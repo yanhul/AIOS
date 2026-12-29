@@ -421,6 +421,9 @@ class Kernel:
             denial = self._active(db, c, p, deadlines)
             if denial is None:
                 admissions.append((c["issuer"],p["id"],deadlines[0]))
+                if "graph" in c:
+                    from core import vnext_mission
+                    vnext_mission.reserve_domain(self,db,c)
                 self._proof(db,p["id"],"permit",signed_permit)
                 self._proof(db,request["effect"],"claim",signed_claim)
                 return self._claim_locked(db, request, worker, p)

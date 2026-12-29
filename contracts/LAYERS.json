@@ -37,7 +37,8 @@
       "core.vnext_repo_review",
       "core.vnext_git_capture",
       "core.vnext_repo_decision",
-      "core.vnext_mission"
+      "core.vnext_mission",
+      "core.vnext_experiment"
     ],
     "5": [
       "core.mutation",

@@ -8,6 +8,8 @@ def request_turn(graph,row,action):
         if row.get('readiness')!='READY' or state!='UNCLAIMED':raise ValueError('not a ready mission node')
     elif action=='REQUEST_DISPATCH':
         if state!='CLAIMED':raise ValueError('not a claimed mission node')
+    elif action=='REQUEST_DOMAIN_ORACLE':
+        if state not in ('TERMINAL_PASS','TERMINAL_FAIL') or row.get('readiness')!='WAITING_DOMAIN_ORACLE':raise ValueError('not a terminal domain node awaiting independent evidence')
     elif action=='REQUEST_ORACLE':
         if state!='OBSERVED':raise ValueError('not an observed mission node')
     elif action=='REQUEST_RECONCILE':

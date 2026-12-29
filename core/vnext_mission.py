@@ -16,7 +16,7 @@ def template(c):
 
 
 def validate_plan(plan):
-    exact(plan,'store tenant project name nodes expires')
+    exact(plan,'store tenant project name nodes expires'+(' domain' if type(plan) is dict and 'domain' in plan else ''))
     hex_digest(plan['store']);integer(plan['expires'],1)
     for k in ('tenant','project','name'):identifier(plan[k])
     nodes=plan['nodes']
@@ -36,6 +36,9 @@ def validate_plan(plan):
         ready=[k for k,v in remaining.items() if v<=done]
         if not ready:raise Denied('mission graph cycle')
         for k in ready:done.add(k);remaining.pop(k)
+    if 'domain' in plan:
+        from core import vnext_experiment
+        if plan['domain']!=vnext_experiment.DOMAIN or deps!={k:set(v) for k,v in vnext_experiment.DEPS.items()}:raise Denied('wrong domain experiment graph shape')
     return plan
 
 
@@ -98,6 +101,9 @@ def validate_contract(kernel,db,c,cd,*,bind=False):
     rec=record(kernel,db,c['graph']);n=node_for(rec,c['graph_node']);plan=rec['plan']
     if (c['owner'],c['store'],c['tenant'],c['project'],template(c))!=(rec['owner'],plan['store'],plan['tenant'],plan['project'],n['template_sha256']) or c['expires']>plan['expires']:
         raise Denied('contract differs from signed mission template')
+    if 'domain' in plan:
+        from core import vnext_experiment
+        vnext_experiment.check_contract(kernel,db,c)
     prior=binding(db,c['graph'],n['id']);expected={'graph':c['graph'],'node':n['id'],'contract':cd,'effect':kernel.effect_id(c)}
     if prior is not None and prior!=expected:raise Denied('mission node already bound')
     if bind and prior is None:
@@ -133,6 +139,17 @@ def require_ready(kernel,db,c):
     rec,n=validate_contract(kernel,db,c,digest(c))
     if rec['plan']['expires']<=kernel._now() or stopped(kernel,db,c['graph']):raise Denied('mission stopped or expired')
     if any(_effect_state(kernel,db,rec,dep)[0]!='TERMINAL_PASS' for dep in n['deps']):raise Denied('mission dependency not terminal PASS')
+    if 'domain' in rec['plan']:
+        from core import vnext_experiment
+        vnext_experiment.require_stage(kernel,db,c)
+
+
+def reserve_domain(kernel,db,c):
+    if 'graph' not in c:return
+    rec=record(kernel,db,c['graph'])
+    if 'domain' in rec['plan']:
+        from core import vnext_experiment
+        vnext_experiment.reserve_holdout(kernel,db,c)
 
 
 def stop(kernel,envelope):
@@ -160,6 +177,11 @@ def status(kernel,envelope):
         if owner!=rec['owner'] or b['store']!=kernel.ledger.store_id:raise Denied('wrong mission owner/store')
         is_stopped=stopped(kernel,db,b['graph']);expired=rec['plan']['expires']<=kernel._now()
         states={n['id']:_effect_state(kernel,db,rec,n['id']) for n in rec['plan']['nodes']};rows=[]
+        experiment=None
+        if 'domain' in rec['plan']:
+            from core import vnext_experiment
+            try:experiment=vnext_experiment._for_graph(kernel,db,b['graph'])
+            except vnext_experiment.DomainWaiting:pass
         for n in rec['plan']['nodes']:
             state,cd,effect=states[n['id']];dep=[states[d][0] for d in n['deps']]
             if state in ('UNBOUND','UNCLAIMED'):
@@ -167,7 +189,13 @@ def status(kernel,envelope):
                 elif expired:readiness='EXPIRED'
                 elif any(x in ('TERMINAL_FAIL','CANCELLED_BEFORE_SEND') for x in dep):readiness='BLOCKED_DEPENDENCY'
                 elif state=='UNBOUND':readiness='UNBOUND'
-                elif all(x=='TERMINAL_PASS' for x in dep):readiness='READY'
+                elif all(x=='TERMINAL_PASS' for x in dep):
+                    readiness='READY'
+                    if 'domain' in rec['plan']:
+                        from core import vnext_experiment
+                        try:vnext_experiment.require_stage(kernel,db,kernel._load(db,cd))
+                        except vnext_experiment.DomainWaiting as exc:readiness='WAITING_OWNER_FREEZE' if 'not frozen' in str(exc) else 'WAITING_DOMAIN_EVIDENCE'
+                        except vnext_experiment.DomainBlocked:readiness='BLOCKED_DOMAIN'
                 else:readiness='WAITING_DEPENDENCY'
             else:readiness=state
             operation=None
@@ -176,6 +204,18 @@ def status(kernel,envelope):
                 if stored is not None and stored['submission'] is not None:
                     operation=json.loads(stored['submission'])['operation'];hex_digest(operation)
             if state in ('SUBMITTING','UNKNOWN_AFTER_SEND') and operation is None:raise Denied('missing graph recovery operation')
-            rows.append({'id':n['id'],'contract':cd,'effect':effect,'operation':operation,'state':state,'readiness':readiness,'deps':n['deps']})
+            entry={'id':n['id'],'contract':cd,'effect':effect,'operation':operation,'state':state,'readiness':readiness,'deps':n['deps']}
+            if experiment is not None:
+                stage=vnext_experiment.stage_record(kernel,db,experiment,n['id'])
+                entry.update(domain_outcome=None if stage is None else stage['body']['outcome'],domain_proof=None if stage is None else stage['proof'])
+                if state in ('TERMINAL_PASS','TERMINAL_FAIL'):
+                    if stage is None:entry['readiness']='WAITING_DOMAIN_ORACLE'
+                    elif stage['body']['outcome']=='FAIL':entry['readiness']='DOMAIN_FAIL'
+            rows.append(entry)
         aggregate='TERMINAL_PASS' if all(r['state']=='TERMINAL_PASS' for r in rows) else ('STOPPED_LOCAL' if is_stopped else ('EXPIRED' if expired else ('HOLD_UNKNOWN' if any(r['state']=='UNKNOWN_AFTER_SEND' for r in rows) else ('HOLD_FAIL' if any(r['state'] in ('TERMINAL_FAIL','CANCELLED_BEFORE_SEND') for r in rows) else 'IN_PROGRESS'))))
-        return {'graph':b['graph'],'state':aggregate,'nodes':rows,'authority':'NONE','provider_cancel':'NOT_CONFIRMED'}
+        if aggregate in ('IN_PROGRESS','TERMINAL_PASS') and experiment is not None:
+            if any(r['readiness'] in ('BLOCKED_DOMAIN','DOMAIN_FAIL') for r in rows):aggregate='HOLD_DOMAIN'
+            elif aggregate=='TERMINAL_PASS' and not all(r['domain_outcome']=='PASS' for r in rows):aggregate='WAITING_DOMAIN_EVIDENCE'
+        out={'graph':b['graph'],'state':aggregate,'nodes':rows,'authority':'NONE','provider_cancel':'NOT_CONFIRMED'}
+        if experiment is not None:out['domain_experiment']=experiment['experiment']
+        return out
