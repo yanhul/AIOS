@@ -103,6 +103,20 @@ def project_workspace(client,base):
     return data,products
 
 
+def public_writer_graph(contract):
+    """Construct the one-node owner plan and graph-bound contract. No signing,
+    claim, enrollment or authority: these bytes are separate owner envelopes."""
+    if type(contract) is not dict or "graph" in contract or "graph_node" in contract or contract.get("capability") != REPO_PUBLIC_WRITER_CAPABILITY:
+        raise Denied("unbound public writer contract required")
+    # The review mission identity remains unchanged. A graph cannot create a
+    # second contract for the same signed review plan.
+    graph_plan = {"store": contract["store"], "tenant": contract["tenant"], "project": contract["project"],
+                  "name": "public-writer-" + digest(contract)[:16], "nodes": [
+                      {"id": "writer", "template_sha256": digest(contract), "deps": []}],
+                  "expires": contract["expires"]}
+    return graph_plan, {**contract, "graph": digest(graph_plan), "graph_node": "writer"}
+
+
 class PublicWriterCLI(TimonCLI):
     def __init__(self,repo,state,workspace,private_home,*,git_dir,plan,prompt):
         super().__init__(repo,state,workspace,private_home)

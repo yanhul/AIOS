@@ -178,6 +178,7 @@
     "docs/dr-reset/B25-SSH-TRANSPORT.md",
     "core/vnext_task_control.py",
     "scripts/dr_reset_task_control.py",
-    "docs/dr-reset/B26-TASK-CONTROL.md"
+    "docs/dr-reset/B26-TASK-CONTROL.md",
+    "docs/dr-reset/B27-GRAPH-WRITER.md"
   ]
 }

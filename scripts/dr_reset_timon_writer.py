@@ -22,7 +22,7 @@ from core.vnext_git_capture import Capture
 from core.vnext_ledger import Ledger
 from core.vnext_repo_review import validate_plan,oid
 from core.vnext_repo_decision import suite_cases,MAX_SUITE
-from core.vnext_timon_writer import (PublicWriterCLI,PublicWriterReceiver,input_bytes,assemble_public_candidate,sha,MAX_PROMPT,MAX_CODE)
+from core.vnext_timon_writer import (PublicWriterCLI,PublicWriterReceiver,input_bytes,assemble_public_candidate,sha,MAX_PROMPT,MAX_CODE,public_writer_graph)
 from scripts.dr_reset_repo_verify import manifest,run_review,bounded_file
 
 
@@ -44,6 +44,7 @@ def main(argv=None):
     p.add_argument('--base-commit',required=True);p.add_argument('--path',required=True)
     p.add_argument('--function',action='append',required=True);p.add_argument('--allow-import',action='append',default=[])
     p.add_argument('--cache-policy',choices=('none','reproducible-pyc-v1'),required=True)
+    p.add_argument('--graph-bound',action='store_true',help='B27: bind same writer contract to signed one-node graph; no additional attempt')
     a=p.parse_args(argv);os.umask(0o077);root=a.root.resolve(strict=True)
     if root!=a.root or not root.is_dir() or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077 or list(root.iterdir()):
         raise SystemExit('BLOCKED: fresh private root required')
@@ -76,6 +77,11 @@ def main(argv=None):
               'node':REPO_PUBLIC_WRITER_NODE,'worker':'worker','issuer':'issuer','capability':REPO_PUBLIC_WRITER_CAPABILITY,
               'manifest':REPO_PUBLIC_WRITER_MANIFEST,'policy':REPO_PUBLIC_WRITER_POLICY,'receiver':'receiver','receiver_instance':receiver.instance,
               'target':'candidate.py','action':'propose','source':plan['suite'],'proposal_input':sha(before),'oracle_suite':plan['suite'],'oracle_runner':plan['runner'],'cost_usd':0,'max_attempts':1,'expires':now+540}
+    graph=None
+    if a.graph_bound:
+        graph_plan,contract=public_writer_graph(contract)
+        graph=call('owner','mission-graph-plan',graph_plan)['graph']
+        if graph!=contract['graph']:raise Denied('graph registration rebound')
     cd=call('owner','contract',contract);effect=kernel.effect_id(contract)
     permit={'id':'public-writer-permit','contract':cd,'worker':'worker','issuer_epoch':1,'permit_epoch':1,'expires':now+420}
     call('worker','claim',{'contract':cd,'effect':effect},permit=sign('issuer','permit',permit))
@@ -103,6 +109,13 @@ def main(argv=None):
                 attempt=db.execute('SELECT mission,state FROM timon_attempts WHERE operation=?',(sub['operation'],)).fetchone()
             if attempt is not None:summary.update(mission=attempt[0],receiver_state=attempt[1])
         except sqlite3.Error:pass
+    if graph is not None:
+        # Graph status is a canonical signed query to the same anchor; it
+        # never causes a second send or changes the review result.
+        try:summary['graph_status']=call('owner','mission-graph-status',{'store':ledger.store_id,'graph':graph})
+        except (Denied,OSError):summary['graph_status']={'graph':graph,'state':'UNKNOWN','authority':'NONE','provider_cancel':'NOT_CONFIRMED'}
+        summary['graph']=graph
+        if summary['verdict']=='PASS' and summary['graph_status']['state']!='TERMINAL_PASS':summary['verdict']='HOLD'
     (state/'summary.json').write_text(json.dumps(summary,sort_keys=True)+'\n');print(json.dumps(summary,sort_keys=True))
     return 0 if summary['verdict']=='PASS' else 1
 
