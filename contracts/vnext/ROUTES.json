@@ -1,5 +1,5 @@
 {
-  "version": "B19-reference-1",
+  "version": "B20-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -165,6 +165,8 @@
     "scripts/dr_reset_timon_repo_stage.py",
     "scripts/dr_reset_timon_stage.py",
     "scripts/dr_reset_timon_writer.py",
-    "scripts/dr_reset_try_is_diagnostic.py"
+    "scripts/dr_reset_try_is_diagnostic.py",
+    "docs/dr-reset/B19-DATA-FRESHNESS.md",
+    "docs/dr-reset/B20-SYSTEMD-QUALIFICATION.md"
   ]
 }

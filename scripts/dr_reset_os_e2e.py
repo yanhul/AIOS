@@ -12,7 +12,6 @@ from pathlib import Path
 import pwd
 import re
 import shutil
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -31,11 +30,43 @@ ROLES=("owner","issuer","worker","broker","oracle","witness")
 ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"}
 
 
+def systemd_properties(role,user,group,private_dir,socket_dir):
+    """Exact transient-unit confinement; paths are provisioned by this test."""
+    if role not in ("kernel","witness"):raise ValueError("unknown service role")
+    return [
+        "Type=exec","User="+user.pw_name,"Group="+str(user.pw_gid),"SupplementaryGroups="+group,
+        "WorkingDirectory=/","UMask=0077","NoNewPrivileges=yes","ProtectSystem=strict",
+        "ProtectHome=yes","PrivateTmp=yes","RestrictAddressFamilies=AF_UNIX",
+        "CapabilityBoundingSet=","RestrictSUIDSGID=yes","TasksMax=64","MemoryMax=256M",
+        "ReadWritePaths="+str(private_dir)+" "+str(socket_dir),
+        "Restart=no","KillMode=control-group","TimeoutStopSec=8s",
+    ]
+
+
+def verify_systemd_process(uid,properties,status):
+    """Verify actual live PID identity and effective process restrictions."""
+    for key,expected in {"ActiveState":"active","SubState":"running","NoNewPrivileges":"yes",
+                         "ProtectSystem":"strict","ProtectHome":"yes","PrivateTmp":"yes",
+                         "RestrictAddressFamilies":"AF_UNIX","RestrictSUIDSGID":"yes",
+                         "Restart":"no","KillMode":"control-group"}.items():
+        if properties.get(key)!=expected:raise AssertionError("systemd property mismatch: "+key)
+    if properties.get("CapabilityBoundingSet","MISSING")!="":raise AssertionError("nonempty capability bounding set")
+    if not properties.get("MainPID","").isdigit() or int(properties["MainPID"])<=0:raise AssertionError("missing actual main PID")
+    if status.get("Uid","").split()!=[str(uid)]*4:raise AssertionError("actual service UID mismatch")
+    if status.get("NoNewPrivs")!="1" or int(status.get("CapEff","1"),16)!=0 or int(status.get("CapBnd","1"),16)!=0:
+        raise AssertionError("actual process privilege gate not enforced")
+    if status.get("Seccomp")!="2":raise AssertionError("actual service seccomp filter missing")
+
+
 def main():
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID","")):
         raise SystemExit("BLOCKED: only disposable GitHub Linux CI, never shared VPS")
     if sys.platform!="linux":raise SystemExit("BLOCKED: Linux required")
-    base=Path(tempfile.mkdtemp(prefix="aios-b5-ci-",dir="/tmp"))
+    if Path("/proc/1/comm").read_text().strip()!="systemd" or not shutil.which("systemd-run"):
+        raise SystemExit("BLOCKED: disposable CI systemd manager required; no direct-process fallback")
+    # PrivateTmp masks /tmp and /var/tmp. The service package and per-role
+    # directories are under /run, never a shared-host install path.
+    base=Path(tempfile.mkdtemp(prefix="aios-b20-ci-",dir="/run"))
     base.chmod(0o755)
     tag=uuid.uuid4().hex[:8];group="a5g"+tag
     users={};procs={};checks=[];created_group=False
@@ -74,25 +105,61 @@ def main():
         return reply.get("value")
     def no(reply):
         if reply.get("ok") is not False:raise AssertionError("unexpected authority: "+str(reply))
+    def properties(unit):
+        keys=("LoadState","MainPID","ActiveState","SubState","NoNewPrivileges","ProtectSystem","ProtectHome",
+              "PrivateTmp","RestrictAddressFamilies","CapabilityBoundingSet","RestrictSUIDSGID","Restart","KillMode")
+        r=subprocess.run(["systemctl","show",unit,*[f"--property={k}" for k in keys]],env=ENV,capture_output=True,text=True,timeout=15)
+        p=dict(line.split("=",1) for line in r.stdout.splitlines() if "=" in line)
+        if r.returncode and p.get("LoadState")!="not-found":raise RuntimeError("cannot verify unit state: "+unit)
+        return p
+    starts=[]
     def start(role):
-        source="import sys;from core.vnext_service import load_config,serve_"+role+";serve_"+role+"(load_config(sys.argv[1]))"
-        log=base/f"{role}.log"
-        with log.open("ab") as f:
-            p=subprocess.Popen(role_argv(role,source,config),env=ENV,stdout=f,stderr=f,start_new_session=True)
-        procs[role]=p
+        # Probe inside the same process before starting the service. A
+        # configured seccomp flag alone cannot establish AF_INET denial.
+        source=("import sys,socket,errno\n"
+                "for family in (socket.AF_INET,socket.AF_INET6):\n"
+                " try: s=socket.socket(family,socket.SOCK_STREAM)\n"
+                " except OSError as e:\n  assert e.errno in (errno.EAFNOSUPPORT,errno.EPERM,errno.EACCES),e\n"
+                " else:\n  s.close();raise RuntimeError('network socket permitted')\n"
+                "sys.path.insert(0,"+repr(str(lib))+")\n"
+                "from core.vnext_service import load_config,serve_"+role+"\nserve_"+role+"(load_config(sys.argv[1]))")
+        unit="aios-b20-"+tag+"-"+role+"-"+str(len(starts)+1)+".service"
+        props=systemd_properties(role,users[role],group,dirs[role],sockets[role].parent)
+        procs[role]=unit # record before launch, so partial failure is cleaned
+        cmd(["systemd-run","--quiet","--unit="+unit,*["--property="+p for p in props],
+             "--setenv=LANG=C.UTF-8","--setenv=PYTHONDONTWRITEBYTECODE=1",python,"-I","-B","-c",source,str(config)])
         deadline=time.monotonic()+35
         while time.monotonic()<deadline:
-            if p.poll() is not None:raise RuntimeError(role+" service failed: "+log.read_text(errors="replace")[-3000:])
-            if sockets[role].exists():return
+            p=properties(unit)
+            if p.get("ActiveState")=="failed":
+                log=cmd(["journalctl","--no-pager","-n","25","-u",unit]).stdout
+                raise RuntimeError(role+" systemd service failed: "+log[-3000:])
+            if sockets[role].is_socket() and p.get("ActiveState")=="active":
+                pid=int(p["MainPID"])
+                status=dict((k,v.strip()) for k,v in (line.split(":",1) for line in Path(f"/proc/{pid}/status").read_text().splitlines() if ":" in line))
+                verify_systemd_process(users[role].pw_uid,p,status)
+                root=Path(f"/proc/{pid}/root")
+                # statvfs follows the live service mount namespace through
+                # /proc/PID/root, not just the manager's declared properties.
+                assert os.statvfs(root / str(lib).lstrip("/")).f_flag & os.ST_RDONLY
+                assert not os.statvfs(root / str(dirs[role]).lstrip("/")).f_flag & os.ST_RDONLY
+                assert not os.statvfs(root / str(sockets[role].parent).lstrip("/")).f_flag & os.ST_RDONLY
+                # Ensure the socket and status really belong to this unit
+                # (the subsequent signed SO_PEERCRED IPC also checks UID).
+                starts.append({"role":role,"pid":pid,"uid":users[role].pw_uid,"no_new_privileges":True,"capabilities":0,"seccomp_filter":True,"inet_socket_denied":True,"release_readonly":True,"private_state_writable":True})
+                return
             time.sleep(.1)
-        raise RuntimeError(role+" socket never appeared: "+log.read_text(errors="replace")[-3000:])
+        raise RuntimeError(role+" systemd socket never appeared")
     def stop(role):
-        p=procs.pop(role,None)
-        if p is not None:
-            if p.poll() is None:
-                os.killpg(p.pid,signal.SIGTERM)
-                try:p.wait(timeout=8)
-                except subprocess.TimeoutExpired:os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=5)
+        unit=procs.get(role)
+        if unit is not None:
+            # Never remove the socket, state or UID while a unit is active.
+            state=properties(unit)
+            if state.get("LoadState")!="not-found":cmd(["systemctl","stop",unit])
+            state=properties(unit)
+            if state.get("LoadState")!="not-found" and (state.get("ActiveState") not in ("inactive","failed") or state.get("MainPID")!="0"):
+                raise AssertionError("systemd unit not stopped")
+            procs.pop(role)
         path=sockets.get(role)
         if path is not None and path.exists():
             if not path.is_socket():raise AssertionError("unexpected non-socket at fixture endpoint")
@@ -163,6 +230,7 @@ def main():
         config.chmod(0o644)
         run("witness","import sys;from core.vnext_service import witness_init,load_config;witness_init(load_config(sys.argv[1]))",config)
         start("witness");start("kernel")
+        checks.append("B20 actual systemd transient units with separate UID, no-new-privileges, zero capabilities and seccomp")
         # The actual worker cannot read the trusted stores or any other key.
         secrets=[ledger,anchor,*(dirs[r]/"key" for r in ("owner","issuer","broker","oracle","witness"))]
         denied=json.loads(run("worker","import json,sys;r=[]\nfor p in sys.argv[1:]:\n try:\n  open(p,'rb').read();r.append(False)\n except PermissionError:r.append(True)\nprint(json.dumps(r))",*secrets))
@@ -358,7 +426,7 @@ def main():
         checks.append("restored old ledger refused by independent retained witness head")
         result={"status":"PASS_B5_LINUX_REFERENCE","production":"HOLD","actual_distinct_uids":len(users),
                 "checks":checks,"actual_effects_before_restore":5,"actual_effects_after_restore":0,"actual_graph_effects":len(graph_effects),"actual_graph_stops":1,
-                "external_model_calls":0,"scope":"isolated local counter + distinct UID signed socket IPC"}
+                "external_model_calls":0,"systemd_unit_starts":starts,"scope":"disposable CI systemd services + isolated local counter + distinct UID signed socket IPC"}
         print(json.dumps(result,sort_keys=True))
     finally:
         for role in list(procs):stop(role)
