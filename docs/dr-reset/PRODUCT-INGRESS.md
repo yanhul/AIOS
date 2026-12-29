@@ -35,8 +35,18 @@ UNKNOWN, not automatic retry.
 
 The real source-review command family exposes `review plan`,
 `review observe`, `review manifest`, `review verify`, `review status`,
-and `review finalize-writer`, backed by the existing pinned Git capture
+and `review finalize-writer`, plus the operational `review run` path,
+backed by the existing pinned Git capture
 and independent Orchestra verifier, not a new raw shell interface.
+`review run` consumes a registered owner plan with `execution_mode:
+one-shot-oracle-v1`; the separate oracle captures exact Git objects, obtains
+one durably anchored admission, runs the existing strict pinned Orchestra
+verifier and retains the signed decision before submission. The kernel
+requires the exact admission proof and shows UNKNOWN while admitted only.
+A new local root or nonce cannot re-admit the same plan. An uncertain reply
+is reconciled using owner status; an already-signed retained decision can
+be explicitly submitted via `review reconcile-decision` without rerunning
+the verifier. See [operational review](PRODUCT-REVIEW.md).
 `task-control provision/serve` uses the pre-bound OpenDuet owner bridge.
 `experiment`, `memory` and `authority` expose only the explicit
 signed roles shown by `routes`. No commands for arbitrary providers,

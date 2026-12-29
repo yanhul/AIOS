@@ -7,7 +7,7 @@ a permit, a publication request, or an external effect.
 import json
 import re
 from core.vnext_authority import Denied,digest,exact,hex_digest,identifier,integer
-from core.vnext_repo_decision import validate_decision
+from core.vnext_repo_decision import validate_decision,ORACLE_RUN_MODE
 
 MAX_SCOPE=32
 MAX_CHANGED_BYTES=1024*1024
@@ -35,7 +35,9 @@ def path(value):
 
 
 def validate_plan(b):
-    exact(b,"store tenant project repo base_commit base_tree scope max_changed_bytes oracle suite runner expires"+(" writer" if type(b) is dict and "writer" in b else ""))
+    exact(b,"store tenant project repo base_commit base_tree scope max_changed_bytes oracle suite runner expires"+(" writer" if type(b) is dict and "writer" in b else "")+(" execution_mode" if type(b) is dict and "execution_mode" in b else ""))
+    if "execution_mode" in b and (b["execution_mode"]!=ORACLE_RUN_MODE or "writer" in b):
+        raise Denied("unsupported one-shot independent review mode")
     hex_digest(b["store"])
     for k in ("tenant","project","oracle"):identifier(b[k])
     if type(b["repo"]) is not str or not REPO.fullmatch(b["repo"]):
@@ -193,6 +195,51 @@ def _observed(kernel,db,rec):
     return observed
 
 
+def _run_admission(kernel,db,rec,observed):
+    pid=rec["review_id"];row=_event(db,"REPO_REVIEW_RUN_ADMITTED",pid)
+    if row is None:return None
+    if rec["plan"].get("execution_mode")!=ORACLE_RUN_MODE:
+        raise Denied("unexpected review admission")
+    proof=db.execute("SELECT envelope FROM proofs WHERE digest=? AND subject=? AND kind='repo-review-run-admit'",(row["proof"],pid)).fetchone()
+    if proof is None:raise Denied("missing review admission proof")
+    signed=json.loads(proof["envelope"]);oracle,b,_=kernel._signed(signed,"oracle","repo-review-run-admit")
+    exact(b,"store plan observation run")
+    for k in b:hex_digest(b[k])
+    if (oracle,b["store"],b["plan"],b["observation"],digest(signed))!=(rec["plan"]["oracle"],rec["plan"]["store"],pid,observed["proof"],row["proof"]) or row!={"body":b,"oracle":oracle,"proof":digest(signed),"authority":"NONE"}:
+        raise Denied("review admission proof mismatch")
+    return row
+
+
+def admit_run(kernel,envelope):
+    """Reserve one independent verification, never return a second admission.
+
+    This is local reviewed test execution, not provider acceptance or effect
+    authority. An uncertain acknowledgment is not permission to rerun.
+    """
+    oracle,b,signed=kernel._signed(envelope,"oracle","repo-review-run-admit")
+    exact(b,"store plan observation run")
+    for k in b:hex_digest(b[k])
+    if kernel.anchor is None or b["store"]!=kernel.ledger.store_id:raise Denied("anchored review required")
+    with kernel._transaction() as db:
+        rec=_plan(kernel,db,b["plan"]);plan=rec["plan"]
+        if plan.get("execution_mode")!=ORACLE_RUN_MODE or oracle!=plan["oracle"] or plan["expires"]<=kernel._now():
+            raise Denied("wrong or expired one-shot review plan")
+        obs=_observed(kernel,db,rec)
+        if obs is None or obs["proof"]!=b["observation"]:raise Denied("exact observed proposal required")
+        if _run_admission(kernel,db,rec,obs) is not None or _event(db,"REPO_REVIEW_DECISION",b["plan"]) is not None:
+            raise Denied("review already admitted; reconcile only, do not rerun")
+        row={"body":b,"oracle":oracle,"proof":kernel._proof(db,b["plan"],"repo-review-run-admit",signed),"authority":"NONE"}
+        kernel._event(db,"REPO_REVIEW_RUN_ADMITTED",b["plan"],row)
+        return {"review_id":b["plan"],"run":b["run"],"admission":row["proof"],"status":"ADMITTED_ONCE","authority":"NONE"}
+
+
+def _check_run(kernel,db,rec,observed,b):
+    if rec["plan"].get("execution_mode")==ORACLE_RUN_MODE:
+        admission=_run_admission(kernel,db,rec,observed)
+        if admission is None or b.get("run_admission")!=admission["proof"]:
+            raise Denied("review decision lacks exact one-shot admission")
+
+
 def _decision_record(b,oracle,observed,signed,verdict):
     return {"review_id":b["plan"],"oracle":oracle,"observation":observed["observation"],
             "observation_proof":observed["proof"],"decision":b,"proof":digest(signed),
@@ -210,6 +257,7 @@ def _decision(kernel,db,rec,observed):
     oracle,b,_=kernel._signed(signed,"oracle","repo-review-decision")
     if oracle!=rec["plan"]["oracle"]:raise Denied("wrong independent review oracle")
     verdict=validate_decision(b,rec["plan"],observed)
+    _check_run(kernel,db,rec,observed,b)
     expected=_decision_record(b,oracle,observed,signed,verdict)
     if prior!=expected:raise Denied("stored review decision proof mismatch")
     return expected
@@ -227,6 +275,7 @@ def decide(kernel,envelope):
         observed=_observed(kernel,db,rec)
         if observed is None:raise Denied("missing prior proposal observation")
         verdict=validate_decision(b,plan,observed)
+        _check_run(kernel,db,rec,observed,b)
         record=_decision_record(b,oracle,observed,signed,verdict)
         prior=_decision(kernel,db,rec,observed)
         if prior is not None:
@@ -250,4 +299,9 @@ def status(kernel,envelope):
         observed=_observed(kernel,db,rec)
         if observed is None:return rec
         decision=_decision(kernel,db,rec,observed)
-        return decision if decision is not None else observed
+        if decision is not None:return decision
+        admission=_run_admission(kernel,db,rec,observed)
+        if admission is not None:
+            return {**observed,"status":"REVIEW_RUN_ADMITTED","verification":"UNKNOWN",
+                    "run":admission["body"]["run"],"run_admission":admission["proof"]}
+        return observed

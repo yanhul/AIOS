@@ -34,6 +34,7 @@ RELAY=MappingProxyType({
     ("mission","decide"):("oracle","decision"),
     ("mission","decide-artifact"):("oracle","artifact-decision"),
     ("review","finalize-writer"):("oracle","repo-writer-finalize"),
+    ("review","reconcile-decision"):("oracle","repo-review-decision"),
     ("memory","promote"):("owner","memory-promote"),
     ("memory","read"):("worker","memory-read"),
 })
@@ -41,6 +42,7 @@ LOCAL=MappingProxyType({
     ("review","observe"):"review-observe",
     ("review","manifest"):"review-manifest",
     ("review","verify"):"review-verify",
+    ("review","run"):"review-run",
     ("task-control","provision"):"task-provision",
     ("task-control","serve"):"task-serve",
 })
@@ -145,12 +147,18 @@ def main(argv=None):
     if route in RELAY:return _relay_main(route,args[2:])
     if route in LOCAL:
         command=LOCAL[route]
+        if command=="review-run":
+            from scripts.dr_reset_review_run import main as run
+            return run(args[2:])
         if command=="review-observe":
             from scripts.dr_reset_repo_observe import main as observe
             return observe(args[2:])
-        if command in ("review-manifest","review-verify"):
+        if command=="review-verify":
+            from scripts.dr_reset_review_run import legacy_verify_main
+            return legacy_verify_main(args[2:])
+        if command=="review-manifest":
             from scripts.dr_reset_repo_verify import main as verify
-            return verify([command.split("-",1)[1],*args[2:]])
+            return verify(["manifest",*args[2:]])
         if command in ("task-provision","task-serve"):
             from scripts.dr_reset_task_control import main as control
             return control([command.split("-",1)[1],*args[2:]])

@@ -1815,6 +1815,9 @@
               ]
             }
           }
+        },
+        "execution_mode": {
+          "const": "one-shot-oracle-v1"
         }
       }
     },
@@ -2208,6 +2211,10 @@
             "PASS",
             "FAIL"
           ]
+        },
+        "run_admission": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },
@@ -3369,6 +3376,60 @@
           "pattern": "^[0-9a-f]{128}$"
         }
       }
+    },
+    "repo-review-run-admit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "plan",
+        "observation",
+        "run"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "plan": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "observation": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "run": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "repo-review-run-admitEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signer",
+        "kind",
+        "body",
+        "signature"
+      ],
+      "properties": {
+        "signer": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$"
+        },
+        "kind": {
+          "const": "repo-review-run-admit"
+        },
+        "body": {
+          "$ref": "#/$defs/repo-review-run-admit"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
     }
   },
   "oneOf": [
@@ -3745,6 +3806,18 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/experiment-coverageEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/repo-review-run-admitEnvelope"
         }
       }
     }

@@ -318,6 +318,7 @@ def main():
               "oracle_sha256":ORACLE_DIGEST,"dependency_inventory_sha256":"a"*64,
               "adapter_sha256":"b"*64,"python_sha256":"c"*64}
         plan={"store":store,"tenant":"public","project":"fixture","repo":"yanhul/AIOS",
+              "execution_mode":"one-shot-oracle-v1",
               "base_commit":review_base,"base_tree":review_tree,
               "scope":[{"path":"README.md","op":"modify"}],"max_changed_bytes":1024,
               "oracle":"oracle","suite":hashlib.sha256(review_suite).hexdigest(),"runner":digest(review_runner),"expires":int(time.time())+120}
@@ -336,6 +337,18 @@ def main():
         assert observation["observation"]["changes"][0]["after"]["sha256"]==hashlib.sha256(b"after\n").hexdigest()
         assert ok(operator("owner","review-status",sign("owner","repo-review-status",{"store":store,"plan":registered["review_id"]})))==observation
         checks.append("distinct oracle UID independently captures signed Git proposal; no test PASS or authority")
+        # New operational gate: the independent oracle must first obtain a
+        # durable one-shot admission bound to this exact real Git observation.
+        admit_body={"store":store,"plan":registered["review_id"],"observation":observation["proof"],"run":"d"*64}
+        admit=sign("oracle","repo-review-run-admit",admit_body)
+        no(ask("worker",{"request":admit}))
+        admitted=ok(ask("oracle",{"request":admit}))
+        assert admitted=={"review_id":registered["review_id"],"run":"d"*64,"admission":digest(admit),"status":"ADMITTED_ONCE","authority":"NONE"}
+        no(ask("oracle",{"request":admit}))
+        no(ask("oracle",{"request":sign("oracle","repo-review-run-admit",{**admit_body,"run":"e"*64})}))
+        held=ok(operator("owner","review-status",sign("owner","repo-review-status",{"store":store,"plan":registered["review_id"]})))
+        assert held["status"]=="REVIEW_RUN_ADMITTED" and held["verification"]=="UNKNOWN" and held["run_admission"]==digest(admit)
+        checks.append("OPERATIONAL_REVIEW_ADMISSION: real Git observation, actual peer oracle UID, anchored admission once; replay/new nonce denied; owner UNKNOWN before verdict")
         # Only the designated oracle role may record the typed result. Here
         # the fixture observation is derived from actual expected test bytes;
         # actual external Orchestra/runtime evidence is a separate VPS gate.
@@ -345,12 +358,13 @@ def main():
            "evidence_id":"ev_ipc_fixture","report_sha256":"d"*64,"snapshot_sha256":"e"*64,
            "source_read_only":True,"source_unchanged":True,
            "cases":[{"id":"fixture","exit":0,"stdout_sha256":hashlib.sha256(b"after\n").hexdigest(),"sandboxed":True}],
-           "verdict":"PASS"}
+           "verdict":"PASS","run_admission":digest(admit)}
         decision_envelope=sign("oracle","repo-review-decision",d)
+        no(ask("oracle",{"request":sign("oracle","repo-review-decision",{**d,"run_admission":"f"*64})}))
         no(ask("worker",{"request":decision_envelope}))
         false={**d,"cases":[{**d["cases"][0],"stdout_sha256":"0"*64}]}
         no(ask("oracle",{"request":sign("oracle","repo-review-decision",false)}))
-        reviewed=ok(ask("oracle",{"request":decision_envelope}))
+        reviewed=ok(product("oracle",("review","reconcile-decision"),decision_envelope))
         assert reviewed["status"]=="REVIEW_PASS_ONLY" and reviewed["authority"]=="NONE"
         assert ok(operator("owner","review-status",sign("owner","repo-review-status",{"store":store,"plan":registered["review_id"]})))==reviewed
         checks.append("distinct oracle UID typed review fixture; false PASS refused; no effect authority")

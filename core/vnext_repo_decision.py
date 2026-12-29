@@ -9,6 +9,7 @@ ORCHESTRA_TREE="a023a30dae01b58da8a3f187a2ce7216a11941e0"
 ORACLE_DIGEST="4f0c9601cb227be23392558513f65460685ec9a58f87b1622bb3396493cfe2eb"
 MAX_SUITE=24*1024
 MAX_CASES=32
+ORACLE_RUN_MODE="one-shot-oracle-v1"
 
 
 def _pairs(pairs):
@@ -60,7 +61,13 @@ def runner_manifest(r):
 
 
 def validate_decision(b,plan,observed):
-    exact(b,"store plan observation base_commit candidate_commit candidate_tree suite runner evidence_id report_sha256 snapshot_sha256 source_read_only source_unchanged cases verdict")
+    run_mode=plan.get("execution_mode")==ORACLE_RUN_MODE
+    # The legacy pinned verifier produces the same preliminary body. The
+    # kernel, not the pure case checker, mandates admission for an accepted
+    # one-shot decision. This preserves historical runner byte identity.
+    has_admission=run_mode and type(b) is dict and "run_admission" in b
+    exact(b,"store plan observation base_commit candidate_commit candidate_tree suite runner evidence_id report_sha256 snapshot_sha256 source_read_only source_unchanged cases verdict"+(" run_admission" if has_admission else ""))
+    if has_admission:hex_digest(b["run_admission"])
     obs=observed["observation"]
     for k in ("store","plan","observation","report_sha256","snapshot_sha256"):hex_digest(b[k])
     identifier(b["evidence_id"])

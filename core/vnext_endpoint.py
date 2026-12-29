@@ -98,6 +98,8 @@ class ReferenceEndpoint:
             return self.kernel.reject_repo_writer(request)
         if kind == "repo-writer-finalize":
             return self.kernel.finalize_repo_writer(request)
+        if kind == "repo-review-run-admit":
+            return vnext_repo_review.admit_run(self.kernel,request)
         if kind == "repo-review-decision":
             return vnext_repo_review.decide(self.kernel,request)
         if kind == "repo-review-status":
