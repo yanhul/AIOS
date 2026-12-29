@@ -15,7 +15,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from core.vnext_ledger import Ledger
 from core.vnext_anchor import AnchorDenied
-from core.vnext_oracle_contract import check_decision
+from core.vnext_oracle_contract import check_decision, artifact_tree, hash_json
+from core import vnext_horde_contract as horde
 
 VERSION = "aios.dr-reset.v2"
 CAPABILITY = "fixture.counter"
@@ -245,18 +246,25 @@ class Kernel:
             raise Denied("incomplete oracle binding")
         if contract["oracle_suite"] is not None:
             hex_digest(contract["oracle_suite"]);hex_digest(contract["oracle_runner"])
-            if contract["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES):
+            if contract["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,horde.CAPABILITY,*REPO_WRITER_CAPABILITIES):
                 raise Denied("artifact oracle requires cooperative fixture")
         for key in ("cost_usd", "max_attempts", "expires"):
             integer(contract[key])
         if type(contract["capability"]) is not str:raise Denied("invalid capability")
-        policy={REPO_DOC_CAPABILITY:REPO_DOC_POLICY, REPO_CODE_CAPABILITY:REPO_CODE_POLICY, REPO_PUBLIC_WRITER_CAPABILITY:REPO_PUBLIC_WRITER_POLICY}.get(contract["capability"],POLICY)
+        policy={REPO_DOC_CAPABILITY:REPO_DOC_POLICY, REPO_CODE_CAPABILITY:REPO_CODE_POLICY, REPO_PUBLIC_WRITER_CAPABILITY:REPO_PUBLIC_WRITER_POLICY,horde.CAPABILITY:horde.POLICY}.get(contract["capability"],POLICY)
         if (contract["policy"],contract["cost_usd"],contract["max_attempts"]) != (policy,0,1):
             raise Denied("unsupported policy / budget")
         if contract["capability"]==TIMON_CAPABILITY:
             if contract["action"]!="propose" or contract["target"]!="candidate.py" or contract["oracle_suite"] is None:
                 raise Denied("Timon is a bounded synthetic proposal only")
             hex_digest(contract["proposal_input"])
+        elif contract["capability"]==horde.CAPABILITY:
+            if ("graph" not in contract or contract["graph_node"]!="writer" or
+                (contract["tenant"],contract["project"],contract["node"],contract["target"],contract["action"],
+                 contract["proposal_input"],contract["source"],contract["oracle_suite"])!=(
+                    "public","horde-free-fixture","horde-fixture","candidate.py","propose",
+                    artifact_tree(horde.BEFORE),artifact_tree(horde.AFTER),hash_json(horde.SUITE))):
+                raise Denied("only graph-bound exact public Horde fixture")
         elif contract["capability"]==REPO_DOC_CAPABILITY:
             if (contract["action"],contract["target"],contract["node"])!=("propose",REPO_DOC_TARGET,REPO_DOC_NODE) or contract["oracle_suite"] is None:
                 raise Denied("only bounded public AIOS doc pilot")
@@ -278,8 +286,8 @@ class Kernel:
         if contract["capability"] == CAPABILITY:
             if contract["manifest"]!=MANIFEST or contract["receiver"]!="local" or contract["receiver_instance"] is not None:
                 raise Denied("unsupported local fixture manifest/receiver")
-        elif contract["capability"] in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES):
-            manifest={COOPERATIVE_CAPABILITY:COOPERATIVE_MANIFEST,TIMON_CAPABILITY:TIMON_MANIFEST,
+        elif contract["capability"] in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,horde.CAPABILITY,*REPO_WRITER_CAPABILITIES):
+            manifest={COOPERATIVE_CAPABILITY:COOPERATIVE_MANIFEST,TIMON_CAPABILITY:TIMON_MANIFEST,horde.CAPABILITY:horde.MANIFEST,
                       REPO_DOC_CAPABILITY:REPO_DOC_MANIFEST,REPO_CODE_CAPABILITY:REPO_CODE_MANIFEST,REPO_PUBLIC_WRITER_CAPABILITY:REPO_PUBLIC_WRITER_MANIFEST}[contract["capability"]]
             if self.anchor is None or contract["manifest"]!=manifest or self.principals.get(
                     contract["receiver"],Principal("",b"")).role!="receiver":
@@ -601,7 +609,7 @@ class Kernel:
             if row is None:
                 raise Denied("unknown effect")
             c=self._load(db,row["contract"])
-            if c["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES) or self.anchor is None:
+            if c["capability"] not in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,horde.CAPABILITY,*REPO_WRITER_CAPABILITIES) or self.anchor is None:
                 raise Denied("wrong cooperative capability")
             if row["state"]!="CLAIMED":
                 # No new submission grant on resume/duplicate/lost response.
@@ -616,7 +624,7 @@ class Kernel:
                             "issuer":c["issuer"],"receiver":c["receiver"],"receiver_instance":c["receiver_instance"],"broker":broker,
                             "target":c["target"],"capability":c["capability"],
                             "manifest":c["manifest"],"attempt":1,"cost_usd":0}
-                if c["capability"] in (TIMON_CAPABILITY,*REPO_WRITER_CAPABILITIES):
+                if c["capability"] in (TIMON_CAPABILITY,horde.CAPABILITY,*REPO_WRITER_CAPABILITIES):
                     submission.update(proposal_input=c["proposal_input"],source=c["source"])
                 if c["capability"] in REPO_WRITER_CAPABILITIES:
                     submission["review_id"]=c["mission"]
@@ -636,6 +644,10 @@ class Kernel:
         # cooperative AIOS epoch fence at actual remote model acceptance.
         # The capability is explicitly restricted to a synthetic proposal.
         return self._receiver_gate(envelope,receiver,instance,TIMON_CAPABILITY)
+
+    def horde_proposal_gate(self,envelope,receiver,instance):
+        # Local process-launch fence only, not remote API acceptance.
+        return self._receiver_gate(envelope,receiver,instance,horde.CAPABILITY)
 
     def repo_doc_proposal_gate(self,envelope,receiver,instance):
         # Local launch fence, not a remote model acceptance guarantee.
@@ -744,6 +756,19 @@ class Kernel:
                     raise Denied("invalid fixture baseline")
                 if proof["turn_proof"] not in ("live-turn-complete","result-before-scoped-stop") or proof["git_verification"] not in ("exact-inventory+opencode-marker","semantic-recovery-opencode-marker"):
                     raise Denied("unsupported proposal evidence mode")
+                facts["proposal"]=proof
+            elif sub["capability"]==horde.CAPABILITY:
+                proof=receipt.get("proposal")
+                exact(proof,"input_tree candidate_tree route model request_sha256 response_sha256 response_id total_cost_usd free_only turn_proof")
+                for key in ("input_tree","candidate_tree","request_sha256","response_sha256"):
+                    hex_digest(proof[key])
+                identifier(proof["response_id"])
+                if ((proof["input_tree"],proof["candidate_tree"],proof["route"],proof["model"],
+                     proof["request_sha256"],proof["total_cost_usd"],proof["free_only"],proof["turn_proof"])!=(
+                      sub["proposal_input"],sub["source"],horde.ROUTE,horde.MODEL,horde.REQUEST_SHA,
+                      0,True,"http-200-terminal-stop") or type(proof["total_cost_usd"]) is not int
+                      or proof["free_only"] is not True):
+                    raise Denied("Horde response evidence mismatch")
                 facts["proposal"]=proof
             elif sub["capability"] in REPO_WRITER_CAPABILITIES:
                 from core import vnext_repo_review

@@ -122,6 +122,7 @@
     "core/vnext_mission_loop.py",
     "core/vnext_oracle.py",
     "core/vnext_oracle_contract.py",
+    "core/vnext_horde_contract.py",
     "core/vnext_receiver.py",
     "core/vnext_repo_decision.py",
     "core/vnext_repo_review.py",

@@ -12,6 +12,7 @@ import sys
 import tempfile
 from core.vnext_oracle_contract import artifact_tree,hash_bytes,hash_json,validate_suite,check_decision
 from core.vnext_authority import VERSION,canonical
+from core import vnext_horde_contract as horde
 
 
 def runner_manifest():
@@ -40,9 +41,11 @@ class ArtifactOracle:
         """Independent read-only fixture evidence, never use a caller PASS."""
         with sqlite3.connect(self._receiver_db.as_uri()+"?mode=ro",uri=True) as db:
             row=db.execute("SELECT submission,receipt FROM applied WHERE operation=?",(operation,)).fetchone()
-            actual_artifact=None
+            actual_artifact=None;raw_horde=None
             if row is not None and "proposal" in json.loads(row[1])["body"]:
                 actual_artifact=db.execute("SELECT data,proof FROM proposal_artifacts WHERE operation=?",(operation,)).fetchone()
+                if json.loads(row[0]).get("capability")==horde.CAPABILITY:
+                    raw_horde=db.execute("SELECT response FROM horde_attempts WHERE operation=? AND state='OBSERVED'",(operation,)).fetchone()
         if row is None:
             raise ValueError("receiver evidence missing")
         sub,receipt=map(json.loads,row)
@@ -55,6 +58,9 @@ class ArtifactOracle:
                 raise ValueError("actual proposal artifact mismatch")
             if artifact_tree(data)!=body["proposal"]["candidate_tree"]:
                 raise ValueError("proposal tree mismatch")
+            if sub.get("capability")==horde.CAPABILITY and (raw_horde is None or
+                    horde.check_response(raw_horde[0])!=(data,body["proposal"])):
+                raise ValueError("Horde raw response evidence differs")
             facts["proposal"]=body["proposal"]
         evidence=hash_json(facts)
         if (receipt["signer"],receipt["kind"],body["store"],body["effect"],body["operation"],

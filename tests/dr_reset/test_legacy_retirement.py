@@ -51,6 +51,8 @@ def test_actual_reference_bundle_excludes_legacy_and_runs_headless_fixture(tmp_p
         for p in registry["historical_modules_excluded"]:
             assert p not in z.namelist()
         assert not any(p.startswith(("tests/","research/","adapters/",".github/")) for p in z.namelist())
+        assert "core/vnext_horde_contract.py" in z.namelist()
+        assert not {"core/vnext_horde_http.py","core/vnext_horde_stage.py","scripts/dr_reset_horde_stage.py"}&set(z.namelist())
         z.extractall(src)
     code="import sys,importlib.util;sys.path.insert(0,sys.argv[1]);import core.vnext_endpoint;assert importlib.util.find_spec('core.runtime') is None;assert importlib.util.find_spec('core.governed_memory') is None;from scripts.dr_reset_reference_demo import main;main()"
     p=subprocess.run([sys.executable,"-I","-c",code,str(src)],cwd=tmp_path,capture_output=True,text=True,timeout=20)
