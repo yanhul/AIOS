@@ -6,7 +6,7 @@ must authenticate the OS/process boundary too. No socket or live provider here.
 import json
 from core.vnext_authority import Denied, exact
 from core.vnext_broker import FixtureBroker
-from core import vnext_memory, vnext_repo_review
+from core import vnext_memory, vnext_repo_review, vnext_mission
 
 MAX_BYTES = 131072
 
@@ -46,6 +46,12 @@ class ReferenceEndpoint:
             exact(message, "request permit")
             return self.kernel.claim(request, message["permit"])
         exact(message, "request")
+        if kind == "mission-graph-plan":
+            return vnext_mission.register(self.kernel,request)
+        if kind == "mission-graph-status":
+            return vnext_mission.status(self.kernel,request)
+        if kind == "mission-graph-stop":
+            return vnext_mission.stop(self.kernel,request)
         if kind == "contract":
             return self.kernel.register(request)
         if kind == "send":

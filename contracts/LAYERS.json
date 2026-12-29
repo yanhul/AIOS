@@ -36,7 +36,8 @@
       "core.vnext_witness_ipc",
       "core.vnext_repo_review",
       "core.vnext_git_capture",
-      "core.vnext_repo_decision"
+      "core.vnext_repo_decision",
+      "core.vnext_mission"
     ],
     "5": [
       "core.mutation",
@@ -49,10 +50,12 @@
       "core.vnext_ledger"
     ],
     "4": [
-      "core.orchestrator"
+      "core.orchestrator",
+      "core.vnext_graph_scheduler"
     ],
     "3": [
-      "core.durable_loop"
+      "core.durable_loop",
+      "core.vnext_mission_loop"
     ],
     "2": [
       "core.runtime",

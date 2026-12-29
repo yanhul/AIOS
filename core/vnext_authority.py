@@ -233,7 +233,8 @@ class Kernel:
 
     def register(self, envelope):
         owner, contract, signed_contract = self._signed(envelope, "owner", "contract")
-        exact(contract, "version store owner tenant project mission node worker issuer capability manifest policy receiver receiver_instance target action source proposal_input oracle_suite oracle_runner cost_usd max_attempts expires")
+        exact(contract, "version store owner tenant project mission node worker issuer capability manifest policy receiver receiver_instance target action source proposal_input oracle_suite oracle_runner cost_usd max_attempts expires"+(" graph graph_node" if "graph" in contract or "graph_node" in contract else ""))
+        if "graph" in contract:hex_digest(contract["graph"]);identifier(contract["graph_node"])
         if contract["owner"] != owner or contract["version"] != VERSION or contract["store"] != self.ledger.store_id:
             raise Denied("contract identity")
         for key in ("tenant", "project", "mission", "node", "worker", "issuer", "receiver", "target"):
@@ -319,6 +320,9 @@ class Kernel:
                     if vnext_repo_review._observed(self,db,rec) is not None:
                         raise Denied("review plan already observed; no writer launch")
                     self._event(db,"REPO_WRITER_CONTRACT",contract["mission"],{"contract":cd})
+            if "graph" in contract:
+                from core import vnext_mission
+                vnext_mission.validate_contract(self,db,contract,cd,bind=True)
             if not db.execute("SELECT 1 FROM contracts WHERE digest=?", (cd,)).fetchone():
                 db.execute("INSERT INTO contracts VALUES(?,?)", (cd, canonical(contract)))
                 self._proof(db,cd,"contract",signed_contract)
@@ -328,7 +332,7 @@ class Kernel:
     @staticmethod
     def effect_id(contract):
         return digest({key: contract[key] for key in
-                       ("store","tenant", "project", "mission", "node", "capability", "receiver", "receiver_instance", "target", "action")})
+                       ("store","tenant", "project", "mission", "node", "capability", "receiver", "receiver_instance", "target", "action", *(("graph","graph_node") if "graph" in contract else ()))})
 
     def _load(self, db, cd):
         row = db.execute("SELECT body FROM contracts WHERE digest=?", (cd,)).fetchone()
@@ -350,6 +354,9 @@ class Kernel:
         return p,signed_permit
 
     def _active(self, db, contract, permit, deadlines=None, *, persist=True):
+        if "graph" in contract:
+            from core import vnext_mission
+            vnext_mission.require_ready(self,db,contract)
         now = self._now()
         if min(contract["expires"], permit["expires"]) <= now:
             raise Denied("expired authority")
