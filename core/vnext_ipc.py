@@ -46,11 +46,39 @@ def recv_frame(sock):
         value=float(text)
         if not math.isfinite(value):raise IPCError("nonfinite JSON")
         return value
-    try:return json.loads(_read(sock,n).decode(),object_pairs_hook=_object,parse_constant=_nonfinite,parse_float=_float)
+    def _check(obj):
+        if isinstance(obj,str):
+            if any(0xD800<=ord(ch)<=0xDFFF for ch in obj):raise IPCError("unpaired surrogate")
+        elif isinstance(obj,dict):
+            for key,val in obj.items():
+                if isinstance(key,str):_check(key)
+                _check(val)
+        elif isinstance(obj,(list,tuple)):
+            for item in obj:_check(item)
+    try:
+        value=json.loads(_read(sock,n).decode(),object_pairs_hook=_object,parse_constant=_nonfinite,parse_float=_float)
+        _check(value)
+        return value
     except (UnicodeError,ValueError,RecursionError) as exc:raise IPCError("invalid JSON frame") from exc
 
 
 def send_frame(sock,value):
+    def _check(obj,seen):
+        if isinstance(obj,str):
+            if any(0xD800<=ord(ch)<=0xDFFF for ch in obj):raise IPCError("unpaired surrogate")
+        elif isinstance(obj,dict):
+            ident=id(obj)
+            if ident in seen:return
+            seen.add(ident)
+            for key,val in obj.items():
+                if isinstance(key,str):_check(key,seen)
+                _check(val,seen)
+        elif isinstance(obj,(list,tuple)):
+            ident=id(obj)
+            if ident in seen:return
+            seen.add(ident)
+            for item in obj:_check(item,seen)
+    _check(value,set())
     raw=json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode()
     if not 0<len(raw)<=MAX_FRAME:raise IPCError("frame bound")
     sock.sendall(struct.pack("!I",len(raw))+raw)
