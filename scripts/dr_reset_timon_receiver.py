@@ -188,7 +188,7 @@ def main(argv=None):
         p.add_argument("--"+n,type=Path,required=True)
     for n in ("receiver","effect","operation"):p.add_argument("--"+n,required=True)
     p.add_argument("--backend-profile",type=Path)
-    a=p.parse_args(argv);os.umask(0o077)
+    a=p.parse_args(argv);previous_umask=os.umask(0o077)
     try:
         cfg=load_config(a.config)
         # The earlier local-CLI gate is retained only for reference fixtures;
@@ -203,6 +203,10 @@ def main(argv=None):
     except (ValueError,OSError,AnchorDenied,sqlite3.Error,KeyError):
         print(json.dumps({"status":"HOLD_UNKNOWN_OR_DENIED","authority":"NONE","retry":False,
                           "remote_acceptance":"UNKNOWN","provider_cancel":"NOT_CONFIRMED"}));return 2
+    finally:
+        # The CLI can also be invoked by a long-lived trusted controller or
+        # test process; do not leak its private umask into unrelated work.
+        os.umask(previous_umask)
 
 
 if __name__=="__main__":raise SystemExit(main())

@@ -284,5 +284,10 @@ def test_operational_entrypoint_has_no_legacy_cli_fallback(monkeypatch,tmp_path,
     argv=[]
     for n in ("config","state-root","key","timon-repo","timon-state","workspace","source-git-dir","prompt","plan","receiver","effect","operation"):
         argv += ["--"+n,str(tmp_path)]
-    assert product.main(argv)==2
-    assert "HOLD_UNKNOWN_OR_DENIED" in capsys.readouterr().out
+    original=os.umask(0o022)
+    try:
+        assert product.main(argv)==2
+        assert os.umask(0o022)==0o022 # no process-global private umask leak
+        assert "HOLD_UNKNOWN_OR_DENIED" in capsys.readouterr().out
+    finally:
+        os.umask(original)
