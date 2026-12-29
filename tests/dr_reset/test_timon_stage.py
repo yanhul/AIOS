@@ -223,3 +223,34 @@ def test_trusted_git_disables_background_maintenance_without_changing_config(tmp
     monkeypatch.setattr(cli,"_run",lambda argv,**kwargs:(calls.append(argv),SimpleNamespace(stdout=b"ok\n"))[1])
     assert cli._git("commit","-qm","fixture")=="ok"
     assert calls==[["git","-c","maintenance.auto=false","-c","gc.auto=0","-C",str(cli.workspace),"commit","-qm","fixture"]]
+
+@pytest.mark.parametrize("cost",[1,-1,0.01,None,False,True,"0",float("nan"),float("inf"),float("-inf")])
+@pytest.mark.parametrize("before",[True,False])
+@pytest.mark.parametrize("recovery",[True,False])
+def test_every_result_cost_must_be_known_exact_zero(cost,before,recovery):
+    r=valid_result()
+    extra={"type":"result","payload":{"is_error":False,"stop_reason":"tool_use","total_cost_usd":cost}}
+    r["events"].insert(0 if before else 1,extra)
+    stop=None
+    if recovery:
+        r.update(status="terminated",interrupted_reason="killed",ended_at=1798461055484)
+        for event in r["events"]:event["timestamp"]=1798461055021
+        stop="2026-12-28T12:30:55.423+00:00 [stop] agent fixture by daemon: 1 mission(s)"
+    with pytest.raises(Denied):
+        verify_timon_evidence(r,MID,valid_lines(),1,stopped_after=stop)
+
+
+def test_missing_result_cost_refused_even_with_zero_end_turn():
+    r=valid_result()
+    r["events"].append({"type":"result","payload":{"is_error":False,"stop_reason":"tool_use"}})
+    with pytest.raises(Denied):
+        verify_timon_evidence(r,MID,valid_lines(),1)
+
+
+def test_multiple_zero_results_still_need_end_turn():
+    r=valid_result()
+    r["events"].insert(0,{"type":"result","payload":{"is_error":False,"stop_reason":"tool_use","total_cost_usd":0.0}})
+    assert verify_timon_evidence(r,MID,valid_lines(),1)["total_cost_usd"]==0
+    r["events"][1]["payload"]["stop_reason"]="tool_use"
+    with pytest.raises(Denied):
+        verify_timon_evidence(r,MID,valid_lines(),1)

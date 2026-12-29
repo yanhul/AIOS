@@ -84,6 +84,9 @@ def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None):
         if e.get("type")=="result":
             if not isinstance(p,dict) or p.get("is_error") is not False:
                 raise Denied("Timon provider returned error")
+            # A zero-cost end_turn cannot hide a paid/unknown earlier or later result.
+            if type(p.get("total_cost_usd")) not in (int,float) or p["total_cost_usd"]!=0:
+                raise Denied("unknown/paid Timon result event")
             if stopped_after is not None and (type(e.get("timestamp")) is not int or e["timestamp"]>stop_ms):
                 raise Denied("result not before scoped stop")
             outcome.append(p)
