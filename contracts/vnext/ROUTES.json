@@ -1,5 +1,5 @@
 {
-  "version": "B16-reference-1",
+  "version": "B17-reference-1",
   "production": "HOLD",
   "default_route": "BLOCKED",
   "public_signed_kinds": [
@@ -138,6 +138,7 @@
     "docs/dr-reset/B14-DURABLE-MISSION-DAG.md",
     "docs/dr-reset/B15-OS-GRAPH-QUALIFICATION.md",
     "docs/dr-reset/B16-OFFLINE-EXPERIMENT-ADAPTER.md",
+    "docs/dr-reset/B17-TRY-IS-DIAGNOSTIC.md",
     "docs/dr-reset/B2-RECOVERY.md",
     "docs/dr-reset/B3-TIMON-STAGING.md",
     "docs/dr-reset/B4-LEGACY-MIGRATION.md",
@@ -160,6 +161,7 @@
     "scripts/dr_reset_timon_repo_reject.py",
     "scripts/dr_reset_timon_repo_stage.py",
     "scripts/dr_reset_timon_stage.py",
-    "scripts/dr_reset_timon_writer.py"
+    "scripts/dr_reset_timon_writer.py",
+    "scripts/dr_reset_try_is_diagnostic.py"
   ]
 }
