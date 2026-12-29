@@ -28,3 +28,14 @@ def test_independently_derive_historical_diagnostic_comparison(metrics,expected)
 @pytest.mark.parametrize('metrics',[{'trade_count':True,'total_return':0,'profit_factor':1.1,'max_drawdown':0},{'trade_count':20,'total_return':float('nan'),'profit_factor':1.1,'max_drawdown':0}])
 def test_diagnostic_gate_rejects_invalid_metrics(metrics):
     with pytest.raises(Denied):d.diagnostic_gate(metrics)
+
+
+def test_builds_exact_domain_graph_before_sandbox():
+    from core.vnext_mission import validate_plan,template
+    from core.vnext_experiment import STAGES,stage_subject
+    plan={'store':'a'*64,'graph':'b'*64,'repo':'yanhul/try','code_commit':'1'*40,'code_tree':'2'*40,'dataset_sha256':'d'*64,'feature_manifest_sha256':'e'*64,'protocol_sha256':'f'*64,'cost_model_sha256':'1'*64,'candidate_sha256':'2'*64,'oracle':'oracle','expires':600,
+          'partitions':[{'role':'is','start':0,'end':60,'sha256':'3'*64},{'role':'validation','start':60,'end':80,'sha256':'4'*64},{'role':'oos','start':80,'end':100,'sha256':'5'*64}]}
+    graph,contracts=d.graph_inputs(plan['store'],468,plan,100);validate_plan(graph)
+    assert set(contracts)==set(STAGES)
+    assert all(c['source']==stage_subject(plan,n) for n,c in contracts.items())
+    assert all(n['template_sha256']==template(contracts[n['id']]) for n in graph['nodes'])

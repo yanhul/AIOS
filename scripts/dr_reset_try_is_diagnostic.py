@@ -26,6 +26,7 @@ from core.vnext_endpoint import ReferenceEndpoint
 from core.vnext_git_capture import Capture
 from core.vnext_experiment import DOMAIN,STAGES,DEPS,stage_subject,validate
 from core.vnext_graph_scheduler import next_turn
+from core.vnext_mission import template
 from scripts.dr_reset_repo_verify import manifest,extract_orchestra,bounded_file
 
 TRY_COMMIT='cfe92d7efc6ee399cb0c63d67db80934f029f95f'
@@ -141,6 +142,12 @@ def stage_snapshot(root,reader,bc):
     return workspace,tree,parts,source_manifest,sha(candidate),expected,sha(selected['research/validation_policy.py'][1]),sha(selected['research/cost_model.py'][1])
 
 
+def graph_inputs(store,bc,plan,now):
+    templates={n:{'version':VERSION,'store':store,'owner':'owner','tenant':'public','project':'try-is-diagnostic','mission':'historical-BC'+str(bc),'node':n,'worker':'worker','issuer':'issuer','capability':CAPABILITY,'manifest':MANIFEST,'policy':POLICY,'receiver':'local','receiver_instance':None,'target':'counter','action':'increment','source':stage_subject(plan,n),'proposal_input':None,'oracle_suite':None,'oracle_runner':None,'cost_usd':0,'max_attempts':1,'expires':now+450} for n in STAGES}
+    gp={'store':store,'tenant':'public','project':'try-is-diagnostic','name':'historical-BC'+str(bc),'domain':DOMAIN,'nodes':[{'id':n,'template_sha256':template(templates[n]),'deps':DEPS[n]} for n in sorted(STAGES)],'expires':now+600}
+    return gp,templates
+
+
 def run_one(root,reader,bc,runner,runner_pin):
     root.mkdir(mode=0o700);workspace,tree,parts,source_manifest,candidate,expected,policy_sha,cost_sha=stage_snapshot(root,reader,bc)
     before=inventory(workspace);(root/'input-manifest.json').write_text(json.dumps({'code':source_manifest,'workspace':before,'partitions':parts,'candidate':candidate,'expected_is':expected},sort_keys=True)+'\n')
@@ -157,8 +164,7 @@ def run_one(root,reader,bc,runner,runner_pin):
     def call(role,kind,b,**extra):return ReferenceEndpoint(kernel).handle(canonical({'request':sign(role,kind,b),**extra}).encode())
     now=int(time.time());plan={'store':ledger.store_id,'graph':'a'*64,'repo':'yanhul/try','code_commit':TRY_COMMIT,'code_tree':tree,'dataset_sha256':DATA_SHA,'feature_manifest_sha256':digest(source_manifest),
         'protocol_sha256':digest({'mode':'historical-IS-diagnostic-only','policy_sha256':policy_sha,'driver_sha256':sha(DRIVER.encode()),'runner':runner_pin,'historical_IS_metrics':expected,'stop_after':'is'}),'cost_model_sha256':cost_sha,'candidate_sha256':candidate,'partitions':parts,'oracle':'oracle','expires':now+500}
-    templates={n:{'version':VERSION,'store':ledger.store_id,'owner':'owner','tenant':'public','project':'try-is-diagnostic','mission':'historical-BC'+str(bc),'node':n,'worker':'worker','issuer':'issuer','capability':CAPABILITY,'manifest':MANIFEST,'policy':POLICY,'receiver':'local','receiver_instance':None,'target':'counter','action':'increment','source':stage_subject(plan,n),'proposal_input':None,'oracle_suite':None,'oracle_runner':None,'cost_usd':0,'max_attempts':1,'expires':now+450} for n in STAGES}
-    gp={'store':ledger.store_id,'tenant':'public','project':'try-is-diagnostic','name':'historical-BC'+str(bc),'domain':DOMAIN,'nodes':[{'id':n,'template_sha256':template(templates[n]),'deps':DEPS[n]} for n in sorted(STAGES)],'expires':now+600}
+    gp,templates=graph_inputs(ledger.store_id,bc,plan,now)
     graph=call('owner','mission-graph-plan',gp)['graph'];plan['graph']=graph;validate(plan);experiment=call('owner','experiment-plan',plan)['experiment']
     contracts={n:{**c,'graph':graph,'graph_node':n} for n,c in templates.items()}
     for n,c in contracts.items():
