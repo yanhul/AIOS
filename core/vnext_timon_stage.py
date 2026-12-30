@@ -320,26 +320,86 @@ class TimonCLI:
             raise SpawnUncertain("missing mission identity",self._correlate_read_only())
         return mission
 
+    def _observation_snapshot(self,mission):
+        """Diagnostic only. Never elevate event presence into provider acceptance."""
+        dbpath=(self.state/"timon.db").as_uri()+"?mode=ro"
+        empty={"session_ready":False,"events":{},"result_error":None}
+        try:
+            with sqlite3.connect(dbpath,uri=True,timeout=1) as db:
+                row=db.execute("SELECT status,interrupted_reason FROM missions WHERE id=?",(mission,)).fetchone()
+                events=db.execute("""SELECT type,count(*),min(timestamp),max(timestamp)
+                    FROM events WHERE mission_id=? AND typeof(timestamp)='integer' AND type IN ('system','assistant','result','tool_use','tool_result')
+                    GROUP BY type""",(mission,)).fetchall()
+                ready=db.execute("""SELECT 1 FROM events WHERE mission_id=? AND type='system'
+                    AND CASE WHEN json_valid(payload) THEN
+                    json_extract(payload,'$.subtype')='init' AND json_extract(payload,'$.backend')='opencode'
+                    AND json_extract(payload,'$.model')=? ELSE 0 END LIMIT 1""",(mission,MODEL)).fetchone()
+                result=db.execute("""SELECT CASE WHEN json_valid(payload) THEN
+                    CASE WHEN json_extract(payload,'$.is_error')=1 THEN
+                      CASE WHEN instr(lower(substr(json_extract(payload,'$.error'),1,500)),'free usage limit reached')>0 THEN 'FREE_LIMIT_REPORTED'
+                           WHEN instr(lower(substr(json_extract(payload,'$.error'),1,500)),'produced nothing for too long')>0 THEN 'ACP_IDLE_TIMEOUT'
+                           ELSE 'PROVIDER_OR_SESSION_ERROR' END END END
+                    FROM events WHERE mission_id=? AND type='result' ORDER BY id DESC LIMIT 1""",(mission,)).fetchone()
+            statuses=("queued","running","completed","failed","terminated")
+            reasons=("rate_limit","exhausted","killed","timeout")
+            return {"session_ready":ready is not None,
+                    "status":row[0] if row and row[0] in statuses else None,
+                    "interrupted_reason":row[1] if row and row[1] in reasons else None,
+                    "events":{x[0]:{"count":x[1],"first_ms":x[2],"last_ms":x[3]} for x in events},
+                    "result_error":result[0] if result else None}
+        except (sqlite3.Error,OSError):
+            return {**empty,"unavailable":True}
+
     def _observe_turn(self,mission):
-        # Actual CLI polls ?view=status; its one full result remains local only.
+        # Only the native one-shot lane gets a distinct bounded observation
+        # budget. ACP itself owns 120s request/idle timers and 10s cancel
+        # grace; the outer observer must not preempt those at the same 120s.
+        # A session init proves local setup, NOT that an upstream call occurred.
         watch=getattr(self,"watch",None)
-        if watch is None:
-            res=self._run([self.cli,"wait",mission,"--timeout=120","--json"],timeout=145,allow_fail=True)
-        else:
-            end=time.monotonic()+120
-            while True:
-                watch()
-                remaining=end-time.monotonic()
-                if remaining<=0:raise Denied("poll timeout; observe existing mission, never respawn")
-                window=max(1,min(5,int(remaining)))
-                res=self._run([self.cli,"wait",mission,"--timeout="+str(window),"--json"],timeout=window+10,allow_fail=True)
-                watch()
-                if res.returncode!=3:break
-        if res.returncode==3:
-            raise Denied("poll timeout; observe existing mission, never respawn")
-        if res.returncode:
-            raise Denied("mission observer failed")
-        result=json.loads(res.stdout)
+        native=watch is not None and getattr(self,"backend_profile",None) is not None
+        phase="SESSION_OPEN" if native else "OBSERVATION"
+        end=time.monotonic()+(270 if native else 120)
+        phase_end=min(end,time.monotonic()+135) if native else end
+        try:
+            if watch is None:
+                res=self._run([self.cli,"wait",mission,"--timeout=120","--json"],timeout=145,allow_fail=True)
+            else:
+                while True:
+                    watch()
+                    now=time.monotonic()
+                    if native and phase=="SESSION_OPEN" and self._observation_snapshot(mission)["session_ready"] and now<phase_end:
+                        phase="TURN_OBSERVATION"
+                        phase_end=min(end,now+135)
+                    now=time.monotonic()
+                    remaining=min(end,phase_end)-now
+                    if remaining<1:raise Denied("poll timeout "+phase+"; observe existing mission, never respawn")
+                    window=max(1,min(5,int(remaining)))
+                    # Never let a hung local CLI extend the hard/phase budget.
+                    try:
+                        res=self._run([self.cli,"wait",mission,"--timeout="+str(window),"--json"],
+                                      timeout=min(window+10,remaining),allow_fail=True)
+                    except subprocess.TimeoutExpired as exc:
+                        raise Denied("local observer timeout; never respawn") from exc
+                    watch()
+                    if time.monotonic()>min(end,phase_end):
+                        raise Denied("poll timeout "+phase+"; observe existing mission, never respawn")
+                    if res.returncode!=3:break
+            if res.returncode==3:
+                raise Denied("poll timeout; observe existing mission, never respawn")
+            if res.returncode:
+                raise Denied("mission observer failed")
+            result=json.loads(res.stdout)
+        except Denied as exc:
+            if native:
+                category=self._observation_snapshot(mission)["result_error"]
+                if category:raise Denied(str(exc)+"; diagnostic="+category) from exc
+            raise
+        finally:
+            if native:
+                # Retain only fixed labels/counts/timestamps, no prompt,
+                # transcript, error body, credential, or session ID.
+                diagnostic={"mission":mission,"phase":phase,**self._observation_snapshot(mission)}
+                (self.home/"observation-diagnostic.json").write_text(canonical(diagnostic))
         tag=f"[strict-route:{mission[:8]}]"
         lines=[]
         for log in sorted((self.state/"tmp").glob("daemon-*.log")):
@@ -348,7 +408,12 @@ class TimonCLI:
         dbpath=(self.state/"timon.db").as_uri()+"?mode=ro"
         with sqlite3.connect(dbpath,uri=True) as db:
             row=db.execute("SELECT free_only FROM missions WHERE id=?",(mission,)).fetchone()
-        evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0])
+        try:evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0])
+        except Denied as exc:
+            if native:
+                category=diagnostic["result_error"]
+                if category:raise Denied(str(exc)+"; diagnostic="+category) from exc
+            raise
         (self.home/"turn-evidence.json").write_text(canonical({"mission":mission,**evidence}))
         # Stop the scoped agent before inspecting mutable output.
         self.stop()
