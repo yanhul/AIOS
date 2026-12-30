@@ -127,3 +127,44 @@ def test_outcome_after_original_120s_still_requires_exact_success_and_stop(tmp_p
     monkeypatch.setattr(c,"stop",lambda:stops.append(clock[0]))
     assert c._observe_turn(MID)["turn_complete"] is True
     assert stops==[145] and read(c)["events"]["result"]["count"]==1
+
+@pytest.mark.parametrize("kind,category",[
+    ("backend_failed","BACKEND_EXIT_REPORTED"),
+    ("spawn_failed","BACKEND_SPAWN_FAILED"),
+    ("fence_refused","FENCE_REFUSAL_REPORTED"),
+    ("rate_limit_event","RATE_LIMIT_EVENT_REPORTED"),
+    ("turn_interrupted","TURN_INTERRUPTED_REPORTED"),
+])
+def test_no_result_failure_markers_survive_stop_without_payload(tmp_path,monkeypatch,kind,category):
+    c,clock,_,event=fixture(tmp_path,monkeypatch)
+    event(OTHER,"result",{"is_error":True,"error":"free usage limit reached"},9)
+    event(MID,kind,{"exitCode":42,"stderr":"private prompt", "sessionId":"secret"},10)
+    monkeypatch.setattr(c,"_run",lambda *args,**kw:SimpleNamespace(returncode=1,stdout=b""))
+    with pytest.raises(Denied,match="diagnostic="+category):c._observe_turn(MID)
+    d=read(c); assert d["failure_category"]==category and d["result_error"] is None
+    assert d["events"][kind]["count"]==1 and "result" not in d["events"]
+    assert d["backend_exit_code"]==(42 if kind=="backend_failed" else None)
+
+@pytest.mark.parametrize("bad",["secret",True,1000000,{"token":"secret"}])
+def test_backend_exit_code_never_copies_untrusted_fields(tmp_path,monkeypatch,bad):
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    event(MID,"backend_failed",{"exitCode":bad,"sessionId":"secret"},10)
+    d=c._observation_snapshot(MID)
+    assert d["backend_exit_code"] is None and d["failure_category"]=="BACKEND_EXIT_REPORTED"
+    assert "secret" not in json.dumps(d)
+
+def test_actual_result_error_takes_priority_over_earlier_backend_exit(tmp_path,monkeypatch):
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    event(MID,"backend_failed",{"exitCode":0},10)
+    event(MID,"result",{"is_error":True,"error":"free usage limit reached"},11)
+    assert c._observation_snapshot(MID)["failure_category"]=="FREE_LIMIT_REPORTED"
+
+def test_persisted_interruption_without_result_is_reported_not_assumed(tmp_path,monkeypatch):
+    c,_,_,_=fixture(tmp_path,monkeypatch)
+    with sqlite3.connect(c.state/"timon.db") as db:
+        db.execute("UPDATE missions SET interrupted_reason='overloaded' WHERE id=?",(MID,))
+    assert c._observation_snapshot(MID)["failure_category"]=="MISSION_OVERLOADED"
+    with sqlite3.connect(c.state/"timon.db") as db:
+        db.execute("UPDATE missions SET interrupted_reason='secret' WHERE id=?",(MID,))
+    d=c._observation_snapshot(MID)
+    assert d["failure_category"] is None and "secret" not in json.dumps(d)

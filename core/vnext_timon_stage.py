@@ -323,12 +323,13 @@ class TimonCLI:
     def _observation_snapshot(self,mission):
         """Diagnostic only. Never elevate event presence into provider acceptance."""
         dbpath=(self.state/"timon.db").as_uri()+"?mode=ro"
-        empty={"session_ready":False,"events":{},"result_error":None}
+        empty={"session_ready":False,"events":{},"result_error":None,"failure_category":None,"backend_exit_code":None}
         try:
             with sqlite3.connect(dbpath,uri=True,timeout=1) as db:
                 row=db.execute("SELECT status,interrupted_reason FROM missions WHERE id=?",(mission,)).fetchone()
                 events=db.execute("""SELECT type,count(*),min(timestamp),max(timestamp)
-                    FROM events WHERE mission_id=? AND typeof(timestamp)='integer' AND type IN ('system','assistant','result','tool_use','tool_result')
+                    FROM events WHERE mission_id=? AND typeof(timestamp)='integer' AND type IN ('system','assistant','result','tool_use','tool_result',
+                        'backend_failed','spawn_failed','fence_refused','rate_limit_event','turn_interrupted')
                     GROUP BY type""",(mission,)).fetchall()
                 ready=db.execute("""SELECT 1 FROM events WHERE mission_id=? AND type='system'
                     AND CASE WHEN json_valid(payload) THEN
@@ -340,13 +341,31 @@ class TimonCLI:
                            WHEN instr(lower(substr(json_extract(payload,'$.error'),1,500)),'produced nothing for too long')>0 THEN 'ACP_IDLE_TIMEOUT'
                            ELSE 'PROVIDER_OR_SESSION_ERROR' END END END
                     FROM events WHERE mission_id=? AND type='result' ORDER BY id DESC LIMIT 1""",(mission,)).fetchone()
+                # A process can exit without any result. The daemon persists a
+                # backend_failed event carrying stderr; only retain its bounded
+                # numeric exit code, never text, session IDs or paths.
+                exit_row=db.execute("""SELECT CASE WHEN json_valid(payload) THEN
+                    CASE WHEN json_type(payload,'$.exitCode')='integer'
+                         AND json_extract(payload,'$.exitCode') BETWEEN -255 AND 255
+                         THEN json_extract(payload,'$.exitCode') END END
+                    FROM events WHERE mission_id=? AND type='backend_failed' ORDER BY id DESC LIMIT 1""",(mission,)).fetchone()
             statuses=("queued","running","completed","failed","terminated")
-            reasons=("rate_limit","exhausted","killed","timeout")
+            reasons=("rate_limit","exhausted","backend_unavailable","overloaded","request_refused",
+                     "permission_denied","killed","stopped","timeout","turn_budget","tool_loop",
+                     "step_limit","token_budget","crash","unknown")
+            reason=row[1] if row and row[1] in reasons else None
+            counts={x[0]:{"count":x[1],"first_ms":x[2],"last_ms":x[3]} for x in events}
+            error=result[0] if result else None
+            category=error or next((label for kind,label in (
+                ("spawn_failed","BACKEND_SPAWN_FAILED"),("fence_refused","FENCE_REFUSAL_REPORTED"),
+                ("backend_failed","BACKEND_EXIT_REPORTED"),("rate_limit_event","RATE_LIMIT_EVENT_REPORTED"),
+                ("turn_interrupted","TURN_INTERRUPTED_REPORTED")) if kind in counts),None)
+            if category is None and reason is not None:category="MISSION_"+reason.upper()
             return {"session_ready":ready is not None,
                     "status":row[0] if row and row[0] in statuses else None,
-                    "interrupted_reason":row[1] if row and row[1] in reasons else None,
-                    "events":{x[0]:{"count":x[1],"first_ms":x[2],"last_ms":x[3]} for x in events},
-                    "result_error":result[0] if result else None}
+                    "interrupted_reason":reason,
+                    "events":counts,"result_error":error,"failure_category":category,
+                    "backend_exit_code":exit_row[0] if exit_row else None}
         except (sqlite3.Error,OSError):
             return {**empty,"unavailable":True}
 
@@ -391,7 +410,7 @@ class TimonCLI:
             result=json.loads(res.stdout)
         except Denied as exc:
             if native:
-                category=self._observation_snapshot(mission)["result_error"]
+                category=self._observation_snapshot(mission)["failure_category"]
                 if category:raise Denied(str(exc)+"; diagnostic="+category) from exc
             raise
         finally:
@@ -411,7 +430,7 @@ class TimonCLI:
         try:evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0])
         except Denied as exc:
             if native:
-                category=diagnostic["result_error"]
+                category=diagnostic["failure_category"]
                 if category:raise Denied(str(exc)+"; diagnostic="+category) from exc
             raise
         (self.home/"turn-evidence.json").write_text(canonical({"mission":mission,**evidence}))
