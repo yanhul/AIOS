@@ -62,6 +62,108 @@ def require_no_durable_free_stop(reason):
         raise Denied("Timon durable free-route stop; no proposal or replay")
 
 
+def require_durable_timon_state(status, reason, *, phase):
+    """The DB state is an independent negative veto, not a completion grant.
+
+    A valid turn may remain running until the controller requests its scoped
+    stop. Only a clean completed row or the exact killed termination is
+    admissible after that stop; a failure is never proof of quiescent success.
+    Historical readback requires the latter and independently matches timing.
+    """
+    require_no_durable_free_stop(reason)
+    live = status in ("running", "completed") and reason is None
+    stopped = status == "terminated" and reason == "killed"
+    if phase == "live" and live:
+        return
+    if phase == "historical" and stopped:
+        return
+    if phase == "scope" and (live or stopped or (status == "running" and reason == "killed")):
+        return
+    raise Denied("Timon durable mission state contradicts successful observation")
+
+
+def read_durable_timon_mission(db, mission, *, agent=None, phase, result=None):
+    """Read a pinned mission row under a SQLite snapshot and affirm its phase."""
+    sql = "SELECT free_only,status,interrupted_reason,ended_at FROM missions WHERE id=?"
+    args = (mission,)
+    if agent is not None:
+        sql += " AND agent_name=?"
+        args += (agent,)
+    row = db.execute(sql, args).fetchone()
+    if row is None:
+        raise Denied("missing exact durable mission state")
+    free_only,status,reason,ended = row
+    require_durable_timon_state(status,reason,phase=phase)
+    if type(free_only) is not int or free_only != 1:
+        raise Denied("unknown/paid or non-free durable mission")
+    if phase == "historical" and (result is None or type(ended) is not int or
+                                  type(result.get("ended_at")) is not int or ended != result["ended_at"]):
+        raise Denied("Timon durable mission state stop timestamp mismatch")
+    return free_only,status,reason,ended
+
+
+def verify_timon_result_events(events, *, stop_ms=None):
+    """Shared strict result predicate for both the CLI and SQLite projection."""
+    def unique_pairs(pairs):
+        obj={}
+        for key,value in pairs:
+            if key in obj:raise ValueError("duplicate result key")
+            obj[key]=value
+        return obj
+
+    def nonfinite_constant(_):
+        raise ValueError("nonfinite result constant")
+
+    def finite_float(raw):
+        value=float(raw)
+        if not -float("inf")<value<float("inf"):
+            raise ValueError("nonfinite result number")
+        return value
+
+    outcome=[]
+    for e in events:
+        p=e.get("payload") or {}
+        if isinstance(p,str):
+            if e.get("type")=="result":
+                try:p=json.loads(p,object_pairs_hook=unique_pairs,parse_constant=nonfinite_constant,parse_float=finite_float)
+                except (ValueError,RecursionError) as exc:raise Denied("invalid serialized Timon result") from exc
+            else:
+                try:p=json.loads(p)
+                except ValueError:p={"text":p}
+        if "free usage limit reached" in json.dumps(p).lower():
+            raise Denied("free quota refused")
+        if e.get("type")=="result":
+            if not isinstance(p,dict) or p.get("is_error") is not False:
+                raise Denied("Timon provider returned error")
+            # A zero-cost end_turn cannot hide a paid/unknown earlier or later result.
+            if type(p.get("total_cost_usd")) not in (int,float) or p["total_cost_usd"]!=0:
+                raise Denied("unknown/paid Timon result event")
+            if stop_ms is not None and (type(e.get("timestamp")) is not int or e["timestamp"]>stop_ms):
+                raise Denied("result not before scoped stop")
+            outcome.append(p)
+    # A preceding end_turn cannot prove completion of a later result.
+    # All result events have already been verified as successful and zero-cost.
+    if not outcome or outcome[-1].get("stop_reason")!="end_turn":
+        raise Denied("missing final successful zero-cost end_turn")
+    return len(outcome)
+
+
+def verify_durable_timon_results(db, mission, *, result=None, stopped_after=None):
+    """A stale CLI snapshot cannot override missing, failed or newer DB results."""
+    rows=db.execute("""SELECT timestamp,CASE WHEN length(payload)<=1048576 THEN payload END
+        FROM events WHERE mission_id=? AND type='result' ORDER BY id LIMIT 129""",(mission,)).fetchall()
+    if not rows or len(rows)>128:
+        raise Denied("missing or excessive durable result events")
+    try:
+        stop_ms=None if stopped_after is None else int(datetime.fromisoformat(stopped_after.split()[0].replace("Z","+00:00")).timestamp()*1000)
+        durable=[{"type":"result","timestamp":ts,"payload":payload} for ts,payload in rows]
+        count=verify_timon_result_events(durable,stop_ms=stop_ms)
+        if result is not None and count!=sum(e.get("type")=="result" for e in result.get("events",[])):
+            raise Denied("result count differs from CLI observation")
+    except (ValueError,TypeError,Denied) as exc:
+        raise Denied("Timon durable result evidence contradicts successful observation") from exc
+
+
 def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None,persisted_reason=None):
     require_no_durable_free_stop(persisted_reason)
     if result.get("id")!=mission or result.get("turn_active") is not False:
@@ -83,47 +185,7 @@ def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None,pe
         turn_proof="result-before-scoped-stop"
     if type(result.get("total_cost_usd")) not in (int,float) or result["total_cost_usd"]!=0 or free_only!=1:
         raise Denied("unknown/paid or non-free mission")
-    def unique_pairs(pairs):
-        obj={}
-        for key,value in pairs:
-            if key in obj:raise ValueError("duplicate result key")
-            obj[key]=value
-        return obj
-
-    def nonfinite_constant(_):
-        raise ValueError("nonfinite result constant")
-
-    def finite_float(raw):
-        value=float(raw)
-        if not -float("inf")<value<float("inf"):
-            raise ValueError("nonfinite result number")
-        return value
-
-    outcome=[]
-    for e in result.get("events",[]):
-        p=e.get("payload") or {}
-        if isinstance(p,str):
-            if e.get("type")=="result":
-                try:p=json.loads(p,object_pairs_hook=unique_pairs,parse_constant=nonfinite_constant,parse_float=finite_float)
-                except (ValueError,RecursionError) as exc:raise Denied("invalid serialized Timon result") from exc
-            else:
-                try:p=json.loads(p)
-                except ValueError:p={"text":p}
-        if "free usage limit reached" in json.dumps(p).lower():
-            raise Denied("free quota refused")
-        if e.get("type")=="result":
-            if not isinstance(p,dict) or p.get("is_error") is not False:
-                raise Denied("Timon provider returned error")
-            # A zero-cost end_turn cannot hide a paid/unknown earlier or later result.
-            if type(p.get("total_cost_usd")) not in (int,float) or p["total_cost_usd"]!=0:
-                raise Denied("unknown/paid Timon result event")
-            if stopped_after is not None and (type(e.get("timestamp")) is not int or e["timestamp"]>stop_ms):
-                raise Denied("result not before scoped stop")
-            outcome.append(p)
-    # A preceding end_turn cannot prove completion of a later result.
-    # All result events have already been verified as successful and zero-cost.
-    if not outcome or outcome[-1].get("stop_reason")!="end_turn":
-        raise Denied("missing final successful zero-cost end_turn")
+    verify_timon_result_events(result.get("events",[]),stop_ms=stop_ms if stopped_after is not None else None)
     if not lines or any(ROUTE not in line or f"model={MODEL} credential=anonymous cost=no-billable-credential" not in line for line in lines):
         raise Denied("missing or conflicting strict route")
     return {"route":MODEL,"route_digest":digest(lines),"result_digest":digest(result),
@@ -442,10 +504,12 @@ class TimonCLI:
             with log.open(errors="replace") as fh:
                 lines.extend(line.rstrip("\n") for line in fh if tag in line)
         dbpath=(self.state/"timon.db").as_uri()+"?mode=ro"
-        with sqlite3.connect(dbpath,uri=True) as db:
-            row=db.execute("SELECT free_only,interrupted_reason FROM missions WHERE id=?",(mission,)).fetchone()
-        try:evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],
-                                           persisted_reason=None if row is None else row[1])
+        try:
+            with sqlite3.connect(dbpath,uri=True) as db:
+                db.execute("BEGIN")
+                row=read_durable_timon_mission(db,mission,agent=self.agent,phase="live")
+                evidence=verify_timon_evidence(result,mission,lines,row[0],persisted_reason=row[2])
+                verify_durable_timon_results(db,mission,result=result)
         except Denied as exc:
             if native:
                 category=diagnostic["failure_category"]
@@ -495,9 +559,10 @@ class TimonCLI:
         if len(stops)!=1:
             raise Denied("no unique scoped stop evidence")
         with sqlite3.connect((self.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
-            row=db.execute("SELECT free_only,interrupted_reason FROM missions WHERE id=? AND agent_name=?",(mission,agent)).fetchone()
-        evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0],
-                                       persisted_reason=None if row is None else row[1])
+            db.execute("BEGIN")
+            row=read_durable_timon_mission(db,mission,agent=agent,phase="historical",result=result)
+            evidence=verify_timon_evidence(result,mission,lines,row[0],stopped_after=stops[0],persisted_reason=row[2])
+            verify_durable_timon_results(db,mission,result=result,stopped_after=stops[0])
         base=self._semantic_git()
         baseline=self.home/"fixture-baseline.json"
         mode="semantic-recovery-opencode-marker"

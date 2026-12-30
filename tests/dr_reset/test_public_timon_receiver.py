@@ -365,10 +365,57 @@ def test_native_scope_empty_cannot_override_durable_free_stop(tmp_path,monkeypat
     agent="aios-fenced-test"
     state=tmp_path/"state";state.mkdir()
     with sqlite3.connect(state/"timon.db") as db:
-        db.execute("CREATE TABLE missions(id,agent_name,status,interrupted_reason)")
-        db.execute("INSERT INTO missions VALUES(?,?,?,?)",(mid,agent,"failed",reason))
+        db.execute("CREATE TABLE missions(id,agent_name,status,interrupted_reason,free_only,ended_at)")
+        db.execute("INSERT INTO missions VALUES(?,?,?,?,1,1)",(mid,agent,"failed",reason))
     obs=ScopeObserver(tmp_path/"receiver.db","a"*64,state,agent)
     obs.empty=True;obs.fact={"mission":mid}
     monkeypatch.setattr(obs,"refresh",lambda:None)
     with pytest.raises(Denied,match="durable free-route stop"):
+        obs.wait(mid)
+
+
+@pytest.mark.parametrize("status,reason,accepted",[
+    ("completed",None,True),("terminated","killed",True),
+    ("failed",None,False),("failed","crash",False),
+    ("terminated","timeout",False),("completed","overloaded",False),
+    ("terminated",None,False),("terminated","unknown_future_reason",False),
+])
+def test_native_empty_scope_requires_success_or_exact_controlled_stop(tmp_path,monkeypatch,status,reason,accepted):
+    import sqlite3
+    from scripts.dr_reset_timon_backend_support import ScopeObserver
+    mid="11111111-2222-4333-8444-555555555555"
+    agent="aios-fenced-test"
+    state=tmp_path/"state";state.mkdir()
+    with sqlite3.connect(state/"timon.db") as db:
+        db.execute("CREATE TABLE missions(id,agent_name,status,interrupted_reason,free_only,ended_at)")
+        db.execute("INSERT INTO missions VALUES(?,?,?,?,1,1)",(mid,agent,status,reason))
+        db.execute("CREATE TABLE events(id INTEGER PRIMARY KEY,mission_id,type,timestamp,payload)")
+        db.execute("INSERT INTO events(mission_id,type,timestamp,payload) VALUES(?,?,?,?)",
+                   (mid,"result",1,'{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0}'))
+    obs=ScopeObserver(tmp_path/"receiver.db","a"*64,state,agent)
+    obs.empty=True;obs.fact={"mission":mid}
+    monkeypatch.setattr(obs,"refresh",lambda:None)
+    if accepted:
+        assert obs.wait(mid)["status"]=="LOCAL_SCOPE_EMPTY"
+    else:
+        with pytest.raises(Denied,match="durable mission state"):
+            obs.wait(mid)
+
+
+def test_native_completed_scope_with_late_failed_result_is_not_success(tmp_path,monkeypatch):
+    import json,sqlite3
+    from scripts.dr_reset_timon_backend_support import ScopeObserver
+    mid="11111111-2222-4333-8444-555555555555"
+    agent="aios-fenced-test"
+    state=tmp_path/"state";state.mkdir()
+    with sqlite3.connect(state/"timon.db") as db:
+        db.executescript("CREATE TABLE missions(id,agent_name,status,interrupted_reason,free_only,ended_at);"
+                         "CREATE TABLE events(id INTEGER PRIMARY KEY,mission_id,type,timestamp,payload);")
+        db.execute("INSERT INTO missions VALUES(?,?,?,NULL,1,20)",(mid,agent,"completed"))
+        for i,p in enumerate([{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0},{"is_error":True,"total_cost_usd":0}]):
+            db.execute("INSERT INTO events(mission_id,type,timestamp,payload) VALUES(?,?,?,?)",(mid,"result",10+i,json.dumps(p)))
+    obs=ScopeObserver(tmp_path/"receiver.db","a"*64,state,agent)
+    obs.empty=True;obs.fact={"mission":mid}
+    monkeypatch.setattr(obs,"refresh",lambda:None)
+    with pytest.raises(Denied,match="durable result"):
         obs.wait(mid)

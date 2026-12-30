@@ -166,7 +166,7 @@ def read_stopped_rejection(client,mission,operation):
     """
     import re
     import sqlite3
-    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_timon_evidence
+    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_timon_evidence,read_durable_timon_mission,verify_durable_timon_results
     if type(mission) is not str or not MISSION.fullmatch(mission):
         raise Denied("missing exact stopped mission")
     if not re.fullmatch("[0-9a-f]{64}",operation):raise Denied("invalid operation")
@@ -187,9 +187,10 @@ def read_stopped_rejection(client,mission,operation):
                 if f"[stop] agent {agent} by daemon:" in line:stops.append(line.rstrip("\n"))
     if len(stops)!=1:raise Denied("missing unique scoped stop")
     with sqlite3.connect((client.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
-        row=db.execute("SELECT free_only,interrupted_reason FROM missions WHERE id=? AND agent_name=?",(mission,agent)).fetchone()
-    evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0],
-                                   persisted_reason=None if row is None else row[1])
+        db.execute("BEGIN")
+        row=read_durable_timon_mission(db,mission,agent=agent,phase="historical",result=result)
+        evidence=verify_timon_evidence(result,mission,lines,row[0],stopped_after=stops[0],persisted_reason=row[2])
+        verify_durable_timon_results(db,mission,result=result,stopped_after=stops[0])
     # Earlier durable turn proof must refer to the same successful live turn,
     # not just the same mission label. Current stopped status is independently
     # evaluated above; the stopped result digest may legitimately differ.

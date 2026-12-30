@@ -11,7 +11,7 @@ import threading
 
 from core.vnext_authority import Denied,exact,hex_digest,identifier
 from core.vnext_ipc import _object,_nonfinite
-from core.vnext_timon_stage import require_no_durable_free_stop
+from core.vnext_timon_stage import read_durable_timon_mission,verify_durable_timon_results
 
 PREFIX="aios-fenced-"
 
@@ -239,11 +239,11 @@ class ScopeObserver:
         while time.monotonic()<end:
             self.refresh()
             with sqlite3.connect((Path(self.state)/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
-                status=db.execute("SELECT agent_name,status,interrupted_reason FROM missions WHERE id=?",(mission,)).fetchone()
-            if status is None or status[0]!=self.agent:raise Denied("missing exact stopped mission")
-            require_no_durable_free_stop(status[2])
-            if self.empty and self.fact and self.fact["mission"]==mission and status[1] in ("completed","terminated","failed"):
-                return {"status":"LOCAL_SCOPE_EMPTY","mission":mission,"scope_digest":digest(self.fact),"method":"populated_zero"}
+                db.execute("BEGIN")
+                status=read_durable_timon_mission(db,mission,agent=self.agent,phase="scope")
+                if self.empty and self.fact and self.fact["mission"]==mission and status[1] in ("completed","terminated"):
+                    verify_durable_timon_results(db,mission)
+                    return {"status":"LOCAL_SCOPE_EMPTY","mission":mission,"scope_digest":digest(self.fact),"method":"populated_zero"}
             time.sleep(.05)
         raise Denied("local scope termination uncertain; no artifact receipt")
 

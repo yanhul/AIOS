@@ -97,7 +97,7 @@ def test_rejection_not_authority_and_can_reconcile_after_expiry(pilot,monkeypatc
     assert h.sql("SELECT count(*) FROM events WHERE kind='SUBMITTING'")[0][0]==1
 
 
-@pytest.mark.parametrize("fault",["none","active","duplicate_stop","expected_output","metadata_changed","wrong_live","free_route_quota","free_route_unknown"])
+@pytest.mark.parametrize("fault",["none","active","duplicate_stop","expected_output","metadata_changed","wrong_live","free_route_quota","free_route_unknown","durable_failed","durable_crash","durable_end_mismatch"])
 def test_readback_actual_git_bytes_and_stopped_route_never_launch(pilot,tmp_path,monkeypatch,fault):
     from types import SimpleNamespace
     from core.vnext_timon_repo import RepoDocCLI,read_stopped_rejection
@@ -123,8 +123,11 @@ def test_readback_actual_git_bytes_and_stopped_route_never_launch(pilot,tmp_path
     logs=cli.state/"tmp";logs.mkdir()
     (logs/"daemon-test.log").write_text(route+"\n"+stop+"\n"+(stop+"\n" if fault=="duplicate_stop" else ""))
     with sqlite3.connect(cli.state/"timon.db") as db:
-        db.execute("CREATE TABLE missions(id TEXT,agent_name TEXT,free_only INTEGER,interrupted_reason TEXT)")
-        db.execute("INSERT INTO missions VALUES(?,?,?,?)",(mid,agent,1,fault if fault.startswith("free_route_") else "killed"))
+        db.execute("CREATE TABLE missions(id TEXT,agent_name TEXT,free_only INTEGER,interrupted_reason TEXT,status TEXT,ended_at INTEGER)")
+        db.execute("INSERT INTO missions VALUES(?,?,?,?,?,?)",(mid,agent,1, fault if fault.startswith("free_route_") else "crash" if fault=="durable_crash" else "killed", "failed" if fault=="durable_failed" else "terminated",1798461050000 if fault=="durable_end_mismatch" else 1798461055484))
+        db.execute("CREATE TABLE events(id INTEGER PRIMARY KEY,mission_id,type,timestamp,payload)")
+        db.execute("INSERT INTO events(mission_id,type,timestamp,payload) VALUES(?,?,?,?)",
+                   (mid,"result",1798461055021,'{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0}'))
     live={"id":mid,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
           "events":[{"type":"result","timestamp":1798461055021,"payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]}
     evidence=verify_timon_evidence(live,mid,[route],1)

@@ -207,14 +207,19 @@ without prior observed zero is UNKNOWN, not success. The signed proposal
 receipt includes this local stop fact, required by the native service.
 Missing systemd scope or observation failure blocks the proposal; it is
 not evidence that the external provider accepted or cancelled a request.
-The Timon daemon's durable `free_route_quota` and `free_route_unknown`
-interruption reasons are negative-only vetoes. Read the exact mission row
-before retaining live or recovered turn evidence, and again after native
-scope quiescence before reading mutable artifacts. Neither a stale clean CLI
-result nor an empty local cgroup can override a durable stop. Preserve quota
-reported by the daemon separately from an unknown cause or textual
-unconfirmed quota; neither grants another attempt or asserts HTTP 429.
-Legacy model-free reference protocols do not gain this operational authority.
+Read the exact durable Timon mission row and result events within one
+SQLite snapshot independent of the CLI response. Before stopping, require
+a running or clean completed row with no interruption. Historical scoped
+stop readback requires terminated/killed and the exact persisted end time.
+After native scope quiescence, accept only clean completed or terminated/killed
+with durable successful zero-cost results before reading mutable artifacts.
+A missing row or result, contradictory event count, error, unexpected status,
+unknown reason or conflicting stop time denies observation. Neither a stale
+clean CLI result nor an empty local cgroup can override persistent negative
+evidence. The daemon's durable `free_route_quota` and `free_route_unknown`
+remain distinct negative-only vetoes; quota text alone is unconfirmed.
+No additional attempt, remote acceptance or HTTP 429 is inferred. Legacy
+model-free reference protocols do not gain this operational authority.
 
 For an isolated native **staging-only** package, use
 `python scripts/dr_reset_build_bundle.py --native-staging --output native.zip`.

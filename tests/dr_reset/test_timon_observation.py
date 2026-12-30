@@ -17,9 +17,9 @@ def fixture(tmp_path,monkeypatch,*,ready_at=None,finish_at=None,fail_at=None):
     c.state.mkdir()
     db=c.state/"timon.db"
     with sqlite3.connect(db) as cx:
-        cx.executescript("CREATE TABLE missions(id,status,interrupted_reason,free_only);"
+        cx.executescript("CREATE TABLE missions(id,status,interrupted_reason,free_only,ended_at);"
                          "CREATE TABLE events(id INTEGER PRIMARY KEY,mission_id,type,timestamp,payload);")
-        cx.execute("INSERT INTO missions VALUES(?, 'running',NULL,1)",(MID,))
+        cx.execute("INSERT INTO missions VALUES(?, 'running',NULL,1,NULL)",(MID,))
     def event(mid,kind,payload,t):
         with sqlite3.connect(db) as cx:
             cx.execute("INSERT INTO events(mission_id,type,timestamp,payload) VALUES(?,?,?,?)",
@@ -212,3 +212,49 @@ def test_durable_free_stop_denies_stale_cli_success(tmp_path,monkeypatch,reason)
     with pytest.raises(Denied,match="durable free-route stop"):
         c._observe_turn(MID)
     assert not (c.home/"turn-evidence.json").exists()
+
+
+@pytest.mark.parametrize("status,reason",[
+    ("failed",None),("running","crash"),("completed","timeout"),
+    ("terminated","killed"),("queued",None),("running","new_negative_reason"),
+])
+def test_live_cli_success_cannot_override_any_durable_negative(tmp_path,monkeypatch,status,reason):
+    from core.vnext_timon_stage import ROUTE
+    c,_,_,_=fixture(tmp_path,monkeypatch)
+    (c.state/"tmp").mkdir()
+    (c.state/"tmp"/"daemon-test.log").write_text(
+        f"[strict-route:{MID[:8]}] {ROUTE} model={MODEL} credential=anonymous cost=no-billable-credential\n")
+    with sqlite3.connect(c.state/"timon.db") as db:
+        db.execute("UPDATE missions SET status=?,interrupted_reason=? WHERE id=?",(status,reason,MID))
+    monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
+        "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
+        "events":[{"type":"result","payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
+    }).encode()))
+    stops=[]
+    monkeypatch.setattr(c,"stop",lambda:stops.append(True))
+    with pytest.raises(Denied,match="durable mission state"):
+        c._observe_turn(MID)
+    assert not stops and not (c.home/"turn-evidence.json").exists()
+
+
+@pytest.mark.parametrize("payloads",[
+    [], [{"is_error":True,"stop_reason":"end_turn","total_cost_usd":0}],
+    [{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0},{"is_error":True,"total_cost_usd":0}],
+    [{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0},{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}],
+])
+def test_stale_cli_success_cannot_override_durable_result_events(tmp_path,monkeypatch,payloads):
+    from core.vnext_timon_stage import ROUTE
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    (c.state/"tmp").mkdir()
+    (c.state/"tmp"/"daemon-test.log").write_text(
+        f"[strict-route:{MID[:8]}] {ROUTE} model={MODEL} credential=anonymous cost=no-billable-credential\n")
+    for i,payload in enumerate(payloads):event(MID,"result",payload,10+i)
+    monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
+        "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
+        "events":[{"type":"result","payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
+    }).encode()))
+    stops=[]
+    monkeypatch.setattr(c,"stop",lambda:stops.append(True))
+    with pytest.raises(Denied,match="durable result"):
+        c._observe_turn(MID)
+    assert not stops and not (c.home/"turn-evidence.json").exists()
