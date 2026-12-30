@@ -345,29 +345,67 @@ before opening SQLite; no W network call or mutation is made. The output is
 `PREFLIGHT_EVIDENCE_ONLY`, `authority: NONE`, `production: HOLD`, and binds
 the exact candidate-byte and manifest hashes for a later separate approval.
 
-**The following is an unexecuted cutover design, not an operational command.**
+#### Offline v2->v3 cutover through W (disposable reference only)
 
-1. Freeze ingress and prove all old kernel/receiver processes are stopped,
-   including already-open non-anchored v2 handles. A newer binary refusing the
-   old schema cannot stop an older process. Independent exclusive-stop proof
-   is mandatory; keeping W available is separate.
-2. Preserve the raw offline snapshot and the independent W record. Verify a
-   signed W observation and refuse any pending state. Prepare the private v3
-   candidate without changing the original; retain the manifest and hashes.
-3. Obtain a *new* signed W observation and run the preflight with its challenge.
-   A passing receipt is an observation at its signed time, not a continuing
-   lease or fence. Approval must bind release identity, store, predecessor,
-   proposed head, manifest/candidate byte hashes and independent stop proof.
-4. Only an independently authorized cutover protocol may atomically compare
-   the current W predecessor and reserve the planned head. It must subsequently
-   publish only the exact candidate while the old principals remain stopped.
-   Neither preparation nor preflight implements this operation.
-5. If reserve acknowledgement is lost or W is pending, do not clear/rebootstrap
-   W or restart the predecessor. Reconcile the exact pending candidate using
-   independent custody; only exact committed new state may close the pending
-   transition. A mismatched head or missing candidate remains HOLD. A completed
-   head must reject rollback to the old snapshot. No historic operation may
-   obtain a new grant or provider invocation.
+`python -m scripts.dr_reset_ledger_cutover {cutover|recover} --mode offline-reference`
+implements the cutover against the real W reservation protocol. It is
+**refused for production**: `verify_cutover_approval` and the W service both
+reject any approval whose mode is not `offline-reference` or whose stop proof
+is not the labelled local observation `{"kind":"offline-reference-local-scan",
+"independent":false}`. No independent exclusive-stop verifier or production W
+failure domain exists, so production fails closed rather than self-asserting.
+W refuses every cutover operation unless its config sets
+`witness_cutover_mode: "offline-reference"` (default `disabled`).
+
+Owner approval (`ledger-cutover-approval`, owner key, owner UID peer) binds:
+release identity (hash of the cutover/ledger/anchor/W source files), store,
+exact predecessor and new head, candidate and manifest byte hashes, cutoff,
+target path identity, mode, stop proof and an owner-chosen `expires` (no
+default is supplied; it gates reservation only, not reconciliation).
+
+Steps, each durable before the next:
+
+1. Hold the target's ledger fence for the whole run (no waiting) and observe
+   that no other process has the ledger main/WAL/SHM open. Processes whose
+   descriptors cannot be read are counted in the output; this is a LOCAL
+   observation, not independent proof that old principals are stopped.
+2. Require the live target to be byte-exact to the prepared predecessor
+   (main/WAL/SHM hashes from the manifest) with the approved v2 commitment,
+   and the candidate bytes/manifest/logical head to match the approval.
+   Stage the exact candidate (O_EXCL, fsync) and run the SAME predicate as
+   `cutover_preflight` (`verify_reconstruction`) on the staged bytes: copy the
+   predecessor files into an independent private read-only v2 snapshot,
+   reconstruct the expected v3 state and cutoff from it, and require the
+   staged bytes, manifest and approval to match exactly. Self-declared
+   digests certify nothing; a rehashed history or cutoff edit is refused.
+3. Signed W status must be exactly (predecessor, no pending). This is a
+   precondition only, never a lease.
+4. W `ledger-cutover-reserve` performs the anchor's atomic compare-and-reserve
+   predecessor -> new head and, in the same anchor transaction, persists the
+   exact approval digest and the whole cutover identity (one per store,
+   immutable). An explicit W refusal removes only the staged file; an
+   uncertain reply returns `HOLD_RECONCILE`. Step 2's predicate is re-run on
+   the exact staged bytes immediately before publication.
+5. Publish once: move WAL, SHM, then main into `<name>.v2-retained/`, rename
+   the staged candidate into place, fsync directories, and recompute the
+   published commitment.
+6. W `ledger-cutover-finish` closes exactly that pending transition only for
+   the exact reserved approval digest, identity and new head (idempotent
+   after a lost acknowledgement). Any other approval, even validly signed
+   with another expiry or target, is refused. Regular W operations
+   (`verify`, `finish`, `fence`) refuse to resolve a pending cutover.
+
+`recover` first reads W's signed `ledger-cutover-reservation` and requires the
+presented approval to be exactly the reserved one; it never reserves or
+recomputes a binding. Before completing an unfinished publication it re-runs
+the reconstruction predicate; once published, the v2 source is not needed.
+It reconciles forward only: committed new head + exact candidate is
+`ALREADY_COMMITTED`; exact pending + exact predecessor or candidate (from the
+union of target and retained locations) completes the single publication and
+finish. Anything else is HOLD: no W clear, rebootstrap, predecessor restore,
+backfill, automatic retry or provider call. Restoring the old snapshot after
+commit is rejected (v3 kernel refuses the v2 header; W head has advanced).
+Tests run W as a separate process over its socket with fixture keys.
 
 Production remains HOLD until those failure-domain, exclusivity, cutover and
 real-provider gates are independently qualified and explicitly authorized.

@@ -73,6 +73,53 @@ def _manifest(path):
     return value, hashlib.sha256(raw).hexdigest(), _fingerprint(info)
 
 
+def verify_reconstruction(source, manifest, candidate_bytes, *, store, predecessor):
+    """Shared predicate: candidate evidence vs an INDEPENDENT reconstruction.
+
+    ``source`` is a read-only v2 snapshot (main + sidecars); ``prepare``
+    snapshots it again before any SQLite open, so the source is never written.
+    The expected v3 state and cutoff come from that snapshot only; the
+    candidate's own manifest, byte hash and logical head certify nothing.
+    Raises ValueError on any difference.
+    """
+    hex_digest(store); hex_digest(predecessor)
+    with tempfile.TemporaryDirectory(prefix="ledger-reconstruct-") as work:
+        work = Path(work)
+        copy = work / "candidate.sqlite"
+        fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            view = memoryview(candidate_bytes)
+            while view:
+                n = os.write(fd, view)
+                if n <= 0:
+                    raise OSError("short candidate copy")
+                view = view[n:]
+        finally:
+            os.close(fd)
+        if hashlib.sha256(candidate_bytes).hexdigest() != manifest["candidate_sha256"]:
+            raise ValueError("candidate bytes differ from manifest")
+        with closing(sqlite3.connect(copy)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            _check_db(db)
+            cutoff = Ledger.require_current(db)
+            head = Ledger.state_digest(db)
+            if db.execute("SELECT value FROM metadata WHERE name='store_id'").fetchone() != (store,):
+                raise ValueError("wrong candidate store")
+        if (head, cutoff) != (manifest["candidate_head"], manifest["launch_mode_cutoff"]):
+            raise ValueError("candidate logical state does not match manifest")
+        # Recompute expected v3 from the exact v2 predecessor, preserving all
+        # historical facts. A forged manifest alone cannot certify a new head.
+        expected = prepare(Path(source), work / "reconstructed",
+                           expected_store=store, expected_head=predecessor)
+        for key in ("store", "predecessor", "candidate_head", "launch_mode_cutoff", "source_sha256"):
+            if manifest[key] != expected[key]:
+                raise ValueError("candidate differs from independent reconstruction: " + key)
+        if (head, cutoff) != (expected["candidate_head"], expected["launch_mode_cutoff"]):
+            raise ValueError("candidate differs from independent reconstruction")
+    return {"candidate_head": head, "launch_mode_cutoff": cutoff,
+            "source_sha256": expected["source_sha256"]}
+
+
 def preflight(source, candidate_dir, *, store, principals, witness,
               request, receipt, expected_challenge):
     """Check an offline copy and signed evidence; never mutate source/candidate/W."""
@@ -103,22 +150,9 @@ def preflight(source, candidate_dir, *, store, principals, witness,
         observed = _snapshot(original, copy)
         if set(observed) != {""} or observed[""][1] != manifest["candidate_sha256"]:
             raise ValueError("prepared candidate bytes differ or have sidecars")
-        with closing(sqlite3.connect(copy)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            _check_db(db)
-            cutoff = Ledger.require_current(db)
-            head = Ledger.state_digest(db)
-            if db.execute("SELECT value FROM metadata WHERE name='store_id'").fetchone() != (store,):
-                raise ValueError("wrong candidate store")
-        if (head, cutoff) != (manifest["candidate_head"], manifest["launch_mode_cutoff"]):
-            raise ValueError("candidate logical state does not match manifest")
-        # Recompute expected v3 from the exact v2 predecessor, preserving all
-        # historical facts. A forged manifest alone cannot certify a new head.
-        expected = prepare(Path(source), work / "reconstructed",
-                           expected_store=store, expected_head=observation["head"])
-        for key in ("store", "predecessor", "candidate_head", "launch_mode_cutoff", "source_sha256"):
-            if manifest[key] != expected[key]:
-                raise ValueError("candidate differs from independent reconstruction: " + key)
+        evidence = verify_reconstruction(source, manifest, copy.read_bytes(),
+                                         store=store, predecessor=observation["head"])
+        head, cutoff = evidence["candidate_head"], evidence["launch_mode_cutoff"]
         _assert_unchanged(original, observed)
         if (_fingerprint(manifest_path.lstat()) != manifest_identity
                 or _fingerprint(candidate_dir.lstat()) != directory_identity):

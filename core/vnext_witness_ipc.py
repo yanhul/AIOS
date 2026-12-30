@@ -66,6 +66,41 @@ def verify_ledger_status(principals,request,reply,witness,*,now=None):
     return b
 
 
+CUTOVER_APPROVAL="ledger-cutover-approval"
+CUTOVER_RESERVED="ledger-cutover-reserved"
+CUTOVER_FINISHED="ledger-cutover-finished"
+CUTOVER_RESERVATION="ledger-cutover-reservation"
+CUTOVER_MODES=("offline-reference","production")
+# The only stop-proof kind this release can evaluate. It is a LOCAL observation
+# (exclusive ledger fence + no other open handle), valid for a disposable
+# offline reference copy only. A production stop proof needs an independent
+# verifier that does not exist yet, so production approvals fail closed.
+REFERENCE_STOP_PROOF={"kind":"offline-reference-local-scan","independent":False}
+
+
+def verify_cutover_approval(principals,envelope,*,store,now=None,require_unexpired=True):
+    """Owner approval binding one exact v2->v3 cutover. Never a lease.
+
+    Binds release identity, store, exact predecessor and new head, candidate
+    and manifest byte hashes, cutoff, target identity, mode and stop proof.
+    `expires` is chosen by the owner; this code supplies no default.
+    """
+    b=verify_envelope(principals,envelope,{"owner"},CUTOVER_APPROVAL)
+    exact(b,"store release predecessor new_head candidate_sha256 manifest_sha256 launch_mode_cutoff mode stop_proof target expires")
+    for k in ("store","release","predecessor","new_head","candidate_sha256","manifest_sha256","target"):hex_digest(b[k])
+    if b["store"]!=store:raise AnchorDenied("cutover approval for another store")
+    if b["predecessor"]==b["new_head"]:raise AnchorDenied("cutover does not advance the head")
+    if type(b["launch_mode_cutoff"]) is not int or b["launch_mode_cutoff"]<0:raise AnchorDenied("invalid cutoff")
+    if b["mode"] not in CUTOVER_MODES:raise AnchorDenied("unknown cutover mode")
+    if type(b["expires"]) is not int:raise AnchorDenied("owner-chosen expiry required")
+    if b["mode"]!="offline-reference" or b["stop_proof"]!=REFERENCE_STOP_PROOF:
+        raise AnchorDenied("production exclusive-stop proof and custody are not qualified; HOLD")
+    if require_unexpired:
+        now=int(time.time()) if now is None else now
+        if type(now) is not int or now>=b["expires"]:raise AnchorDenied("cutover approval expired")
+    return b
+
+
 def receiver_descriptor(principals,store,envelope):
     """Validate a receiver's proof of possession and exact immutable store identity."""
     body=verify_envelope(principals,envelope,{"receiver"},"receiver-descriptor")
@@ -141,7 +176,10 @@ class RemoteAnchor:
 
 
 class WitnessService:
-    def __init__(self,anchor,store,principals,uids,kernel_uid,witness,signing_key,grant):
+    def __init__(self,anchor,store,principals,uids,kernel_uid,witness,signing_key,grant,*,cutover_mode="disabled"):
+        if cutover_mode not in ("disabled","offline-reference"):
+            raise AnchorDenied("W cutover mode must be disabled or offline-reference")
+        self.cutover_mode=cutover_mode
         self.anchor=anchor;self.store=store;self.principals=principals;self.uids=uids
         self.kernel_uid=kernel_uid;self.witness=witness;self.signing_key=signing_key
         if type(grant) is not list or not 1<=len(grant)<=9:
@@ -235,6 +273,53 @@ class WitnessService:
         payload={"version":VERSION,"kind":LEDGER_STATUS_RECEIPT,"signer":self.witness,"body":body}
         return {k:v for k,v in payload.items() if k!="version"}|{"signature":self.signing_key.sign(canonical(payload).encode()).hex()}
 
+    def _signed_reply(self,kind,body):
+        payload={"version":VERSION,"kind":kind,"signer":self.witness,"body":body}
+        return {"kind":kind,"signer":self.witness,"body":body,
+                "signature":self.signing_key.sign(canonical(payload).encode()).hex()}
+
+    def _cutover_owner(self,approval,uid,*,require_unexpired):
+        if self.cutover_mode!="offline-reference":
+            raise AnchorDenied("W cutover disabled")
+        a=verify_cutover_approval(self.principals,approval,store=self.store,require_unexpired=require_unexpired)
+        if self.uids.get(approval["signer"])!=uid:raise AnchorDenied("cutover owner peer required")
+        return a
+
+    @staticmethod
+    def _cutover_binding(approval):
+        """Exact approval digest + the whole cutover identity, persisted at reserve."""
+        return digest(approval),canonical(approval["body"])
+
+    def _cutover_reserve(self,approval,uid):
+        """Atomic compare-and-reserve of the exact predecessor -> new head, with the
+        exact approval binding persisted in the same anchor transaction.
+        Never clears, never rebootstraps, never moves a committed head backwards."""
+        a=self._cutover_owner(approval,uid,require_unexpired=True)
+        appr,identity=self._cutover_binding(approval)
+        self.anchor.reserve_cutover(self.store,a["predecessor"],a["new_head"],appr,identity)
+        return self._signed_reply(CUTOVER_RESERVED,{"store":self.store,"approval":appr,
+            "predecessor":a["predecessor"],"new_head":a["new_head"],"observed_at":int(time.time()),"authority":"NONE"})
+
+    def _cutover_reservation(self,approval,uid):
+        """Signed observation of the reserved binding; resolves nothing."""
+        self._cutover_owner(approval,uid,require_unexpired=False)
+        r=self.anchor.cutover_reservation(self.store)
+        if r is None:raise AnchorDenied("no ledger cutover reserved")
+        return self._signed_reply(CUTOVER_RESERVATION,{"store":self.store,"approval":r["approval"],
+            "identity":digest(r["identity"]),"predecessor":r["predecessor"],"new_head":r["new_head"],
+            "head":r["head"],"pending":r["pending"],"observed_at":int(time.time()),"authority":"NONE"})
+
+    def _cutover_finish(self,approval,resulting_head,uid):
+        """Finish only the exact reserved binding; idempotent after lost ACK.
+        A different approval (even a valid signature, other expiry/target) is refused."""
+        a=self._cutover_owner(approval,uid,require_unexpired=False)
+        hex_digest(resulting_head)
+        if resulting_head!=a["new_head"]:raise AnchorDenied("resulting commitment differs from approved head")
+        appr,identity=self._cutover_binding(approval)
+        outcome=self.anchor.finish_cutover(self.store,appr,identity,resulting_head)
+        return self._signed_reply(CUTOVER_FINISHED,{"store":self.store,"approval":appr,
+            "head":resulting_head,"outcome":outcome,"observed_at":int(time.time()),"authority":"NONE"})
+
     def _checkpoint(self,issuer,permit,challenge):
         g=self.grants.get((issuer,permit))
         if g is None:raise AnchorDenied("unknown W grant")
@@ -266,6 +351,12 @@ class WitnessService:
                     if type(args) is not list:raise AnchorDenied("bad W arguments")
                     if op=="ledger-status" and len(args)==1:
                         send_frame(s,{"ok":True,"value":service._ledger_status(args[0],uid)});return
+                    if op=="ledger-cutover-reserve" and len(args)==1:
+                        send_frame(s,{"ok":True,"value":service._cutover_reserve(args[0],uid)});return
+                    if op=="ledger-cutover-reservation" and len(args)==1:
+                        send_frame(s,{"ok":True,"value":service._cutover_reservation(args[0],uid)});return
+                    if op=="ledger-cutover-finish" and len(args)==2:
+                        send_frame(s,{"ok":True,"value":service._cutover_finish(args[0],args[1],uid)});return
                     if op=="receiver-enroll" and len(args)==2:
                         send_frame(s,{"ok":True,"value":service._enroll(args[0],args[1],uid)});return
                     if op=="receiver-status" and len(args)==1:

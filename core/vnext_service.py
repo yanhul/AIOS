@@ -191,7 +191,9 @@ def serve_witness(cfg):
     # Never open an unprovisioned store or recreate grant state silently.
     with anchor._transaction() as db:
         anchor._get(db,cfg["store"])
-    WitnessService(anchor,cfg["store"],principals,uids,cfg["kernel_uid"],witness,key,cfg["grant"]).serve(cfg["witness_socket"])
+    # Cutover is disabled unless the reference config explicitly opts in.
+    WitnessService(anchor,cfg["store"],principals,uids,cfg["kernel_uid"],witness,key,cfg["grant"],
+                   cutover_mode=cfg.get("witness_cutover_mode","disabled")).serve(cfg["witness_socket"])
 
 
 def serve_kernel(cfg):

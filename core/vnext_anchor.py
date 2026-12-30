@@ -41,6 +41,8 @@ class FixtureAnchor:
             db.execute("CREATE TABLE IF NOT EXISTS receiver_enrollments(store TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,descriptor TEXT NOT NULL,owner_proof TEXT NOT NULL,PRIMARY KEY(store,receiver))")
             db.execute("CREATE TABLE IF NOT EXISTS graph_stops(store TEXT NOT NULL,graph TEXT NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(store,graph))")
             db.execute("CREATE TABLE IF NOT EXISTS receiver_ops(store TEXT NOT NULL,operation TEXT NOT NULL,receiver TEXT NOT NULL,instance TEXT NOT NULL,submission TEXT NOT NULL,PRIMARY KEY(store,operation))")
+            # One offline ledger cutover per store, bound at reserve time and immutable.
+            db.execute("CREATE TABLE IF NOT EXISTS cutovers(store TEXT PRIMARY KEY,approval TEXT NOT NULL,identity TEXT NOT NULL,predecessor TEXT NOT NULL,new_head TEXT NOT NULL)")
 
     @contextmanager
     def _transaction(self,*,transferable=False):
@@ -80,6 +82,13 @@ class FixtureAnchor:
         return row
 
     @staticmethod
+    def _require_no_pending_cutover(db,store,pending):
+        """A pending cutover is resolved only by finish_cutover with its exact binding."""
+        if pending is not None and db.execute("SELECT 1 FROM cutovers WHERE store=? AND new_head=?",
+                                              (store,pending)).fetchone():
+            raise AnchorDenied("pending ledger cutover; only its exact cutover finish may resolve it")
+
+    @staticmethod
     def _finish(db,store,head):
         db.execute("UPDATE stores SET head=?,pending=NULL WHERE store=?",(head,store))
         db.execute("INSERT OR IGNORE INTO history VALUES(?,?)",(store,head))
@@ -104,6 +113,7 @@ class FixtureAnchor:
         _digest(store); _digest(local_head)
         with self._transaction() as db:
             head,pending=self._get(db,store)
+            self._require_no_pending_cutover(db,store,pending)
             if pending is not None:
                 if local_head!=pending:
                     raise AnchorDenied("ambiguous pending transition or rollback")
@@ -134,6 +144,7 @@ class FixtureAnchor:
         for value in (store,pre,post): _digest(value)
         with self._transaction() as db:
             head,pending=self._get(db,store)
+            self._require_no_pending_cutover(db,store,pending)
             if head!=pre or pending!=post:
                 raise AnchorDenied("anchor fence conflict")
             for admission in admissions:
@@ -249,10 +260,55 @@ class FixtureAnchor:
             self._get(db,store)
             return db.execute("SELECT 1 FROM graph_stops WHERE store=? AND graph=?",(store,graph)).fetchone() is not None
 
+    def reserve_cutover(self,store,pre,post,approval,identity):
+        """Compare-and-reserve pre->post AND persist the exact cutover binding,
+        in ONE anchor transaction. Never clears, never resets, one per store."""
+        for value in (store,pre,post,approval): _digest(value)
+        if type(identity) is not str or not identity:
+            raise AnchorDenied("cutover identity required")
+        if pre==post:
+            raise AnchorDenied("empty reservation")
+        with self._transaction() as db:
+            head,pending=self._get(db,store)
+            if pending is not None or head!=pre:
+                raise AnchorDenied("anchor predecessor conflict")
+            if db.execute("SELECT 1 FROM history WHERE store=? AND head=?",(store,post)).fetchone():
+                raise AnchorDenied("historical head reuse")
+            if db.execute("SELECT 1 FROM cutovers WHERE store=?",(store,)).fetchone():
+                raise AnchorDenied("ledger cutover already reserved for this store")
+            db.execute("UPDATE stores SET pending=? WHERE store=?",(post,store))
+            db.execute("INSERT INTO cutovers VALUES(?,?,?,?,?)",(store,approval,identity,pre,post))
+
+    def cutover_reservation(self,store):
+        """Observe the persisted cutover binding and W state; resolves nothing."""
+        _digest(store)
+        with self._transaction() as db:
+            head,pending=self._get(db,store)
+            row=db.execute("SELECT approval,identity,predecessor,new_head FROM cutovers WHERE store=?",(store,)).fetchone()
+        if row is None:
+            return None
+        return {"approval":row[0],"identity":row[1],"predecessor":row[2],"new_head":row[3],
+                "head":head,"pending":pending}
+
+    def finish_cutover(self,store,approval,identity,post):
+        """Finish only the exact reserved binding; idempotent after a lost ACK."""
+        for value in (store,approval,post): _digest(value)
+        with self._transaction() as db:
+            row=db.execute("SELECT approval,identity,predecessor,new_head FROM cutovers WHERE store=?",(store,)).fetchone()
+            if row is None or (row[0],row[1],row[3])!=(approval,identity,post):
+                raise AnchorDenied("cutover binding differs from the reserved approval")
+            head,pending=self._get(db,store)
+            if (head,pending)==(row[2],post):
+                self._finish(db,store,post); return "COMMITTED"
+            if (head,pending)==(post,None):
+                return "ALREADY_COMMITTED"
+            raise AnchorDenied("W state is not the exact reserved cutover")
+
     def finish(self,store,post):
         for value in (store,post): _digest(value)
         with self._transaction() as db:
             _,pending=self._get(db,store)
+            self._require_no_pending_cutover(db,store,pending)
             if pending==post:
                 self._finish(db,store,post)
             elif not db.execute("SELECT 1 FROM history WHERE store=? AND head=?",(store,post)).fetchone():
