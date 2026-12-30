@@ -97,11 +97,11 @@ def test_rejection_not_authority_and_can_reconcile_after_expiry(pilot,monkeypatc
     assert h.sql("SELECT count(*) FROM events WHERE kind='SUBMITTING'")[0][0]==1
 
 
-@pytest.mark.parametrize("fault",["none","active","duplicate_stop","expected_output","metadata_changed","wrong_live","free_route_quota","free_route_unknown","durable_failed","durable_crash","durable_end_mismatch"])
+@pytest.mark.parametrize("fault",["none","active","duplicate_stop","expected_output","metadata_changed","wrong_live","free_route_quota","free_route_unknown","durable_failed","durable_crash","durable_end_mismatch","forged_stop_without_journal","intent_without_confirmation","wrong_confirmation"])
 def test_readback_actual_git_bytes_and_stopped_route_never_launch(pilot,tmp_path,monkeypatch,fault):
     from types import SimpleNamespace
     from core.vnext_timon_repo import RepoDocCLI,read_stopped_rejection
-    from core.vnext_timon_stage import TIMON_SHA,TIMON_TREE,MODEL,ROUTE,verify_timon_evidence
+    from core.vnext_timon_stage import TIMON_SHA,TIMON_TREE,MODEL,ROUTE,verify_timon_evidence,capture_timon_turn_snapshot,record_stop_intent,record_stop_confirmation
     repo,h,_,plan,c,before,after,*_=pilot
     for name in ("pinned","state","workspace","home"):
         (tmp_path/name).mkdir()
@@ -129,8 +129,14 @@ def test_readback_actual_git_bytes_and_stopped_route_never_launch(pilot,tmp_path
         db.execute("INSERT INTO events(mission_id,type,timestamp,payload) VALUES(?,?,?,?)",
                    (mid,"result",1798461055021,'{"is_error":false,"stop_reason":"end_turn","total_cost_usd":0}'))
     live={"id":mid,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
-          "events":[{"type":"result","timestamp":1798461055021,"payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]}
+          "events":[{"id":1,"type":"result","timestamp":1798461055021,"payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]}
     evidence=verify_timon_evidence(live,mid,[route],1)
+    if fault!="forged_stop_without_journal":
+        with sqlite3.connect(cli.state/"timon.db") as db:
+            snapshot=capture_timon_turn_snapshot(db,mid,result=live)
+        intent=record_stop_intent(cli.home,op,mid,agent,snapshot,evidence,requested_ms=1798461055423)
+        if fault!="intent_without_confirmation":
+            record_stop_confirmation(cli.home,intent,(1,"terminated","killed",1798461055483 if fault=="wrong_confirmation" else 1798461055484))
     (cli.home/"turn-evidence.json").write_text(__import__("json").dumps({**evidence,"mission":mid if fault!="wrong_live" else "bad"}))
     stopped={**live,"status":"terminated","interrupted_reason":"killed","ended_at":1798461055484,
              "agent_name":agent,"backend_override":"opencode","model_override":MODEL}
@@ -146,7 +152,7 @@ def test_readback_actual_git_bytes_and_stopped_route_never_launch(pilot,tmp_path
             return SimpleNamespace(stdout=__import__("json").dumps(stopped).encode())
         return real_run(args,**kw)
     monkeypatch.setattr(cli,"_git",check_git);monkeypatch.setattr(cli,"_run",read_run)
-    if fault=="none":
+    if fault in ("none","duplicate_stop"):
         data,proof=read_stopped_rejection(cli,mid,op)
         assert data==actual and proof["actual_sha256"]==sha(actual) and proof["expected_sha256"]==sha(after)
         assert proof["reason"]=="EXACT_OUTPUT_MISMATCH" and proof["turn_proof"]=="result-before-scoped-stop"

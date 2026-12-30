@@ -90,6 +90,7 @@ class RepoCodeCLI(TimonCLI):
         self.plan=validate_plan(plan);self.before=public_input(git_dir,plan)
 
     def prepare(self,sub):
+        self.operation=sub["operation"]
         self.preflight()
         if (sub['capability'],sub['target'],sub['review_id'],sub['proposal_input'],sub['source'])!=(
                 REPO_CODE_CAPABILITY,REPO_CODE_TARGET,digest(self.plan),sha(self.before),sha(acceptance_suite())) or sub['source']!=self.plan['suite']:
@@ -153,7 +154,7 @@ def read_stopped_code_rejection(client,mission,operation):
     import sqlite3
     import tempfile
     import py_compile
-    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_timon_evidence,read_durable_timon_mission,verify_durable_timon_results
+    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_historical_timon_readback
     if type(mission) is not str or not MISSION.fullmatch(mission) or not re.fullmatch('[0-9a-f]{64}',operation):
         raise Denied('invalid stopped code operation')
     agent='aios-dr-reset-'+operation[:12]
@@ -163,22 +164,16 @@ def read_stopped_code_rejection(client,mission,operation):
     result=json.loads(client._run([client.cli,'status',mission],timeout=20).stdout)
     if (result.get('agent_name'),result.get('backend_override'),result.get('model_override'))!=(agent,'opencode',MODEL):
         raise Denied('wrong stopped code mission route or agent')
-    lines=[];stops=[]
-    for log in sorted((client.state/'tmp').glob('daemon-*.log')):
-        with log.open(errors='replace') as f:
+    lines=[]
+    for log in sorted((client.state/"tmp").glob("daemon-*.log")):
+        with log.open(errors="replace") as f:
             for line in f:
-                if f'[strict-route:{mission[:8]}]' in line:lines.append(line.rstrip('\n'))
-                if f'[stop] agent {agent} by daemon:' in line:stops.append(line.rstrip('\n'))
-    if len(stops)!=1:raise Denied('missing unique scoped stop')
-    with sqlite3.connect((client.state/'timon.db').as_uri()+'?mode=ro',uri=True) as db:
-        db.execute("BEGIN")
-        row=read_durable_timon_mission(db,mission,agent=agent,phase="historical",result=result)
-        evidence=verify_timon_evidence(result,mission,lines,row[0],stopped_after=stops[0],persisted_reason=row[2])
-        verify_durable_timon_results(db,mission,result=result,stopped_after=stops[0])
+                if f"[strict-route:{mission[:8]}]" in line:lines.append(line.rstrip("\n"))
+    evidence,intent=verify_historical_timon_readback(client,mission,agent,operation,result,lines)
     live=json.loads((client.home/'turn-evidence.json').read_text())
     for k in ('mission','route','route_digest','free_only','turn_complete','total_cost_usd'):
         if live.get(k)!=(mission if k=='mission' else evidence[k]):raise Denied('prior live code proof mismatch')
-    if live.get('turn_proof')!='live-turn-complete' or not re.fullmatch('[0-9a-f]{64}',live.get('result_digest','')):
+    if live.get('turn_proof')!='live-turn-complete' or live.get('result_digest')!=intent['live_result_digest']:
         raise Denied('missing live code proof')
     baseline=json.loads((client.home/'fixture-baseline.json').read_text());base=baseline['base']
     if not re.fullmatch('[0-9a-f]{40}',base) or client._git_metadata(base)!=baseline['git_metadata']:

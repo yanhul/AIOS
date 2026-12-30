@@ -221,6 +221,28 @@ remain distinct negative-only vetoes; quota text alone is unconfirmed.
 No additional attempt, remote acceptance or HTTP 429 is inferred. Legacy
 model-free reference protocols do not gain this operational authority.
 
+All Timon proposal lanes now persist the exact live result-row digest and
+event-ID watermark in a private, write-once, fsynced controller stop intent
+before issuing STOP. A stop reply is not success: wait for native scope
+quiescence when configured, then read the final mission and result snapshot;
+any late result or diagnostic, changed result row, or non-terminal/negative
+state denies observation. Persist a matching stop-confirmation record only
+after those checks. Only then retain turn evidence and inspect artifacts.
+Historical readback requires both exact controller records, the recorded
+terminal row/end time, unchanged result digest and watermark, and the
+original workspace baseline. Daemon STOP text cannot establish existence or
+time of the stop. Old unjournaled unknown attempts cannot mint new evidence;
+already retained signed receipts are not invalidated and remain read-only
+reconcilable.
+
+For the isolated operator profile, daemon environment keys are now explicitly
+allowlisted from the verified VPS unit and named native configuration; unknown
+keys deny before any request. The trusted native shim independently allowlists
+the pinned Timon anonymous process/identity/OpenCode route keys, validates the
+anonymous authentication/config, and removes the scoped local Timon API token
+before provider exec. This is a local environment boundary, not proof of
+remote provider behavior.
+
 For an isolated native **staging-only** package, use
 `python scripts/dr_reset_build_bundle.py --native-staging --output native.zip`.
 This explicitly includes the receiver, shim and backend support modules;

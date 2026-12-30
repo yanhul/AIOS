@@ -57,6 +57,7 @@ class RepoDocCLI(TimonCLI):
         self.before,self.after=proposed_doc(git_dir,plan)
 
     def prepare(self,sub):
+        self.operation=sub["operation"]
         self.preflight()
         if (sub["capability"],sub["target"],sub["review_id"],sub["proposal_input"],sub["source"])!=(
                 REPO_DOC_CAPABILITY,REPO_DOC_TARGET,digest(self.plan),sha(self.before),sha(self.after)):
@@ -166,7 +167,7 @@ def read_stopped_rejection(client,mission,operation):
     """
     import re
     import sqlite3
-    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_timon_evidence,read_durable_timon_mission,verify_durable_timon_results
+    from core.vnext_timon_stage import MISSION,TIMON_SHA,TIMON_TREE,verify_historical_timon_readback
     if type(mission) is not str or not MISSION.fullmatch(mission):
         raise Denied("missing exact stopped mission")
     if not re.fullmatch("[0-9a-f]{64}",operation):raise Denied("invalid operation")
@@ -179,26 +180,17 @@ def read_stopped_rejection(client,mission,operation):
     result=json.loads(client._run([client.cli,"status",mission],timeout=20).stdout)
     if result.get("agent_name")!=agent or result.get("backend_override")!="opencode" or result.get("model_override")!=MODEL:
         raise Denied("wrong stopped mission route or agent")
-    lines=[];stops=[]
+    lines=[]
     for log in sorted((client.state/"tmp").glob("daemon-*.log")):
-        with log.open(errors="replace") as fh:
-            for line in fh:
+        with log.open(errors="replace") as f:
+            for line in f:
                 if f"[strict-route:{mission[:8]}]" in line:lines.append(line.rstrip("\n"))
-                if f"[stop] agent {agent} by daemon:" in line:stops.append(line.rstrip("\n"))
-    if len(stops)!=1:raise Denied("missing unique scoped stop")
-    with sqlite3.connect((client.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
-        db.execute("BEGIN")
-        row=read_durable_timon_mission(db,mission,agent=agent,phase="historical",result=result)
-        evidence=verify_timon_evidence(result,mission,lines,row[0],stopped_after=stops[0],persisted_reason=row[2])
-        verify_durable_timon_results(db,mission,result=result,stopped_after=stops[0])
-    # Earlier durable turn proof must refer to the same successful live turn,
-    # not just the same mission label. Current stopped status is independently
-    # evaluated above; the stopped result digest may legitimately differ.
+    evidence,intent=verify_historical_timon_readback(client,mission,agent,operation,result,lines)
     live=json.loads((client.home/"turn-evidence.json").read_text())
     for k in ("mission","route","route_digest","free_only","turn_complete","total_cost_usd"):
         expected=mission if k=="mission" else evidence[k]
         if live.get(k)!=expected:raise Denied("prior live turn proof mismatch")
-    if live.get("turn_proof")!="live-turn-complete" or not re.fullmatch("[0-9a-f]{64}",live.get("result_digest","")):
+    if live.get("turn_proof")!="live-turn-complete" or live.get("result_digest")!=intent["live_result_digest"]:
         raise Denied("missing durable live turn proof")
     baseline=json.loads((client.home/"fixture-baseline.json").read_text())
     base=baseline["base"]

@@ -125,6 +125,7 @@ class PublicWriterCLI(TimonCLI):
             raise Denied('prompt differs from signed writer plan')
         self.prompt=prompt
     def prepare(self,sub):
+        self.operation=sub["operation"]
         self.preflight()
         if (sub['capability'],sub['target'],sub['review_id'],sub['proposal_input'],sub['source'])!=(REPO_PUBLIC_WRITER_CAPABILITY,'candidate.py',digest(self.plan),sha(self.before),self.plan['suite']):
             raise Denied('wrong signed writer submission')
@@ -140,7 +141,8 @@ class PublicWriterCLI(TimonCLI):
     def observe(self,mission,base):
         evidence=self._observe_turn(mission)
         quiescence=getattr(self,"quiescence",None)
-        if quiescence is not None:evidence={**evidence,"local_stop":quiescence(mission)}
+        if quiescence is not None and "local_stop" not in evidence:
+            raise Denied("missing confirmed local scope proof")
         data,products=project_workspace(self,base)
         return data,{**evidence,'mission':mission,'review_id':digest(self.plan),'source_base_commit':self.plan['base_commit'],'workspace_base_commit':base,
                      'input_sha256':sha(self.before),'artifact_sha256':sha(data),'git_verification':'source-projection-v1','writer_digest':digest(self.plan['writer']),

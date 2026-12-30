@@ -334,3 +334,62 @@ def test_serialized_result_valid_and_nonresult_text_unchanged():
     r["events"][0]["payload"]="free usage limit reached"
     with pytest.raises(Denied,match="quota"):
         verify_timon_evidence(r,MID,valid_lines(),1)
+
+
+@pytest.mark.parametrize("bad",["AWS_SECRET_ACCESS_KEY","HF_TOKEN","ANTHROPIC_AUTH_TOKEN","NPM_TOKEN","DATABASE_URL","LD_PRELOAD","UNRECOGNIZED_KEY"])
+def test_preflight_rejects_unrecognized_ambient_env_real_proc(tmp_path,monkeypatch,bad):
+    import os,subprocess
+    from types import SimpleNamespace
+    from core.vnext_timon_stage import TimonCLI,TIMON_SHA,TIMON_TREE
+    for n in ("repo","state","roots","home"):(tmp_path/n).mkdir()
+    ws=tmp_path/"roots"/"child";ws.mkdir()
+    c=TimonCLI(tmp_path/"repo",tmp_path/"state",ws,tmp_path/"home")
+    token=c.state/"daemon-token";token.write_text("fixture");token.chmod(0o600)
+    env={"PATH":"/usr/bin:/bin","TIMON_STRICT_FREE_ONLY":"1","TIMON_MCP_HARD_ALLOWLIST":"1",
+         "TIMON_HOME":str(c.state),"TIMON_STRICT_RETAINING_ROUTE_ROOTS":str(ws.parent),bad:"dummy"}
+    proc=subprocess.Popen(["/usr/bin/sleep","20"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        import time
+        from pathlib import Path
+        deadline=time.monotonic()+2
+        while time.monotonic()<deadline:
+            if (bad+"=dummy").encode() in Path(f"/proc/{proc.pid}/environ").read_bytes().split(b"\0"):break
+            time.sleep(.01)
+        else:pytest.fail("fixture process environment never became readable")
+        monkeypatch.setattr(c,"_manager_pid",lambda:proc.pid)
+        monkeypatch.setattr(c,"_git",lambda *a,**kw:TIMON_SHA if a[-1]=="HEAD" and a[0]=="rev-parse" else TIMON_TREE)
+        monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(stdout=json.dumps({"strictHostPreflight":{
+            "enabled":True,"host":{"fence":"verified","mechanism":"landlock","abi":7}}}).encode()))
+        monkeypatch.setattr(os,"statvfs",lambda _:SimpleNamespace(f_bavail=2**30,f_frsize=2))
+        with pytest.raises(Denied,match="ambient"):
+            c.preflight()
+    finally:
+        proc.kill();proc.wait(timeout=5)
+
+
+def test_native_provider_env_allowlist_values_and_local_token():
+    from core.vnext_timon_stage import OPENCODE_ENV_FIXED,native_provider_environment,MODEL
+    conf={"model":MODEL,"small_model":MODEL,"enabled_providers":["opencode"],"share":"disabled","autoupdate":False,"mcp":{}}
+    env={**OPENCODE_ENV_FIXED,"OPENCODE_CONFIG_CONTENT":json.dumps(conf),"PATH":"/usr/bin:/bin",
+         "HOME":"/fixture/home","TIMON_MISSION_ID":MID,"TIMON_AGENT":"aios-fenced-test",
+         "TIMON_API":"http://127.0.0.1:33002","TIMON_API_TOKEN":"local-scoped-fixture",
+         **{f"XDG_{kind.upper()}_HOME":"/fixture/route/"+kind for kind in ("config","data","cache","state")}}
+    clean=native_provider_environment(env,required=True)
+    assert "TIMON_API_TOKEN" not in clean and json.loads(clean["OPENCODE_CONFIG_CONTENT"])==conf
+    for k,v in (("AWS_SECRET_ACCESS_KEY","dummy"),("HF_TOKEN","dummy"),("LD_PRELOAD","dummy"),
+                ("OPENCODE_AUTH_CONTENT",'{"unexpected":"dummy"}'),("OPENCODE_CONFIG_CONTENT",json.dumps({**conf,"mcp":{"x":"dummy"}})),
+                ("OPENCODE_CONFIG_CONTENT",'{"model":"unexpected",'+json.dumps(conf)[1:])):
+        with pytest.raises(Denied):
+            native_provider_environment({**env,k:v},required=True)
+
+
+def test_daemon_env_exact_unit_names_and_local_bus_only():
+    import os
+    from core.vnext_timon_stage import parse_daemon_environment
+    runtime=f"/run/user/{os.getuid()}".encode()
+    old=b"HOME=/fixture\0LOGNAME=fixture\0PATH=/usr/bin:/bin\0PORT=33001\0TIMON_API=http://127.0.0.1:33001\0TIMON_HOME=/fixture/state\0TIMON_MCP_HARD_ALLOWLIST=1\0TIMON_STRICT_FREE_ONLY=1\0TIMON_STRICT_RETAINING_ROUTE_ROOTS=/fixture\0TIMON_TELEMETRY=0\0USER=fixture\0"
+    assert len(parse_daemon_environment(old))==11
+    bus=b"XDG_RUNTIME_DIR="+runtime+b"\0DBUS_SESSION_BUS_ADDRESS=unix:path="+runtime+b"/bus\0"
+    assert len(parse_daemon_environment(old+bus))==13
+    for invalid in (b"XDG_RUNTIME_DIR=/tmp\0",b"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\0",b"USER=duplicate\0"):
+        with pytest.raises(Denied):parse_daemon_environment(old+invalid)

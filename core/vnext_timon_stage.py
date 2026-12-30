@@ -148,27 +148,63 @@ def verify_timon_result_events(events, *, stop_ms=None):
     return len(outcome)
 
 
-def verify_durable_timon_results(db, mission, *, result=None, stopped_after=None):
+def verify_durable_timon_results(db, mission, *, result=None, stopped_after=None, stop_requested_ms=None):
     """A stale CLI snapshot cannot override missing, failed or newer DB results."""
-    rows=db.execute("""SELECT timestamp,CASE WHEN length(payload)<=1048576 THEN payload END
+    rows=db.execute("""SELECT id,timestamp,CASE WHEN length(payload)<=1048576 THEN payload END
         FROM events WHERE mission_id=? AND type='result' ORDER BY id LIMIT 129""",(mission,)).fetchall()
     if not rows or len(rows)>128:
         raise Denied("missing or excessive durable result events")
     try:
-        stop_ms=None if stopped_after is None else int(datetime.fromisoformat(stopped_after.split()[0].replace("Z","+00:00")).timestamp()*1000)
-        durable=[{"type":"result","timestamp":ts,"payload":payload} for ts,payload in rows]
+        stop_ms=stop_requested_ms if stopped_after is None else int(datetime.fromisoformat(stopped_after.split()[0].replace("Z","+00:00")).timestamp()*1000)
+        durable=[{"type":"result","timestamp":ts,"payload":payload} for _,ts,payload in rows]
         count=verify_timon_result_events(durable,stop_ms=stop_ms)
-        if result is not None and count!=sum(e.get("type")=="result" for e in result.get("events",[])):
-            raise Denied("result count differs from CLI observation")
+        if result is not None:
+            cli_events=[e for e in result.get("events",[]) if e.get("type")=="result"]
+            if count!=len(cli_events):
+                raise Denied("result count differs from CLI observation")
+            # The pinned CLI returns DB event id, timestamp, and parsed payload.
+            # Compare exact canonical result rows, not merely their count or
+            # selected success fields; never retain the extra raw transcript.
+            for (event_id,ts,payload),event in zip(rows,cli_events):
+                value=event.get("payload")
+                if isinstance(value,str):value=json.loads(value)
+                if type(event.get("id")) is not int or type(event.get("timestamp")) is not int or (event["id"],event["timestamp"])!=(event_id,ts) or canonical(value)!=canonical(json.loads(payload)):
+                    raise Denied("result identity or payload differs from durable observation")
     except (ValueError,TypeError,Denied) as exc:
         raise Denied("Timon durable result evidence contradicts successful observation") from exc
+    return digest(rows)
 
 
-def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None,persisted_reason=None):
+LATE_TIMON_EVENTS=("result","backend_failed","spawn_failed","fence_refused","rate_limit_event","turn_interrupted")
+
+
+def capture_timon_turn_snapshot(db,mission,*,result=None):
+    verified=verify_durable_timon_results(db,mission,result=result)
+    watermark=db.execute("SELECT coalesce(max(id),0) FROM events WHERE mission_id=?",(mission,)).fetchone()[0]
+    if type(watermark) is not int or watermark<=0:
+        raise Denied("missing durable event watermark")
+    return {"watermark":watermark,"results":verified}
+
+
+def verify_post_stop_snapshot(db,mission,agent,snapshot,*,result=None):
+    row=read_durable_timon_mission(db,mission,agent=agent,phase="scope")
+    if row[1] not in ("completed","terminated") or type(row[3]) is not int:
+        raise Denied("post-stop durable mission state is not terminal")
+    if db.execute("SELECT 1 FROM events WHERE mission_id=? AND id>? AND type IN ("+
+                  ",".join("?" for _ in LATE_TIMON_EVENTS)+") LIMIT 1",
+                  (mission,snapshot["watermark"],*LATE_TIMON_EVENTS)).fetchone():
+        raise Denied("late durable result or diagnostic after live snapshot")
+    if verify_durable_timon_results(db,mission,result=result)!=snapshot["results"]:
+        raise Denied("durable result changed after live snapshot")
+    return row
+
+
+def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None,persisted_reason=None,stop_requested_ms=None):
     require_no_durable_free_stop(persisted_reason)
     if result.get("id")!=mission or result.get("turn_active") is not False:
         raise Denied("Timon turn not proven complete")
-    if stopped_after is None:
+    historical=stopped_after is not None or stop_requested_ms is not None
+    if not historical:
         if result.get("interrupted_reason") or result.get("status") not in ("completed","running") or result.get("turn_complete") is not True:
             raise Denied("Timon turn not proven complete")
         turn_proof="live-turn-complete"
@@ -176,20 +212,175 @@ def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None,pe
         if result.get("status")!="terminated" or result.get("interrupted_reason")!="killed" or result.get("turn_complete") is not True:
             raise Denied("not a confirmed scoped post-turn stop")
         try:
-            stop_ms=int(datetime.fromisoformat(stopped_after.split()[0].replace("Z","+00:00")).timestamp()*1000)
+            stop_ms=stop_requested_ms if stopped_after is None else int(datetime.fromisoformat(stopped_after.split()[0].replace("Z","+00:00")).timestamp()*1000)
             ended=int(result["ended_at"])
         except (ValueError,TypeError,KeyError) as exc:
             raise Denied("missing stop timing evidence") from exc
-        if abs(ended-stop_ms)>5000:
+        if (ended<stop_ms if stopped_after is None else abs(ended-stop_ms)>5000):
             raise Denied("stop timestamp mismatch")
         turn_proof="result-before-scoped-stop"
     if type(result.get("total_cost_usd")) not in (int,float) or result["total_cost_usd"]!=0 or free_only!=1:
         raise Denied("unknown/paid or non-free mission")
-    verify_timon_result_events(result.get("events",[]),stop_ms=stop_ms if stopped_after is not None else None)
+    verify_timon_result_events(result.get("events",[]),stop_ms=stop_ms if historical else None)
     if not lines or any(ROUTE not in line or f"model={MODEL} credential=anonymous cost=no-billable-credential" not in line for line in lines):
         raise Denied("missing or conflicting strict route")
     return {"route":MODEL,"route_digest":digest(lines),"result_digest":digest(result),
             "total_cost_usd":0,"free_only":True,"turn_complete":True,"turn_proof":turn_proof}
+
+
+# Verified names from the isolated Timon unit (not values or ambient host
+# families), plus the explicit source-only native profile/config switches.
+DAEMON_ENV_KEYS=frozenset(b"""HOME LOGNAME PATH PORT TIMON_API TIMON_HOME
+    TIMON_MCP_HARD_ALLOWLIST TIMON_STRICT_FREE_ONLY TIMON_STRICT_RETAINING_ROUTE_ROOTS
+    TIMON_TELEMETRY USER LANG LC_ALL LC_CTYPE TMPDIR TIMON_ORCH_URL
+    XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+    TIMON_AIOS_PUBLIC_FENCE_PROFILE TIMON_RESOURCE_GUARD_ENABLED
+    TIMON_DISK_MIN_FREE_MB TIMON_MAX_PARALLEL TIMON_MAX_LIVE_MISSIONS
+    TIMON_HARD_MAX_LIVE_MISSIONS TIMON_DAY_MAX_PARALLEL TIMON_DAY_MAX_LIVE_MISSIONS""".split())
+
+
+def parse_daemon_environment(raw):
+    env={}
+    for entry in raw.split(b"\0"):
+        if not entry:continue
+        key,sep,value=entry.partition(b"=")
+        if not sep or key in env or key not in DAEMON_ENV_KEYS:
+            raise Denied("ambient credential or unapproved daemon environment variable")
+        env[key]=value
+    # The daemon itself may use its own systemd-user bus for the qualified
+    # scope. No arbitrary socket or bus address, and never pass it to shim.
+    if b"XDG_RUNTIME_DIR" in env or b"DBUS_SESSION_BUS_ADDRESS" in env:
+        runtime=f"/run/user/{os.getuid()}".encode()
+        if env.get(b"XDG_RUNTIME_DIR")!=runtime or env.get(b"DBUS_SESSION_BUS_ADDRESS")!=b"unix:path="+runtime+b"/bus":
+            raise Denied("unapproved daemon manager bus environment")
+    return env
+
+
+# Derived from the pinned Timon anonymousFreeProcessEnv, missionIdentityEnv
+# and strict OpenCode route. The local Timon token is never forwarded from
+# this one-file native writer to its external provider.
+OPENCODE_ENV_FIXED={
+    "OPENCODE_DISABLE_PROJECT_CONFIG":"1","OPENCODE_PURE":"1",
+    "OPENCODE_DISABLE_CLAUDE_CODE":"1","OPENCODE_DISABLE_EXTERNAL_SKILLS":"1",
+    "OPENCODE_DISABLE_AUTOUPDATE":"1","OPENCODE_DISABLE_LSP_DOWNLOAD":"1",
+    "OPENCODE_AUTH_CONTENT":"{}",
+}
+NATIVE_ENV_KEYS=frozenset("""PATH HOME LANG LC_ALL LC_CTYPE TMPDIR
+    TIMON_MISSION_ID TIMON_TRACE_ID TIMON_WORKFLOW_RUN_ID TIMON_WORKFLOW_NODE_ID
+    TIMON_AGENT TIMON_API TIMON_PROJECT TIMON_API_TOKEN
+    OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME""".split())|OPENCODE_ENV_FIXED.keys()
+
+
+def native_provider_environment(source,*,required=False):
+    if set(source)-NATIVE_ENV_KEYS:
+        raise Denied("ambient credential or unapproved native launcher environment variable")
+    for key,value in OPENCODE_ENV_FIXED.items():
+        if (required or key in source) and source.get(key)!=value:
+            raise Denied("native anonymous route flag differs")
+    config=None
+    if required or "OPENCODE_CONFIG_CONTENT" in source:
+        def unique(pairs):
+            out={}
+            for key,value in pairs:
+                if key in out:raise ValueError("duplicate native route config key")
+                out[key]=value
+            return out
+        try:config=json.loads(source["OPENCODE_CONFIG_CONTENT"],object_pairs_hook=unique)
+        except (KeyError,ValueError,TypeError) as exc:raise Denied("native anonymous route config unavailable") from exc
+        if config!={"model":MODEL,"small_model":MODEL,"enabled_providers":["opencode"],
+                   "share":"disabled","autoupdate":False,"mcp":{}}:
+            raise Denied("native anonymous route config differs")
+    if required and any(not source.get(k) for k in ("XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_CACHE_HOME","XDG_STATE_HOME")):
+        raise Denied("native anonymous route home missing")
+    clean={k:v for k,v in source.items() if k!="TIMON_API_TOKEN"}
+    if config is not None:clean["OPENCODE_CONFIG_CONTENT"]=canonical(config)
+    return clean
+
+
+def record_stop_intent(home,operation,mission,agent,snapshot,evidence,*,requested_ms=None):
+    if not isinstance(operation,str) or not re.fullmatch("[0-9a-f]{64}",operation) or not MISSION.fullmatch(mission) or not isinstance(agent,str):
+        raise Denied("stop intent missing exact operation/mission/agent")
+    if agent not in ("aios-dr-reset-"+operation[:12],"aios-fenced-"+operation[:24]):
+        raise Denied("stop intent agent binding")
+    body={"operation":operation,"mission":mission,"agent":agent,
+          "requested_ms":time.time_ns()//1_000_000 if requested_ms is None else requested_ms,
+          "snapshot":snapshot,"route_digest":evidence["route_digest"],"live_result_digest":evidence["result_digest"]}
+    write_stop_record(home,"stop-intent.json",body)
+    return body
+
+
+def write_stop_record(home,name,body):
+    path=Path(home)/name
+    try:
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"wb") as f:
+            f.write(canonical(body).encode());f.flush();os.fsync(f.fileno())
+        dfd=os.open(Path(home),os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(dfd)
+        finally:os.close(dfd)
+    except OSError as exc:raise Denied("controller stop record unavailable or already consumed") from exc
+
+
+def read_stop_record(home,name):
+    path=Path(home)/name
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as f:
+            info=os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:
+                raise Denied("invalid controller stop record ownership")
+            raw=f.read(4097)
+            after=os.fstat(f.fileno())
+            if (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)!=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns):
+                raise Denied("controller stop record changed during read")
+        if len(raw)>4096:raise Denied("oversize controller stop record")
+        body=json.loads(raw)
+        if type(body) is not dict or canonical(body).encode()!=raw:raise Denied("malformed controller stop record")
+        return body
+    except (OSError,ValueError,TypeError,KeyError,RecursionError) as exc:
+        raise Denied("missing or malformed controller stop record") from exc
+
+
+def record_stop_confirmation(home,intent,terminal):
+    body={"intent_digest":digest(intent),"terminal":list(terminal)}
+    write_stop_record(home,"stop-confirmed.json",body)
+
+
+
+def read_stop_intent(home,operation,mission,agent):
+    try:
+        body=read_stop_record(home,"stop-intent.json")
+        if set(body)!={"operation","mission","agent","requested_ms","snapshot","route_digest","live_result_digest"}:
+            raise Denied("malformed controller stop intent")
+        if (body["operation"],body["mission"],body["agent"])!=(operation,mission,agent):
+            raise Denied("wrong controller stop intent binding")
+        snapshot=body["snapshot"]
+        if set(snapshot)!={"watermark","results"} or type(snapshot["watermark"]) is not int or snapshot["watermark"]<=0 or type(body["requested_ms"]) is not int or body["requested_ms"]<=0:
+            raise Denied("invalid controller stop intent facts")
+        if not all(isinstance(x,str) and re.fullmatch("[0-9a-f]{64}",x) for x in (snapshot["results"],body["route_digest"],body["live_result_digest"])):
+            raise Denied("invalid controller stop commitment")
+        return body
+    except (OSError,ValueError,TypeError,KeyError,RecursionError) as exc:
+        raise Denied("missing or malformed controller stop intent") from exc
+
+
+def verify_historical_timon_readback(client,mission,agent,operation,result,lines):
+    """Historical stop proof comes only from controller intent, never log text."""
+    intent=read_stop_intent(client.home,operation,mission,agent)
+    confirmed=read_stop_record(client.home,"stop-confirmed.json")
+    with sqlite3.connect((client.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
+        db.execute("BEGIN")
+        row=read_durable_timon_mission(db,mission,agent=agent,phase="historical",result=result)
+        if confirmed!={"intent_digest":digest(intent),"terminal":list(row)}:
+            raise Denied("controller stop confirmation does not bind current terminal state")
+        evidence=verify_timon_evidence(result,mission,lines,row[0],persisted_reason=row[2],
+                                       stop_requested_ms=intent["requested_ms"])
+        verify_post_stop_snapshot(db,mission,agent,intent["snapshot"],result=result)
+        verify_durable_timon_results(db,mission,result=result,stop_requested_ms=intent["requested_ms"])
+    if evidence["route_digest"]!=intent["route_digest"]:
+        raise Denied("historical route changed since controller stop intent")
+    evidence={**evidence,"result_digest":digest({"cli":evidence["result_digest"],"durable":intent["snapshot"]})}
+    return evidence,intent
 
 
 class TimonCLI:
@@ -199,7 +390,7 @@ class TimonCLI:
         self.workspace=Path(workspace).resolve();self.home=Path(private_home).resolve()
         self.unit=unit
         self.cli=self.repo/"orchestrator/bin/timon"
-        self.agent=None;self.created=False;self.git_metadata=None
+        self.agent=None;self.operation=None;self.created=False;self.git_metadata=None
         self.env={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":str(self.home),
                   "LANG":"C.UTF-8","TIMON_HOME":str(self.state),"TIMON_API":"http://127.0.0.1:33001",
                   "GIT_CONFIG_GLOBAL":"/dev/null","GIT_CONFIG_NOSYSTEM":"1"}
@@ -276,7 +467,7 @@ class TimonCLI:
         pid=self._manager_pid()
         if pid<=0:
             raise Denied("Timon service inactive")
-        env=dict(x.split(b"=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+        env=parse_daemon_environment(Path(f"/proc/{pid}/environ").read_bytes())
         if env.get(b"TIMON_STRICT_FREE_ONLY")!=b"1" or env.get(b"TIMON_MCP_HARD_ALLOWLIST")!=b"1" or env.get(b"TIMON_HOME")!=str(self.state).encode():
             raise Denied("wrong strict Timon service")
         if getattr(self,"backend_profile",None) is not None and (env.get(b"TIMON_AIOS_PUBLIC_FENCE_PROFILE")!=str(self.backend_profile).encode() or env.get(b"TIMON_RESOURCE_GUARD_ENABLED")==b"0"):
@@ -289,8 +480,6 @@ class TimonCLI:
             expected=self.env["TIMON_API"].encode()
             if env.get(b"TIMON_ORCH_URL")!=expected:
                 raise Denied("native Timon orchestrator URL not explicitly bound")
-        if any(any(fragment in key for fragment in (b"API_KEY",b"ACCESS_TOKEN",b"PASSWORD",b"GITHUB_TOKEN",b"GH_TOKEN")) for key in env):
-            raise Denied("ambient credential variables")
         require_approved_workspace(self.workspace,env.get(b"TIMON_STRICT_RETAINING_ROUTE_ROOTS",b"").decode())
         token=self.state/"daemon-token"
         if not token.is_file() or stat.S_IMODE(token.stat().st_mode)!=0o600:
@@ -308,6 +497,7 @@ class TimonCLI:
             raise Denied("less than 1 GiB staging reserve")
 
     def prepare(self,sub):
+        self.operation=sub["operation"]
         self.preflight()
         if sub["proposal_input"]!=artifact_tree(BEFORE) or sub["source"]!=artifact_tree(AFTER):
             raise Denied("only exact public fixture is supported")
@@ -509,15 +699,29 @@ class TimonCLI:
                 db.execute("BEGIN")
                 row=read_durable_timon_mission(db,mission,agent=self.agent,phase="live")
                 evidence=verify_timon_evidence(result,mission,lines,row[0],persisted_reason=row[2])
-                verify_durable_timon_results(db,mission,result=result)
+                snapshot=capture_timon_turn_snapshot(db,mission,result=result)
+                evidence={**evidence,"result_digest":digest({"cli":evidence["result_digest"],"durable":snapshot})}
         except Denied as exc:
             if native:
                 category=diagnostic["failure_category"]
                 if category:raise Denied(str(exc)+"; diagnostic="+category) from exc
             raise
-        (self.home/"turn-evidence.json").write_text(canonical({"mission":mission,**evidence}))
-        # Stop the scoped agent before inspecting mutable output.
+        # Stop the scoped agent before inspecting mutable output. On the
+        # operational lane additionally require actual retained kernel zero;
+        # only AFTER this do we take the final independent durable snapshot.
+        intent=record_stop_intent(self.home,self.operation,mission,self.agent,snapshot,evidence)
         self.stop()
+        quiescence=getattr(self,"quiescence",None)
+        if quiescence is not None:
+            evidence={**evidence,"local_stop":quiescence(mission)}
+        with sqlite3.connect(dbpath,uri=True) as db:
+            db.execute("BEGIN")
+            terminal=verify_post_stop_snapshot(db,mission,self.agent,snapshot,result=result)
+            verify_durable_timon_results(db,mission,result=result,stop_requested_ms=intent["requested_ms"])
+            if terminal[1]=="terminated" and terminal[3]<intent["requested_ms"]:
+                raise Denied("mission terminated before controller stop intent")
+        record_stop_confirmation(self.home,intent,terminal)
+        (self.home/"turn-evidence.json").write_text(canonical({"mission":mission,**evidence}))
         return evidence
 
     def observe(self,mission,base):
@@ -550,27 +754,19 @@ class TimonCLI:
         result=json.loads(self._run([self.cli,"status",mission],timeout=20).stdout)
         if result.get("agent_name")!=agent or result.get("backend_override")!="opencode" or result.get("model_override")!=MODEL:
             raise Denied("wrong recovery route/agent")
-        lines=[];stops=[]
+        lines=[]
         for log in sorted((self.state/"tmp").glob("daemon-*.log")):
             with log.open(errors="replace") as fh:
                 for line in fh:
                     if f"[strict-route:{mission[:8]}]" in line:lines.append(line.rstrip("\n"))
-                    if f"[stop] agent {agent} by daemon:" in line:stops.append(line.rstrip("\n"))
-        if len(stops)!=1:
-            raise Denied("no unique scoped stop evidence")
-        with sqlite3.connect((self.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
-            db.execute("BEGIN")
-            row=read_durable_timon_mission(db,mission,agent=agent,phase="historical",result=result)
-            evidence=verify_timon_evidence(result,mission,lines,row[0],stopped_after=stops[0],persisted_reason=row[2])
-            verify_durable_timon_results(db,mission,result=result,stopped_after=stops[0])
+        evidence,_=verify_historical_timon_readback(self,mission,agent,operation,result,lines)
         base=self._semantic_git()
         baseline=self.home/"fixture-baseline.json"
-        mode="semantic-recovery-opencode-marker"
-        if baseline.exists():
-            saved=json.loads(baseline.read_text())
-            if saved!={"base":base,"git_metadata":self._git_metadata(base)}:
-                raise Denied("persisted baseline metadata differs")
-            mode="exact-inventory+opencode-marker"
+        if not baseline.exists():raise Denied("missing exact persisted workspace baseline")
+        saved=json.loads(baseline.read_text())
+        if saved!={"base":base,"git_metadata":self._git_metadata(base)}:
+            raise Denied("persisted baseline metadata differs")
+        mode="exact-inventory+opencode-marker"
         data=(self.workspace/"candidate.py").read_bytes()
         if data!=AFTER:
             raise Denied("recovered artifact differs")

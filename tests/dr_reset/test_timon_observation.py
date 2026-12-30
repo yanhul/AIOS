@@ -15,11 +15,13 @@ OTHER="11111111-2222-4333-8444-555555555556"
 def fixture(tmp_path,monkeypatch,*,ready_at=None,finish_at=None,fail_at=None):
     c=TimonCLI(tmp_path/"repo",tmp_path/"state",tmp_path/"workspace",tmp_path/"private")
     c.state.mkdir()
+    c.operation="a"*64
+    c.agent="aios-dr-reset-"+c.operation[:12]
     db=c.state/"timon.db"
     with sqlite3.connect(db) as cx:
-        cx.executescript("CREATE TABLE missions(id,status,interrupted_reason,free_only,ended_at);"
+        cx.executescript("CREATE TABLE missions(id,status,interrupted_reason,free_only,ended_at,agent_name);"
                          "CREATE TABLE events(id INTEGER PRIMARY KEY,mission_id,type,timestamp,payload);")
-        cx.execute("INSERT INTO missions VALUES(?, 'running',NULL,1,NULL)",(MID,))
+        cx.execute("INSERT INTO missions VALUES(?, 'running',NULL,1,NULL,?)",(MID,c.agent))
     def event(mid,kind,payload,t):
         with sqlite3.connect(db) as cx:
             cx.execute("INSERT INTO events(mission_id,type,timestamp,payload) VALUES(?,?,?,?)",
@@ -30,6 +32,7 @@ def fixture(tmp_path,monkeypatch,*,ready_at=None,finish_at=None,fail_at=None):
         if fail_at is not None and clock[0]>=fail_at:raise Denied("revoked")
     c.watch=watch
     monkeypatch.setattr("core.vnext_timon_stage.time.monotonic",lambda:clock[0])
+    monkeypatch.setattr("core.vnext_timon_stage.time.time_ns",lambda:max(15,clock[0])*1_000_000)
     def run(args,*,timeout,**kwargs):
         assert args[1:3]==["wait",MID]
         calls.append(timeout)
@@ -119,12 +122,16 @@ def test_outcome_after_original_120s_still_requires_exact_success_and_stop(tmp_p
         if clock[0]>=145:
             event(MID,"result",{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0},145)
             return SimpleNamespace(returncode=0,stdout=json.dumps({"id":MID,"status":"running",
-                "turn_complete":True,"turn_active":False,"total_cost_usd":0,"events":[{"type":"result",
+                "turn_complete":True,"turn_active":False,"total_cost_usd":0,"events":[{"id":2,"type":"result","timestamp":145,
                 "payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]}).encode())
         return r
     stops=[]
     monkeypatch.setattr(c,"_run",run)
-    monkeypatch.setattr(c,"stop",lambda:stops.append(clock[0]))
+    def clean_stop():
+        stops.append(clock[0])
+        with sqlite3.connect(c.state/"timon.db") as db:
+            db.execute("UPDATE missions SET status='terminated',interrupted_reason='killed',ended_at=? WHERE id=?",(clock[0]+1,MID))
+    monkeypatch.setattr(c,"stop",clean_stop)
     assert c._observe_turn(MID)["turn_complete"] is True
     assert stops==[145] and read(c)["events"]["result"]["count"]==1
 
@@ -206,7 +213,7 @@ def test_durable_free_stop_denies_stale_cli_success(tmp_path,monkeypatch,reason)
     event(MID,"result",{"is_error":True,"error":"session exited"},11)
     monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
         "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
-        "events":[{"type":"result","payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
+        "events":[{"id":1,"type":"result","timestamp":10,"payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
     }).encode()))
     monkeypatch.setattr(c,"stop",lambda:None)
     with pytest.raises(Denied,match="durable free-route stop"):
@@ -228,7 +235,7 @@ def test_live_cli_success_cannot_override_any_durable_negative(tmp_path,monkeypa
         db.execute("UPDATE missions SET status=?,interrupted_reason=? WHERE id=?",(status,reason,MID))
     monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
         "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
-        "events":[{"type":"result","payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
+        "events":[{"id":1,"type":"result","timestamp":10,"payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
     }).encode()))
     stops=[]
     monkeypatch.setattr(c,"stop",lambda:stops.append(True))
@@ -251,10 +258,87 @@ def test_stale_cli_success_cannot_override_durable_result_events(tmp_path,monkey
     for i,payload in enumerate(payloads):event(MID,"result",payload,10+i)
     monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
         "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
-        "events":[{"type":"result","payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
+        "events":[{"id":1,"type":"result","timestamp":10,"payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
     }).encode()))
     stops=[]
     monkeypatch.setattr(c,"stop",lambda:stops.append(True))
     with pytest.raises(Denied,match="durable result"):
         c._observe_turn(MID)
     assert not stops and not (c.home/"turn-evidence.json").exists()
+
+
+@pytest.mark.parametrize("late",["paid","error","quota","backend_failed","rate_limit_event","turn_interrupted","mutated_result","extra_success"])
+def test_no_late_evidence_after_live_snapshot_and_stop(tmp_path,monkeypatch,late):
+    from core.vnext_timon_stage import ROUTE
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    (c.state/"tmp").mkdir()
+    (c.state/"tmp"/"daemon-test.log").write_text(
+        f"[strict-route:{MID[:8]}] {ROUTE} model={MODEL} credential=anonymous cost=no-billable-credential\n")
+    ok={"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}
+    event(MID,"result",ok,10)
+    monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
+        "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
+        "events":[{"id":1,"type":"result","timestamp":10,"payload":ok}]
+    }).encode()))
+    def stop():
+        with sqlite3.connect(c.state/"timon.db") as db:
+            db.execute("UPDATE missions SET status='terminated',interrupted_reason=?,ended_at=20 WHERE id=?",
+                       ("free_route_quota" if late=="quota" else "killed",MID))
+            if late=="mutated_result":
+                db.execute("UPDATE events SET payload=? WHERE mission_id=? AND type='result'",
+                           (json.dumps({**ok,"extra":"changed"}),MID))
+        if late=="paid":event(MID,"result",{**ok,"total_cost_usd":.37},11)
+        elif late=="error":event(MID,"result",{**ok,"is_error":True},11)
+        elif late=="extra_success":event(MID,"result",ok,11)
+        elif late not in ("quota","mutated_result"):event(MID,late,{},11)
+    monkeypatch.setattr(c,"stop",stop)
+    with pytest.raises(Denied):
+        c._observe_turn(MID)
+    assert not (c.home/"turn-evidence.json").exists()
+
+
+def test_native_scope_callback_late_diagnostic_denies_before_receipt(tmp_path,monkeypatch):
+    from core.vnext_timon_stage import ROUTE
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    (c.state/"tmp").mkdir()
+    (c.state/"tmp"/"daemon-test.log").write_text(
+        f"[strict-route:{MID[:8]}] {ROUTE} model={MODEL} credential=anonymous cost=no-billable-credential\n")
+    ok={"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}
+    event(MID,"result",ok,10)
+    monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
+        "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
+        "events":[{"id":1,"type":"result","timestamp":10,"payload":ok}]
+    }).encode()))
+    def stop():
+        assert (c.home/"stop-intent.json").exists()
+        with sqlite3.connect(c.state/"timon.db") as db:
+            db.execute("UPDATE missions SET status='terminated',interrupted_reason='killed',ended_at=20 WHERE id=?",(MID,))
+    def quiescence(mission):
+        event(MID,"backend_failed",{"exitCode":1},19)
+        return {"status":"LOCAL_SCOPE_EMPTY","mission":mission,"scope_digest":"a"*64,"method":"populated_zero"}
+    monkeypatch.setattr(c,"stop",stop)
+    c.quiescence=quiescence
+    with pytest.raises(Denied,match="late durable result or diagnostic"):
+        c._observe_turn(MID)
+    assert (c.home/"stop-intent.json").exists() and not (c.home/"stop-confirmed.json").exists()
+    assert not (c.home/"turn-evidence.json").exists()
+
+
+def test_same_count_different_durable_result_is_not_cli_agreement(tmp_path,monkeypatch):
+    from core.vnext_timon_stage import ROUTE
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    (c.state/"tmp").mkdir()
+    (c.state/"tmp"/"daemon-test.log").write_text(
+        f"[strict-route:{MID[:8]}] {ROUTE} model={MODEL} credential=anonymous cost=no-billable-credential\n")
+    ok={"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}
+    event(MID,"result",{**ok,"result":"different"},10)
+    monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
+        "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
+        "events":[{"id":1,"type":"result","timestamp":10,"payload":{**ok,"result":"cli"}}]
+    }).encode()))
+    def stop():
+        with sqlite3.connect(c.state/"timon.db") as db:
+            db.execute("UPDATE missions SET status='terminated',interrupted_reason='killed',ended_at=20 WHERE id=?",(MID,))
+    monkeypatch.setattr(c,"stop",stop)
+    with pytest.raises(Denied,match="durable result"):
+        c._observe_turn(MID)

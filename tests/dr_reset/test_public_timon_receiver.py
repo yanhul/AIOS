@@ -321,7 +321,7 @@ def test_native_artifact_is_not_read_before_scope_proof(workspace,monkeypatch):
     c._observe_turn=lambda mission:{}
     c.quiescence=lambda mission:(_ for _ in ()).throw(Denied("scope still populated"))
     monkeypatch.setattr(w,"project_workspace",lambda *args:pytest.fail("read before confirmed scope exit"))
-    with pytest.raises(Denied,match="scope still populated"):
+    with pytest.raises(Denied,match="missing confirmed local scope proof"):
         w.PublicWriterCLI.observe(c,"00000000-0000-4000-8000-000000000001",base)
 
 

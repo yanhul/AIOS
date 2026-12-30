@@ -37,7 +37,7 @@ if __name__=="__main__":
 from core.vnext_authority import Denied,canonical,digest,exact,hex_digest
 from core.vnext_ipc import connect,send_frame,recv_frame,recv_fence_fds
 from core.vnext_service import load_config
-from core.vnext_timon_stage import MISSION
+from core.vnext_timon_stage import MISSION,native_provider_environment
 from scripts.dr_reset_receiver import sign
 from scripts.dr_reset_timon_receiver import retained,decode
 from scripts.dr_reset_timon_backend_support import load_profile,root_file,claim_backend,controller_live,require_request,capture_scope
@@ -74,6 +74,7 @@ def sealed_policy(path,expected,profile,mission):
 
 def launch(profile_path,mission,agent,policy_digest,argv):
     profile=load_profile(profile_path);hex_digest(policy_digest)
+    native_provider_environment(os.environ)
     if not MISSION.fullmatch(mission) or agent!=profile["agent"] or os.environ.get("TIMON_AGENT")!=agent or os.environ.get("TIMON_MISSION_ID")!=mission or os.environ.get("TIMON_API")!=profile["timon_api"] or os.getcwd()!=profile["workspace"]:
         raise Denied("backend mission identity")
     if len(argv)<5 or argv[1]!="--policy" or argv[3]!="--" or not Path(argv[4]).is_absolute():
@@ -98,6 +99,7 @@ def launch(profile_path,mission,agent,policy_digest,argv):
         # any W reservation. Explicit reference-only harnesses never observe
         # or accept a model proposal.
         required=controller_live(path,profile["operation"])
+        env=native_provider_environment(os.environ,required=required)
         scope=capture_scope(mission) if required else None
         claim_backend(path,profile["operation"],mission,policy_digest,digest(argv),scope=scope)
         query=sign(key,profile["receiver"],"receiver-exec-public-timon",body)
@@ -119,9 +121,6 @@ def launch(profile_path,mission,agent,policy_digest,argv):
                     require_request(db,profile["operation"],mission)
                     db.execute("UPDATE public_timon_backend_attempts SET state='NATIVE_EXEC_UNKNOWN' WHERE operation=?",(profile["operation"],))
                 if time.time()>=v["deadline"]:raise Denied("native exec deadline")
-                env=dict(os.environ)
-                for name in ("TIMON_AIOS_LOCAL_FD1","TIMON_AIOS_LOCAL_FD2","TIMON_AIOS_LOCAL_DEADLINE","TIMON_AIOS_PUBLIC_FENCE_PROFILE"):
-                    env.pop(name,None)
                 env.update(TIMON_AIOS_LOCAL_FD1=str(fds[0]),TIMON_AIOS_LOCAL_FD2=str(fds[1]),TIMON_AIOS_LOCAL_DEADLINE=str(v["deadline"]))
                 # The only inheritable authority FDs cross into the pinned
                 # native launcher, which marks them CLOEXEC immediately;
