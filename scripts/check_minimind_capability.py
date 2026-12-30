@@ -21,13 +21,16 @@ from core.process_env import child_process_environment
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True)
-    ap.add_argument("--adapter", default="adapters/minimind/adapter.py")
+    trusted_adapter = REPOSITORY_ROOT / "adapters/minimind/adapter.py"
+    ap.add_argument("--adapter", default=str(trusted_adapter))
     ap.add_argument("--require-available", action="store_true",
                     help="exit 2 unless status is AVAILABLE (production-capability gate)")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
     adapter = Path(args.adapter).resolve()
+    if adapter != trusted_adapter.resolve():
+        raise SystemExit("Only the built-in MiniMind source discovery adapter is permitted")
     env = child_process_environment()
     env["MINIMIND_ROOT"] = str(root)
     proc = subprocess.run(
@@ -69,7 +72,21 @@ def main() -> int:
     if receipt["status"] not in {"AVAILABLE", "BLOCKED", "INCONCLUSIVE"}:
         raise SystemExit(f"Ungoverned MiniMind capability status: {receipt['status']}")
 
-    # The check process can succeed while the capability is BLOCKED. Never label
+    discovery = receipt.get("discovery")
+    if not isinstance(discovery, dict) or set(discovery) != {
+        "source", "training_data", "weights", "runtime"
+    }:
+        raise SystemExit("MiniMind capability receipt missing typed discovery dimensions")
+    if (not all(isinstance(value, str) for value in discovery.values())
+            or discovery["source"] not in {"PINNED_MATCH", "UNPINNED", "REVISION_MISMATCH",
+                                   "CONTENT_MISMATCH", "MISSING_OR_UNSAFE"}
+            or discovery["training_data"] not in {"NOT_CHECKED", "MISSING", "PARTIAL", "PRESENT_UNVERIFIED"}
+            or discovery["weights"] not in {"NOT_CHECKED", "MISSING", "PRESENT_UNVERIFIED"}
+            or discovery["runtime"] != "NOT_VERIFIED"
+            or receipt["status"] != ("INCONCLUSIVE" if discovery["source"] == "PINNED_MATCH" else "BLOCKED")):
+        raise SystemExit("MiniMind source discovery cannot establish runtime availability")
+
+    # The check process can succeed while the capability is BLOCKED or INCONCLUSIVE. Never label
     # that outcome CHECK_PASS: machine-readable status must carry the verdict.
     print(json.dumps({"MINIMIND_CAPABILITY_CHECK": receipt}, sort_keys=True))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

@@ -39,3 +39,13 @@ I/O, malformed JSON, invalid receipts or a missing/invalid signature leave the e
 Only `PROMOTE` is an observed success. `REJECT`, `INCONCLUSIVE` and `BLOCKED` are recorded as
 `OBSERVED_FAILURE` and never read as task success. `PROMOTE` remains a separate AIOS terminal decision
 based on the independent locked-holdout evidence; the workload cannot promote itself.
+
+## Discovery is not runtime qualification
+
+`adapter.py` checks the pinned upstream layout and observed source bytes;
+training-data and weight presence are reported independently, without loading
+models, accessing datasets, or making inference calls. Source-only discovery
+never emits AVAILABLE, even if local data and weights are present. Inference
+does not require the full training corpus, while training requires its own
+explicit data manifest and evaluation contract. MiniMind remains an optional
+external adapter, not an AIOS core dependency or authority.

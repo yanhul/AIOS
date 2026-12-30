@@ -15,6 +15,8 @@ from scripts import check_minimind_capability as check
 def _receipt(**overrides):
     receipt = {
         "status": "BLOCKED",
+        "discovery": {"source": "MISSING_OR_UNSAFE", "training_data": "NOT_CHECKED",
+                      "weights": "NOT_CHECKED", "runtime": "NOT_VERIFIED"},
         "evidence_refs": ["minimind:path_missing=model.py"],
         "verification_refs": ["artifact_lineage"],
         "provenance": {
@@ -54,9 +56,12 @@ def test_capability_receipt_rejects_non_list_refs(monkeypatch, field):
         check.main()
 
 
-@pytest.mark.parametrize(("status", "code"), [("BLOCKED", 2), ("INCONCLUSIVE", 2), ("AVAILABLE", 0)])
+@pytest.mark.parametrize(("status", "code"), [("BLOCKED", 2), ("INCONCLUSIVE", 2)])
 def test_production_gate_fails_unless_available(monkeypatch, tmp_path, status, code):
-    _run_adapter(monkeypatch, _receipt(status=status))
+    receipt = _receipt(status=status)
+    if status == "INCONCLUSIVE":
+        receipt["discovery"]["source"] = "PINNED_MATCH"
+    _run_adapter(monkeypatch, receipt)
     monkeypatch.setattr(check.sys, "argv", ["check_minimind_capability.py", "--root", ".", "--require-available"])
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
@@ -71,3 +76,19 @@ def test_report_mode_never_claims_readiness(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     assert check.main() == 0
     assert "non-production readiness report" in summary.read_text(encoding="utf-8")
+
+
+def test_source_report_cannot_claim_available(monkeypatch):
+    receipt = _receipt(status="AVAILABLE")
+    receipt["discovery"]["source"] = "PINNED_MATCH"
+    _run_adapter(monkeypatch, receipt)
+    with pytest.raises(SystemExit, match="cannot establish runtime availability"):
+        check.main()
+
+
+def test_discovery_fields_must_be_typed(monkeypatch):
+    receipt = _receipt()
+    receipt["discovery"]["source"] = []
+    _run_adapter(monkeypatch, receipt)
+    with pytest.raises(SystemExit, match="cannot establish runtime availability"):
+        check.main()

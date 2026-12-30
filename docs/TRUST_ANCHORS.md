@@ -153,9 +153,15 @@ runs as the signer UID or any component of either launcher chain is not immutabl
 
 **CI semantics.** `full-suite` and `minimind-key-isolation` prove source behaviour and the boundary on a
 disposable runner only. `minimind-capability-readiness (non-production)` reports the MiniMind capability
-status (currently BLOCKED: required runtime surface missing) without gating; dispatching CI with
-`require_minimind_production=true` turns it into a hard gate (exit 2 unless AVAILABLE). No green CI run is
-evidence of MiniMind runtime or production readiness.
+status without gating. Discovery compares the required source files against the
+pinned Git blobs, reports the presence of the mini training data and published
+weight paths separately, and leaves runtime NOT_VERIFIED. Source matches yield
+INCONCLUSIVE, not AVAILABLE; missing/unsafe or mismatched source yields BLOCKED.
+Training data need not be present for an inference-only workload. Dispatching CI
+with `require_minimind_production=true` remains fail-closed (exit 2 for discovery);
+a separate governed runtime qualification with artifact lineage, independent
+evaluation and a locked holdout is still needed. No green CI run is evidence of
+MiniMind runtime or production readiness.
 
 ## Limitations
 
