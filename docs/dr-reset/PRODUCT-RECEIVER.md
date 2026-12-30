@@ -313,3 +313,20 @@ proof of authority. A future independently approved cutover protocol must
 reserve the candidate digest at the original W, publish only the exact
 prepared candidate, and reconcile its committed head; an ambiguous pending
 transition stays HOLD, with no rollback/rebootstrap or second provider call.
+
+#### Read-only witness predecessor observation
+
+The reference owner can run `aios authority ledger-witness-status --config
+<fixture-config>` with an already-signed `witness-ledger-status` envelope
+containing exactly `store` and a newly generated 256-bit `challenge`. The
+configured owner UID and signature are checked independently by W; W returns
+a signed `witness-ledger-status-receipt` containing the exact head and pending
+head (if any), request digest, owner, challenge, observation time and
+`authority: NONE`. The client verifies the pinned W key and binding and rejects
+observations older than 30 seconds or from the future. The observation does not
+resolve a pending head, reserve anything, grant authority, or require the kernel
+to be online. A fresh challenge must be generated for every new observation.
+A later independently approved cutover would still require an exclusive stop
+and an exact compare-and-reserve; a signed observation alone does not guarantee
+that the head remains current. Reference UID separation is not production
+independent failure-domain custody.

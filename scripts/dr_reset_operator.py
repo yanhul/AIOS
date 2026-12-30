@@ -13,6 +13,7 @@ from core.vnext_authority import Denied, exact, hex_digest, identifier
 from core.vnext_ipc import MAX_FRAME, IPCError, _object, _nonfinite
 from core.vnext_service import load_config, registry, request, stop_witness
 from core.vnext_graph_scheduler import next_turn
+from core.vnext_witness_ipc import LEDGER_STATUS_REQUEST, verify_envelope, verify_ledger_status
 
 
 def invoke(config, command, envelope):
@@ -24,6 +25,17 @@ def invoke(config, command, envelope):
     if signer not in principals or principals[signer].role != role or uids[signer] != os.getuid():
         raise Denied(role+" UID required")
     body = envelope["body"]
+    if command=="ledger-witness-status":
+        q=verify_envelope(principals,envelope,{"owner"},LEDGER_STATUS_REQUEST)
+        exact(q,"store challenge");hex_digest(q["store"]);hex_digest(q["challenge"])
+        if q["store"]!=config["store"]:raise Denied("wrong store")
+        witness=config["witness"]
+        if principals[witness].role!="witness":raise Denied("wrong witness")
+        reply=request(config["witness_socket"],uids[witness],{"op":"ledger-status","args":[envelope]})
+        if type(reply) is not dict or reply.get("ok") is not True or "value" not in reply:
+            raise IPCError("W ledger status unavailable")
+        verify_ledger_status(principals,envelope,reply["value"],witness)
+        return {"ok":True,"value":reply["value"]}
     if command == "status":
         if envelope["kind"] != "effect-status":
             raise Denied("wrong operator message")
@@ -71,7 +83,7 @@ def invoke(config, command, envelope):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("status", "revoke-kernel", "revoke-witness", "review-plan", "review-status", "graph-plan", "graph-status", "graph-next", "graph-stop", "graph-stop-witness", "experiment-plan", "experiment-status", "experiment-freeze", "experiment-stage", "experiment-exposure", "experiment-coverage"))
+    p.add_argument("command", choices=("status", "ledger-witness-status", "revoke-kernel", "revoke-witness", "review-plan", "review-status", "graph-plan", "graph-status", "graph-next", "graph-stop", "graph-stop-witness", "experiment-plan", "experiment-status", "experiment-freeze", "experiment-stage", "experiment-exposure", "experiment-coverage"))
     p.add_argument("--config", required=True, type=Path)
     a = p.parse_args(argv)
     try:

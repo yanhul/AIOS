@@ -23,6 +23,7 @@ OPERATOR=MappingProxyType({
     ("experiment","exposure"):"experiment-exposure", ("experiment","coverage"):"experiment-coverage",
     ("authority","status"):"status", ("authority","revoke-kernel"):"revoke-kernel",
     ("authority","revoke-witness"):"revoke-witness",
+    ("authority","ledger-witness-status"):"ledger-witness-status",
 })
 RELAY=MappingProxyType({
     ("mission","bind"):("owner","contract"),

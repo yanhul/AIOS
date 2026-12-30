@@ -84,6 +84,17 @@ class FixtureAnchor:
         db.execute("UPDATE stores SET head=?,pending=NULL WHERE store=?",(head,store))
         db.execute("INSERT OR IGNORE INTO history VALUES(?,?)",(store,head))
 
+    def head_status(self,store):
+        """Observe committed/pending digests without resolving either state."""
+        _digest(store)
+        with self._transaction() as db:
+            head,pending=self._get(db,store)
+            _digest(head)
+            if pending is not None:
+                _digest(pending)
+                if pending==head:raise AnchorDenied("invalid pending head")
+            return {"head":head,"pending":pending}
+
     def verify(self,store,local_head):
         """Automatic recovery only if exact prepared new state is present.
 

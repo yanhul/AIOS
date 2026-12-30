@@ -38,6 +38,34 @@ def verify_envelope(principals,envelope,roles,kind):
     return body
 
 
+LEDGER_STATUS_REQUEST="witness-ledger-status"
+LEDGER_STATUS_RECEIPT="witness-ledger-status-receipt"
+LEDGER_STATUS_MAX_AGE=30
+
+
+def verify_ledger_status(principals,request,reply,witness,*,now=None):
+    """Bind an observation to an owner-signed fresh challenge and the pinned W.
+
+    The observation is not a fence. A later cutover must compare-and-reserve
+    the exact predecessor independently; no execution is authorized here.
+    """
+    q=verify_envelope(principals,request,{"owner"},LEDGER_STATUS_REQUEST)
+    exact(q,"store challenge");hex_digest(q["store"]);hex_digest(q["challenge"])
+    b=verify_envelope(principals,reply,{"witness"},LEDGER_STATUS_RECEIPT)
+    exact(b,"store owner challenge request head pending observed_at authority")
+    if reply["signer"]!=witness or (b["store"],b["owner"],b["challenge"],b["request"],b["authority"])!=(
+            q["store"],request["signer"],q["challenge"],digest(request),"NONE"):
+        raise AnchorDenied("W ledger status binding mismatch")
+    hex_digest(b["head"])
+    if b["pending"] is not None:
+        hex_digest(b["pending"])
+        if b["pending"]==b["head"]:raise AnchorDenied("invalid pending head")
+    now=int(time.time()) if now is None else now
+    if type(now) is not int or type(b["observed_at"]) is not int or not 0<=now-b["observed_at"]<=LEDGER_STATUS_MAX_AGE:
+        raise AnchorDenied("stale or future W ledger observation")
+    return b
+
+
 def receiver_descriptor(principals,store,envelope):
     """Validate a receiver's proof of possession and exact immutable store identity."""
     body=verify_envelope(principals,envelope,{"receiver"},"receiver-descriptor")
@@ -195,6 +223,18 @@ class WitnessService:
                 raise AnchorDenied("checkpoint negative binding")
         self.anchor.record_negative(self.store,domain,subject,envelope)
 
+    def _ledger_status(self,envelope,uid):
+        q=verify_envelope(self.principals,envelope,{"owner"},LEDGER_STATUS_REQUEST)
+        exact(q,"store challenge");hex_digest(q["store"]);hex_digest(q["challenge"])
+        if q["store"]!=self.store or self.uids.get(envelope["signer"])!=uid:
+            raise AnchorDenied("owner ledger status peer/store mismatch")
+        state=self.anchor.head_status(self.store)
+        body={"store":self.store,"owner":envelope["signer"],"challenge":q["challenge"],
+              "request":digest(envelope),"head":state["head"],"pending":state["pending"],
+              "observed_at":int(time.time()),"authority":"NONE"}
+        payload={"version":VERSION,"kind":LEDGER_STATUS_RECEIPT,"signer":self.witness,"body":body}
+        return {k:v for k,v in payload.items() if k!="version"}|{"signature":self.signing_key.sign(canonical(payload).encode()).hex()}
+
     def _checkpoint(self,issuer,permit,challenge):
         g=self.grants.get((issuer,permit))
         if g is None:raise AnchorDenied("unknown W grant")
@@ -224,6 +264,8 @@ class WitnessService:
                     exact(raw,"op args")
                     op,args=raw["op"],raw["args"]
                     if type(args) is not list:raise AnchorDenied("bad W arguments")
+                    if op=="ledger-status" and len(args)==1:
+                        send_frame(s,{"ok":True,"value":service._ledger_status(args[0],uid)});return
                     if op=="receiver-enroll" and len(args)==2:
                         send_frame(s,{"ok":True,"value":service._enroll(args[0],args[1],uid)});return
                     if op=="receiver-status" and len(args)==1:

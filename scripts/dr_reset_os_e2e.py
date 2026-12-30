@@ -26,6 +26,7 @@ import zipfile
 from core.vnext_authority import VERSION,CAPABILITY,MANIFEST,POLICY,COOPERATIVE_CAPABILITY,COOPERATIVE_MANIFEST,Kernel,digest
 from scripts.dr_reset_build_bundle import build
 from core.vnext_mission import template
+from core.vnext_ledger import Ledger
 from core.vnext_graph_scheduler import next_turn
 from cli.vnext import OPERATOR
 
@@ -497,6 +498,20 @@ def main():
         no(ask("worker",{"op":"negative","args":[store,"permit","p2",revoke]},"witness"))
         offline=operator("owner","status",status2,expected_rc=3)
         assert offline["status"]=="UNKNOWN" and offline["authority"]=="NONE"
+        # The owner can authenticate W's exact committed/pending head while
+        # kernel is stopped; observation does not resolve or reserve a head.
+        ledger_query=sign("owner","witness-ledger-status",{"store":store,"challenge":os.urandom(32).hex()})
+        w_status=ok(operator("owner","ledger-witness-status",ledger_query))
+        assert w_status["kind"]=="witness-ledger-status-receipt" and w_status["signer"]=="witness"
+        w_body=w_status["body"]
+        with sqlite3.connect(ledger.as_uri()+"?mode=ro",uri=True) as db:
+            expected_head=Ledger.state_digest(db)
+        assert w_body["head"]==expected_head and w_body["pending"] is None and w_body["authority"]=="NONE"
+        assert w_body["challenge"]==ledger_query["body"]["challenge"] and w_body["request"]==digest(ledger_query)
+        no(operator("worker","ledger-witness-status",ledger_query,expected_rc=2))
+        no(ask("worker",{"op":"ledger-status","args":[ledger_query]},"witness"))
+        no(ask("owner",{"op":"ledger-status","args":[sign("owner","witness-ledger-status",{"store":store,"challenge":"bad"})]},"witness"))
+        checks.append("W_LEDGER_STATUS: actual owner and W distinct UIDs, kernel stopped, signed fresh exact head, wrong peer and challenge denied, no authority")
         ok(operator("owner","revoke-witness",revoke))
         assert ok(ask("kernel",{"op":"is_negative","args":[store,"issuer","p2"]},"witness")) is True
         start("kernel")
@@ -509,6 +524,8 @@ def main():
         assert ok(ask("broker",{"request":send1}))=="TERMINAL" and actual_count()==1
         checks.append("independent owner negative while kernel down blocks second effect after restart")
         stop("witness")
+        unavailable=operator("owner","ledger-witness-status",ledger_query,expected_rc=3)
+        assert unavailable["status"]=="UNKNOWN" and unavailable["authority"]=="NONE"
         denied_reply=ask("broker",{"request":send1}); no(denied_reply)
         no(operator("owner","status",status1,expected_rc=2))
         no(ask("receiver",{"request":query}))
