@@ -278,8 +278,7 @@ before opening SQLite, preserving the existing main/WAL/SHM bytes. There is
 **no automatic live migration** and no mixed-version support. In particular,
 an old non-anchored process already holding a ledger cannot be controlled by
 a newer binary's check: all old processes must be stopped and verified
-before an independently approved offline migration. No migration tool is
-provided or executed here.
+before an independently approved offline migration. No live migration or cutover tool is provided or executed here.
 
 When a separately qualified offline migration exists, its anchored cutoff
 must quarantine all pre-binding public-writer operations. Do not infer mode,
@@ -290,3 +289,27 @@ The offline migration must preserve the original ledger and anchor, advance
 the independent head consistently and prove recovery before any cutover.
 The v3 code and fresh fixture evidence do not authorize upgrading the
 running service or declaring production GO.
+
+### Offline candidate preparation (no cutover)
+
+`python -m scripts.dr_reset_ledger_migration_prepare` operates on a separately
+collected **offline snapshot**, never the running service path. It copies the
+main and any WAL to a new private staging directory before opening SQLite,
+retains hashes of the original main/WAL/SHM, checks the exact v2 schema,
+foreign keys and integrity, and compares the canonical v2 commitment with the
+caller-supplied store and witness predecessor. It then adds only the v3 schema
+guard and cutoff at the highest historical event sequence, preserves all
+prior rows and the SQLite sequence, and emits a standalone v3 candidate and
+manifest (status CANDIDATE_ONLY, production HOLD). A directory without the
+manifest is incomplete and must not be used. A conflicting predecessor,
+unknown schema, unexpected rollback journal, symlink or hardlink, or changing
+snapshot blocks preparation. No source file or witness is opened for write.
+
+The expected commitment is **supplied**, not authenticated by this utility.
+Snapshot consistency, exclusive stop of **every** old process, independently
+authenticated W head/pending state, immutable backup and recovery are separate
+operator/witness gates. The candidate must not be activated or accepted as
+proof of authority. A future independently approved cutover protocol must
+reserve the candidate digest at the original W, publish only the exact
+prepared candidate, and reconcile its committed head; an ambiguous pending
+transition stays HOLD, with no rollback/rebootstrap or second provider call.
