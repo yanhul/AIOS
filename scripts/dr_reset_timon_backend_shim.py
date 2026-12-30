@@ -72,9 +72,31 @@ def sealed_policy(path,expected,profile,mission):
     except BaseException:os.close(mem);raise
 
 
+def cf_precheck(source):
+    """CF-shaped env before any claim: route from its own config, re-checked
+    exactly against the Kernel's admitted route after the grant."""
+    from core.vnext_cf_admission import cf_native_environment,NAMESPACE,CfDenied
+    try:
+        model=json.loads(source["OPENCODE_CONFIG_CONTENT"])["model"]
+        if type(model) is not str or not model.startswith(NAMESPACE+"/"):raise ValueError
+        route={"opencode_model":model,"model":model[len(NAMESPACE)+1:]}
+        return cf_native_environment(source,route)
+    except (KeyError,ValueError,TypeError,CfDenied) as exc:raise Denied("CF native environment refused") from exc
+
+
+def cf_final(source,reply,profile_raw):
+    """After the grant: env equals the admitted route; profile bound by digest."""
+    from core.vnext_cf_admission import cf_native_environment,CfDenied
+    v=reply.get("cf_route")
+    if type(v) is not dict or set(v)!={"route","profile_sha256"}:raise Denied("CF grant lacks admitted route")
+    if hashlib.sha256(profile_raw).hexdigest()!=v["profile_sha256"]:raise Denied("native profile differs from CF admission")
+    try:return cf_native_environment(source,v["route"])[0]
+    except CfDenied as exc:raise Denied("CF native environment differs from admission") from exc
+
+
 def launch(profile_path,mission,agent,policy_digest,argv):
     profile=load_profile(profile_path);hex_digest(policy_digest)
-    native_provider_environment(os.environ)
+    cf_route=None
     if not MISSION.fullmatch(mission) or agent!=profile["agent"] or os.environ.get("TIMON_AGENT")!=agent or os.environ.get("TIMON_MISSION_ID")!=mission or os.environ.get("TIMON_API")!=profile["timon_api"] or os.getcwd()!=profile["workspace"]:
         raise Denied("backend mission identity")
     if len(argv)<5 or argv[1]!="--policy" or argv[3]!="--" or not Path(argv[4]).is_absolute():
@@ -93,20 +115,24 @@ def launch(profile_path,mission,agent,policy_digest,argv):
     plan_env=decode(root_file(profile["plan"],131072))
     root=Path(profile["receiver_state"])
     path,key,body,sub,plan,uids=retained(cfg,profile["receiver"],root,profile["receiver_key"],profile["effect"],profile["operation"],plan_env)
+    from core.vnext_authority import REPO_PUBLIC_WRITER_CF_MANIFEST
+    cf_route=sub.get("manifest")==REPO_PUBLIC_WRITER_CF_MANIFEST
+    if cf_route:cf_precheck(os.environ)
+    else:native_provider_environment(os.environ)
     mem=sealed_policy(argv[2],policy_digest,profile,mission)
     try:
         # Operational controller requires the actual systemd cgroup before
         # any W reservation. Explicit reference-only harnesses never observe
         # or accept a model proposal.
         required=controller_live(path,profile["operation"])
-        env=native_provider_environment(os.environ,required=required)
+        env=cf_precheck(os.environ)[0] if cf_route else native_provider_environment(os.environ,required=required)
         scope=capture_scope(mission) if required else None
         claim_backend(path,profile["operation"],mission,policy_digest,digest(argv),scope=scope)
         query=sign(key,profile["receiver"],"receiver-exec-public-timon",body)
         with connect(cfg["kernel_socket"],cfg["kernel_uid"]) as sock:
             send_frame(sock,{"request":query});reply=recv_frame(sock)
             if type(reply) is not dict or reply.get("ok") is not True:raise Denied("native exec admission denied")
-            v=reply["value"];exact(v,"status submission deadline authority remote_acceptance")
+            v=reply["value"];exact(v,"status submission deadline authority remote_acceptance"+(" cf_route" if cf_route else ""))
             if v["status"]!="PUBLIC_TIMON_NATIVE_EXEC_FENCED" or v["authority"]!="NATIVE_EXEC_ONLY" or v["remote_acceptance"]!="UNKNOWN" or v["submission"]!=sub or type(v["deadline"]) is not int:raise Denied("native exec grant binding")
             fds=recv_fence_fds(sock,2)
             try:
@@ -114,6 +140,7 @@ def launch(profile_path,mission,agent,policy_digest,argv):
                 if len({(i.st_dev,i.st_ino) for i in infos})!=2 or any(not stat.S_ISREG(i.st_mode) or stat.S_IMODE(i.st_mode)!=0o600 or i.st_nlink!=1 or i.st_uid!=uid for i,uid in zip(infos,(cfg["kernel_uid"],uids[cfg["witness"]]))):
                     raise Denied("wrong native authority descriptors")
                 controller_live(path,profile["operation"])
+                if cf_route:env=cf_final(os.environ,v,root_file(profile_path,8192))
                 if required and capture_scope(mission)!=scope:
                     raise Denied("native scope moved before exec")
                 with sqlite3.connect(path,timeout=2) as db:

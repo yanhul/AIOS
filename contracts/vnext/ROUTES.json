@@ -38,7 +38,12 @@
     "experiment-status",
     "experiment-stage",
     "experiment-exposure",
-    "experiment-coverage"
+    "experiment-coverage",
+    "cf-route-admission",
+    "cf-qualification-withdraw",
+    "cf-send-open",
+    "cf-send-admit",
+    "cf-send-outcome"
   ],
   "fixture_capabilities": [
     "fixture.counter",
@@ -136,6 +141,7 @@
     "core/vnext_oracle.py",
     "core/vnext_oracle_contract.py",
     "core/vnext_horde_contract.py",
+    "core/vnext_cf_admission.py",
     "core/vnext_receiver.py",
     "core/vnext_repo_decision.py",
     "core/vnext_repo_review.py",

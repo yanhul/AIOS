@@ -13,7 +13,7 @@ import sqlite3
 import stat
 import time
 
-from core.vnext_authority import VERSION,Denied,canonical,digest,exact,hex_digest,REPO_PUBLIC_WRITER_CAPABILITY
+from core.vnext_authority import VERSION,Denied,canonical,digest,exact,hex_digest,REPO_PUBLIC_WRITER_CAPABILITY,REPO_PUBLIC_WRITER_CF_MANIFEST
 from core.vnext_anchor import AnchorDenied
 from core.vnext_ipc import IPCError,MAX_FRAME,_object,_nonfinite,connect,recv_frame,send_frame,recv_fence_fds
 from core.vnext_service import load_config,registry,request
@@ -102,6 +102,11 @@ def fenced_start(cfg,receiver,path,key,body,sub,uids,client):
 
 def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_state,workspace,source_git_dir,prompt,backend_profile=None):
     path,key,body,sub,plan,uids=retained(cfg,receiver,root,key_path,effect,operation,plan_env)
+    if sub.get("manifest")==REPO_PUBLIC_WRITER_CF_MANIFEST:
+        # B30: no AIOS<->Timon broker bridge exists at the pinned Timon commit
+        # (broker receipts are stderr only; no evidence source). A Cloudflare
+        # operation is HOLD here before any attempt row, request or spawn.
+        raise Denied("CF route HOLD: no production broker bridge; nothing started")
     native=cfg.get("public_timon_mode","local-cli")=="native-backend"
     if native!=(backend_profile is not None):raise Denied("wrong configured receiver launch boundary")
     profile=None

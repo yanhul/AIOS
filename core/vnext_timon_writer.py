@@ -13,7 +13,7 @@ import py_compile
 import stat
 import sys
 import tempfile
-from core.vnext_authority import Denied,canonical,digest,REPO_PUBLIC_WRITER_CAPABILITY
+from core.vnext_authority import Denied,canonical,digest,REPO_PUBLIC_WRITER_CAPABILITY,REPO_PUBLIC_WRITER_MANIFEST
 from core.vnext_git_capture import Capture
 from core.vnext_repo_review import validate_plan
 from core.vnext_timon_stage import TimonCLI,TimonProposalReceiver,MODEL
@@ -129,6 +129,10 @@ class PublicWriterCLI(TimonCLI):
         self.preflight()
         if (sub['capability'],sub['target'],sub['review_id'],sub['proposal_input'],sub['source'])!=(REPO_PUBLIC_WRITER_CAPABILITY,'candidate.py',digest(self.plan),sha(self.before),self.plan['suite']):
             raise Denied('wrong signed writer submission')
+        # B30: this client only knows the legacy anonymous OpenCode route
+        # (MODEL). It must never serve a Cloudflare-manifest operation.
+        if sub.get('manifest')!=REPO_PUBLIC_WRITER_MANIFEST:
+            raise Denied('legacy anonymous route cannot serve a non-legacy route operation')
         self.workspace.mkdir(mode=0o700,exist_ok=True)
         if list(self.workspace.iterdir()):raise Denied('workspace not fresh')
         self._git('init','-qb','main');(self.workspace/'candidate.py').write_bytes(self.before)

@@ -55,6 +55,7 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/CI-TEST-LOCK.txt
       - name: Six-layer boundary gate (strict against reviewed baseline)
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
+      - uses: ./.github/actions/setup-b30-timon
       - name: Run test suite
         env:
           HARNESS_GATEWAY_CLI: ${{ runner.temp }}/harness-gateway/gateway_cli.py

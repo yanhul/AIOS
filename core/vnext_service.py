@@ -127,9 +127,18 @@ class KernelService:
 
     def start_public_timon(self,s,envelope,*,native=False):
         """Fence only local CLI or final native exec, not Internet acceptance."""
+        body=envelope.get("body") if isinstance(envelope,dict) else None
+        cf_route=self.kernel.timon_cf_route(body.get("effect")) if native and isinstance(body,dict) else None
         with self.kernel.timon_transfer_gate(envelope,self.public_timon_review,native=native) as (sub,deadline,fds):
-            send_frame(s,{"ok":True,"value":{"status":"PUBLIC_TIMON_NATIVE_EXEC_FENCED" if native else "PUBLIC_TIMON_LOCAL_START_FENCED",
-                       "submission":sub,"deadline":deadline,"authority":"NATIVE_EXEC_ONLY" if native else "LOCAL_START_ONLY","remote_acceptance":"UNKNOWN"}})
+            value={"status":"PUBLIC_TIMON_NATIVE_EXEC_FENCED" if native else "PUBLIC_TIMON_LOCAL_START_FENCED",
+                   "submission":sub,"deadline":deadline,"authority":"NATIVE_EXEC_ONLY" if native else "LOCAL_START_ONLY","remote_acceptance":"UNKNOWN"}
+            if self.kernel._is_cf(sub):
+                # B30: the trusted shim needs the admitted route for its final
+                # environment check (broker capability only). Legacy replies
+                # are byte-identical to before.
+                if cf_route is None:raise Denied("CF grant without admitted route")
+                value["cf_route"]=cf_route
+            send_frame(s,{"ok":True,"value":value})
             send_fence_fds(s,fds)
             if native:
                 # CLOEXEC socket EOF is not proof of exec success. The

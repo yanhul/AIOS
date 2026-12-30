@@ -17,6 +17,7 @@ from core.vnext_ledger import Ledger
 from core.vnext_anchor import AnchorDenied
 from core.vnext_oracle_contract import check_decision, artifact_tree, hash_json
 from core import vnext_horde_contract as horde
+from core import vnext_cf_admission as cf
 
 VERSION = "aios.dr-reset.v2"
 CAPABILITY = "fixture.counter"
@@ -50,6 +51,12 @@ REPO_PUBLIC_WRITER_MANIFEST = hashlib.sha256(b"B13:signed public one-file code w
 REPO_PUBLIC_WRITER_POLICY = hashlib.sha256(b"B13:one plan one prompt one scoped source artifact and independent suite; zero USD; no retry or publish").hexdigest()
 REPO_PUBLIC_WRITER_NODE = "public-code-edit"
 REPO_WRITER_CAPABILITIES = (REPO_DOC_CAPABILITY, REPO_CODE_CAPABILITY, REPO_PUBLIC_WRITER_CAPABILITY)
+# B30: explicitly versioned route manifest of the SAME public writer
+# capability. The manifest is part of every submission/operation digest, so a
+# legacy (anonymous OpenCode) operation can never become a Cloudflare one, and
+# a Cloudflare one never matches the legacy route constants.
+REPO_PUBLIC_WRITER_CF_MANIFEST = hashlib.sha256(b"B30:signed public one-file code writer; B29 Timon db09a2c Cloudflare Workers AI broker route; owner admission per operation; proposal only").hexdigest()
+CF_SEND_EVENTS = ("CF_SEND_OPENED", "CF_SEND_ADMITTED", "CF_SEND_OUTCOME")
 
 
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\Z")
@@ -103,8 +110,15 @@ class Kernel:
     synthetic freshness window. Production is not implemented.
     """
     def __init__(self, ledger: Ledger, principals, witness, *, clock=None,
-                 fixture_freshness=5, anchor=None):
+                 fixture_freshness=5, anchor=None, cf_qualifications=cf.CF_QUALIFIED_ROUTES, cf_clock_ms=None):
         self.ledger = ledger
+        # B30: registered independently qualified CF route identities. Trusted
+        # wiring only (like principals); EMPTY in this release => CF HOLD.
+        try:
+            self.cf_registry = cf.freeze_registry(cf_qualifications)
+        except cf.CfDenied as exc:
+            raise Denied(str(exc)) from exc
+        self.cf_clock_ms = cf_clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.anchor = anchor
         self.principals = MappingProxyType(dict(principals))
         roles = {"owner", "issuer", "worker", "broker", "oracle", "witness"}
@@ -296,6 +310,8 @@ class Kernel:
         elif contract["capability"] in (COOPERATIVE_CAPABILITY,TIMON_CAPABILITY,horde.CAPABILITY,*REPO_WRITER_CAPABILITIES):
             manifest={COOPERATIVE_CAPABILITY:COOPERATIVE_MANIFEST,TIMON_CAPABILITY:TIMON_MANIFEST,horde.CAPABILITY:horde.MANIFEST,
                       REPO_DOC_CAPABILITY:REPO_DOC_MANIFEST,REPO_CODE_CAPABILITY:REPO_CODE_MANIFEST,REPO_PUBLIC_WRITER_CAPABILITY:REPO_PUBLIC_WRITER_MANIFEST}[contract["capability"]]
+            if contract["capability"]==REPO_PUBLIC_WRITER_CAPABILITY and contract["manifest"]==REPO_PUBLIC_WRITER_CF_MANIFEST:
+                manifest=REPO_PUBLIC_WRITER_CF_MANIFEST  # route admitted separately per operation (B30)
             if self.anchor is None or contract["manifest"]!=manifest or self.principals.get(
                     contract["receiver"],Principal("",b"")).role!="receiver":
                 raise Denied("cooperative fixture requires anchored registered receiver")
@@ -869,6 +885,9 @@ class Kernel:
         admissions=[]
         with self._transaction(admissions=admissions) as db:
             sub,c,p,deadline=self._public_launch_context(db,receiver,b,REPO_PUBLIC_WRITER_CAPABILITY,review)
+            if self._is_cf(sub):
+                if mode!="native-exec":raise Denied("CF route admits only the native-exec boundary")
+                self._cf_valid(db,sub,c)
             proof=self._record_launch_mode(db,sub,mode,receiver,digest(signed),review)
             admissions.append((c["issuer"],p["id"],deadline,c.get("graph")))
         return proof
@@ -884,6 +903,8 @@ class Kernel:
             if (c["capability"],c["receiver"],c["receiver_instance"],submission["operation"],submission["broker"])!=(
                     REPO_PUBLIC_WRITER_CAPABILITY,receiver,instance,request["operation"],broker):
                 raise Denied("receiver submission binding")
+            if self._is_cf(submission):
+                raise Denied("CF route admits only the native-exec boundary")
             from core import vnext_repo_review
             rec=vnext_repo_review._plan(self,db,c["mission"])
             if vnext_repo_review._observed(self,db,rec) is not None:
@@ -907,6 +928,9 @@ class Kernel:
             if capability==REPO_PUBLIC_WRITER_CAPABILITY:
                 if launch_mode is None:raise Denied("public writer grant requires a recorded launch mode")
                 self._require_launch_mode(db,sub,*launch_mode)
+                if self._is_cf(sub):
+                    if launch_mode[0]!="native-exec":raise Denied("CF route admits only the native-exec boundary")
+                    self._cf_valid(db,sub,c)
             elif launch_mode is not None:
                 raise Denied("launch mode for unsupported capability")
             head=self.ledger.state_digest(db)
@@ -995,6 +1019,237 @@ class Kernel:
             return {**request,"state":state,"submission":digest(sub),"receipt":receipt,
                     "reserved":reserved,"authority":"NONE"}
 
+    # ------------------------------------------------------------------
+    # B30: Cloudflare Workers AI route admission (B29 Timon broker route)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _is_cf(sub_or_contract):
+        return sub_or_contract.get("manifest")==REPO_PUBLIC_WRITER_CF_MANIFEST
+
+    def _cf_admission(self,db,effect):
+        rows=db.execute("SELECT digest,envelope FROM proofs WHERE subject=? AND kind='cf-route-admission'",(effect,)).fetchall()
+        if not rows:return None
+        if len(rows)!=1:raise Denied("conflicting CF admissions")
+        return rows[0]["digest"],json.loads(rows[0]["envelope"])
+
+    def _cf_withdrawn(self,db,qualification):
+        return db.execute("SELECT 1 FROM events WHERE kind='CF_QUALIFICATION_WITHDRAWN' AND subject=?",(qualification,)).fetchone() is not None
+
+    def _cf_valid(self,db,sub,c):
+        """Current, exact admission for this operation, or HOLD. Never a grant."""
+        if c.get("manifest")!=REPO_PUBLIC_WRITER_CF_MANIFEST or sub.get("manifest")!=REPO_PUBLIC_WRITER_CF_MANIFEST:
+            raise Denied("not a CF route operation")
+        found=self._cf_admission(db,sub["effect"])
+        if found is None:raise Denied("CF route HOLD: no owner admission for this operation")
+        adm_digest,signed=found
+        _,body,_=self._signed(signed,"owner","cf-route-admission")
+        problem=cf.admission_problem(body,registry=self.cf_registry,contract=c,contract_digest=sub["contract"],
+                                     effect=sub["effect"],roster=self.trust_digest,now=self._now())
+        if problem:raise Denied("CF route HOLD: "+problem)
+        if self._cf_withdrawn(db,body["qualification"]):raise Denied("CF route HOLD: qualification withdrawn")
+        return adm_digest,body,self.cf_registry[body["qualification"]]
+
+    def _now_ms(self):
+        value=self.cf_clock_ms()
+        integer(value)
+        return value
+
+    def register_cf_admission(self,envelope):
+        """Owner opt-in for exactly one CF operation. Records; grants nothing."""
+        owner,body,signed=self._signed(envelope,"owner","cf-route-admission")
+        if type(body) is not dict:raise Denied("invalid CF admission")
+        hex_digest(body.get("effect"))
+        with self._transaction() as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(body["effect"],)).fetchone()
+            if row is None:raise Denied("unknown effect")
+            c=self._load(db,row["contract"])
+            if c["capability"]!=REPO_PUBLIC_WRITER_CAPABILITY or c["manifest"]!=REPO_PUBLIC_WRITER_CF_MANIFEST or c["owner"]!=owner:
+                raise Denied("CF admission only for a CF-manifest public writer contract of this owner")
+            problem=cf.admission_problem(body,registry=self.cf_registry,contract=c,contract_digest=row["contract"],
+                                         effect=row["id"],roster=self.trust_digest,now=self._now())
+            if problem:raise Denied("CF route HOLD: "+problem)
+            if self._cf_withdrawn(db,body["qualification"]):raise Denied("CF route HOLD: qualification withdrawn")
+            prior=self._cf_admission(db,row["id"])
+            if prior is not None:
+                if prior[1]!=signed:raise Denied("one CF admission per operation; no rebinding")
+                return prior[0]
+            if row["submission"] is not None:
+                sub=json.loads(row["submission"])
+                if self._launch_mode(db,sub["operation"]) is not None:
+                    raise Denied("CF admission after launch mode; reconcile only")
+            proof=self._proof(db,row["id"],"cf-route-admission",signed)
+            self._event(db,"CF_ADMISSION",row["id"],{"admission":proof,"qualification":body["qualification"]})
+            return proof
+
+    def withdraw_cf_qualification(self,envelope):
+        """Owner negative: later admissions, grants and sends HOLD. Never undone."""
+        owner,body,signed=self._signed(envelope,"owner","cf-qualification-withdraw")
+        exact(body,"store qualification");hex_digest(body["store"]);hex_digest(body["qualification"])
+        if body["store"]!=self.ledger.store_id:raise Denied("wrong store")
+        with self._transaction() as db:
+            if not self._cf_withdrawn(db,body["qualification"]):
+                self._proof(db,body["qualification"],"cf-qualification-withdraw",signed)
+                self._event(db,"CF_QUALIFICATION_WITHDRAWN",body["qualification"],{"owner":owner})
+        return "WITHDRAWN"
+
+    def _cf_sends(self,db,effect):
+        sends={}
+        for r in db.execute("SELECT kind,payload FROM events WHERE subject=? AND kind IN (?,?,?) ORDER BY seq",(effect,*CF_SEND_EVENTS)):
+            v=json.loads(r["payload"]);s=sends.setdefault(v["seq"],{})
+            key={"CF_SEND_OPENED":"opened","CF_SEND_ADMITTED":"admitted","CF_SEND_OUTCOME":"outcome"}[r["kind"]]
+            if key in s:raise Denied("duplicate CF send record")
+            s[key]=v
+        return sends
+
+    def _cf_send_context(self,db,receiver,b,*,history=False):
+        row=db.execute("SELECT * FROM effects WHERE id=?",(b["effect"],)).fetchone()
+        if row is None or row["submission"] is None:raise Denied("no CF submission")
+        sub=json.loads(row["submission"]);c=self._load(db,row["contract"])
+        if (sub["operation"],sub["store"],sub["receiver"])!=(b["operation"],self.ledger.store_id,receiver) or not self._is_cf(sub):
+            raise Denied("CF send binding")
+        if history:
+            found=self._cf_admission(db,row["id"])
+            if found is None:raise Denied("no CF admission")
+            _,adm,_=self._signed(found[1],"owner","cf-route-admission")
+            return row,sub,c,None,found[0],adm,None
+        if row["state"]!="SUBMITTING":raise Denied("CF send needs the active one-shot submission; reconcile only")
+        if self._legacy_effect(db,row["id"]):raise Denied("pre-binding operation quarantined")
+        mode=self._launch_mode(db,sub["operation"])
+        if mode is None or mode[1]["mode"]!="native-exec" or mode[1]["submission"]!=digest(sub):
+            raise Denied("CF send before the exact native start fence")
+        if self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],receiver,sub["receiver_instance"],digest(sub)) is not True:
+            raise Denied("CF send without the one-shot W reservation")
+        p=json.loads(db.execute("SELECT body FROM permits WHERE id=?",(row["permit"],)).fetchone()["body"])
+        deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
+        if denial is not None:raise denial
+        adm_digest,adm,entry=self._cf_valid(db,sub,c)
+        return row,sub,c,(c["issuer"],p["id"],deadlines[0],c.get("graph")),adm_digest,adm,entry
+
+    def cf_send_open(self,envelope):
+        """Gate phase 1 before ONE provider send. Records the gate window."""
+        receiver,b,signed=self._signed(envelope,"receiver","cf-send-open")
+        exact(b,"store effect operation admission seq mission observed")
+        for k in ("store","effect","operation","admission"):hex_digest(b[k])
+        integer(b["seq"],1)
+        if type(b["mission"]) is not str or not re.fullmatch("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",b["mission"]):
+            raise Denied("CF send mission identity")
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            row,sub,c,adm_t,adm_digest,adm,entry=self._cf_send_context(db,receiver,b)
+            if b["admission"]!=adm_digest:raise Denied("CF send names another admission")
+            if b["observed"]!=adm["route"]:raise Denied("CF route binding drift; HOLD")
+            sends=self._cf_sends(db,row["id"])
+            for seq,s in sends.items():
+                if "admitted" not in s:raise Denied("CF route STOP: an earlier gate did not admit")
+                if "outcome" not in s:raise Denied("CF earlier send UNKNOWN; reconcile only, no retry")
+                if s["outcome"]["receipt"]["outcome"]!="completed":raise Denied("CF route STOP latched: "+s["outcome"]["receipt"]["outcome"])
+                if s["opened"]["mission"]!=b["mission"]:raise Denied("CF send for another mission")
+            if b["seq"]!=len(sends)+1:raise Denied("CF send sequence")
+            if b["seq"]>adm["max_provider_sends"]:raise Denied("CF owner send budget exhausted; no further provider send")
+            opened={"seq":b["seq"],"opened":digest(signed),"mission":b["mission"],"started_ms":self._now_ms()}
+            self._event(db,"CF_SEND_OPENED",row["id"],opened)
+            admissions.append(adm_t)
+        return {"status":"CF_SEND_GATE_OPEN","seq":b["seq"],"opened":opened["opened"],"started_ms":opened["started_ms"],"authority":"NONE"}
+
+    def cf_send_admit(self,envelope):
+        """Gate phase 2: fresh signed FREE hard-cap evidence; admits ONE send."""
+        receiver,b,signed=self._signed(envelope,"receiver","cf-send-admit")
+        exact(b,"store effect operation seq opened observed evidence")
+        for k in ("store","effect","operation","opened"):hex_digest(b[k])
+        integer(b["seq"],1)
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            row,sub,c,adm_t,adm_digest,adm,entry=self._cf_send_context(db,receiver,b)
+            if b["observed"]!=adm["route"]:raise Denied("CF route binding drift; HOLD")
+            s=self._cf_sends(db,row["id"]).get(b["seq"])
+            if s is None or "admitted" in s or "outcome" in s or s["opened"]["opened"]!=b["opened"]:
+                raise Denied("CF admit without its exact open gate")
+            if max(self._cf_sends(db,row["id"]))!=b["seq"]:raise Denied("CF admit for a stale gate")
+            started=s["opened"]["started_ms"];ended=self._now_ms()
+            if ended-started>entry["request_timeout_ms"]:raise Denied("CF gate exceeded the owner deadline; HOLD")
+            try:cf.verify_evidence(b["evidence"],entry,VERSION,started,ended)
+            except cf.CfDenied as exc:raise Denied(str(exc)) from exc
+            # B29 B3: a FRESH read before EVERY send; one evidence object never
+            # admits two sends (deterministic signatures make reuse visible).
+            if db.execute("SELECT 1 FROM proofs WHERE digest=? AND kind='cf-free-evidence'",(digest(b["evidence"]),)).fetchone():
+                raise Denied("CF evidence replay; HOLD")
+            ev=self._proof(db,row["id"],"cf-free-evidence",b["evidence"])
+            self._event(db,"CF_SEND_ADMITTED",row["id"],{"seq":b["seq"],"opened":b["opened"],"evidence":ev,"admission":adm_digest})
+            admissions.append(adm_t)
+        return {"status":"CF_SEND_ADMITTED","seq":b["seq"],"evidence":ev,"authority":"ONE_PROVIDER_SEND","remote_acceptance":"UNKNOWN"}
+
+    def cf_send_outcome(self,envelope):
+        """History: the broker receipt of an admitted send. Never a new send."""
+        receiver,b,signed=self._signed(envelope,"receiver","cf-send-outcome")
+        exact(b,"store effect operation seq receipt")
+        for k in ("store","effect","operation"):hex_digest(b[k])
+        integer(b["seq"],1)
+        try:cf.validate_broker_receipt(b["receipt"])
+        except cf.CfDenied as exc:raise Denied(str(exc)) from exc
+        with self._transaction() as db:
+            row,sub,*_=self._cf_send_context(db,receiver,b,history=True)
+            sends=self._cf_sends(db,row["id"])
+            s=sends.get(b["seq"])
+            if s is None or "admitted" not in s:raise Denied("outcome for a send that was never admitted")
+            if "outcome" in s:
+                if s["outcome"]["receipt"]!=b["receipt"]:raise Denied("conflicting CF send outcome")
+                return s["outcome"]["state"]
+            r=b["receipt"]
+            if r["outcome"]=="completed" and any(x.get("outcome",{}).get("receipt",{}).get("requestSha256")==r["requestSha256"] for x in sends.values()):
+                raise Denied("one wire request cannot complete two sends")
+            # B29 B6: only 3036/5035/3040 are explicit provider refusals; every
+            # other upstream outcome may have run at the provider => UNKNOWN.
+            if r["outcome"]=="completed":state="COMPLETED"
+            elif not r["upstream"]:state="STOPPED_NO_SEND"
+            elif r["outcome"] in ("quota-terminal","paid-only-terminal","capacity-terminal"):state="TERMINAL_REFUSED"
+            else:state="UNKNOWN"
+            self._proof(db,row["id"],"cf-send-outcome",signed)
+            self._event(db,"CF_SEND_OUTCOME",row["id"],{"seq":b["seq"],"receipt":r,"state":state})
+            return state
+
+    def cf_send_status(self,effect):
+        """Read-only reconciliation view; never a retry permission."""
+        hex_digest(effect)
+        with self.ledger.transaction() as db:
+            sends=self._cf_sends(db,effect)
+        out=[]
+        for seq in sorted(sends):
+            s=sends[seq]
+            state=(s["outcome"]["state"] if "outcome" in s else ("UNKNOWN" if "admitted" in s else "NOT_ADMITTED"))
+            out.append({"seq":seq,"state":state})
+        return {"effect":effect,"sends":out,"retry":False,"authority":"NONE"}
+
+    def _cf_receipt_route(self,db,sub,proof):
+        """The receipt's CF proof must equal the Kernel's own send ledger."""
+        found=self._cf_admission(db,sub["effect"])
+        if found is None:raise Denied("CF receipt without admission")
+        adm_digest,signed=found
+        _,adm,_=self._signed(signed,"owner","cf-route-admission")
+        sends=self._cf_sends(db,sub["effect"])
+        expected=[]
+        for seq in sorted(sends):
+            s=sends[seq]
+            if "admitted" not in s or "outcome" not in s or s["outcome"]["state"]!="COMPLETED":
+                raise Denied("CF receipt with a non-completed, unknown or unadmitted send")
+            if s["opened"]["mission"]!=proof.get("mission"):raise Denied("CF receipt for another mission")
+            expected.append({"seq":seq,"request_sha256":s["outcome"]["receipt"]["requestSha256"],"evidence":s["admitted"]["evidence"]})
+        if not 1<=len(expected)<=adm["max_provider_sends"]:raise Denied("CF receipt send count outside the owner budget")
+        if proof.get("cf")!={"admission":adm_digest,"qualification":adm["qualification"],"sends":expected}:
+            raise Denied("CF receipt proof differs from the Kernel send ledger")
+        return adm["route"]["opencode_model"]
+
+    def timon_cf_route(self,effect):
+        """Read-only admitted route for the trusted shim's final env check.
+
+        None when the effect has no CF admission (legacy). Read BEFORE the
+        transferable grant transaction; an admission is immutable once bound."""
+        hex_digest(effect)
+        with self.ledger.transaction() as db:
+            found=self._cf_admission(db,effect)
+        if found is None:return None
+        _,adm,_=self._signed(found[1],"owner","cf-route-admission")
+        return {"route":adm["route"],"profile_sha256":adm["profile_sha256"]}
+
     def receive_cooperative(self,envelope):
         receiver,receipt,signed=self._signed(envelope,"receiver","receipt")
         exact(receipt,"store effect operation submission evidence outcome receiver_instance proposal"
@@ -1044,7 +1299,8 @@ class Kernel:
                 rec=vnext_repo_review._plan(self,db,sub["review_id"])
                 proof=receipt.get("proposal")
                 general=sub["capability"]==REPO_PUBLIC_WRITER_CAPABILITY
-                extra=(" writer_digest prompt_sha256 byproducts" if general else "")
+                cf_route=self._is_cf(sub)
+                extra=(" writer_digest prompt_sha256 byproducts" if general else "")+(" cf" if cf_route else "")
                 if general and isinstance(proof,dict) and "local_stop" in proof:extra+=" local_stop"
                 exact(proof,"mission review_id source_base_commit workspace_base_commit input_sha256 artifact_sha256 route route_digest result_digest total_cost_usd free_only turn_complete turn_proof git_verification"+extra)
                 if "local_stop" in proof:
@@ -1067,7 +1323,8 @@ class Kernel:
                     raise Denied("invalid Timon mission identity")
                 for key in ("review_id","input_sha256","artifact_sha256","route_digest","result_digest"):hex_digest(proof[key])
                 if (proof["review_id"],proof["source_base_commit"],proof["input_sha256"],proof["artifact_sha256"],proof["route"],proof["total_cost_usd"],proof["free_only"],proof["turn_complete"],proof["turn_proof"],proof["git_verification"])!=(
-                        sub["review_id"],rec["plan"]["base_commit"],sub["proposal_input"],(sub["source"] if sub["capability"]==REPO_DOC_CAPABILITY else proof["artifact_sha256"]),"opencode/deepseek-v4.1-flash-free",
+                        sub["review_id"],rec["plan"]["base_commit"],sub["proposal_input"],(sub["source"] if sub["capability"]==REPO_DOC_CAPABILITY else proof["artifact_sha256"]),
+                        (self._cf_receipt_route(db,sub,proof) if cf_route else "opencode/deepseek-v4.1-flash-free"),
                         0,True,True,"live-turn-complete",("source-projection-v1" if general else "exact-inventory+opencode-marker")):
                     raise Denied("repo proposal evidence mismatch")
                 if sub["capability"] in (REPO_CODE_CAPABILITY,REPO_PUBLIC_WRITER_CAPABILITY) and proof["artifact_sha256"]==sub["proposal_input"]:

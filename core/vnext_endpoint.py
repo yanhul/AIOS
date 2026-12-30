@@ -88,6 +88,16 @@ class ReferenceEndpoint:
             return self.kernel.receiver_reconciliation_status(request)
         if kind == "receipt":
             return self.kernel.receive_cooperative(request)
+        if kind == "cf-route-admission":
+            return self.kernel.register_cf_admission(request)
+        if kind == "cf-qualification-withdraw":
+            return self.kernel.withdraw_cf_qualification(request)
+        if kind == "cf-send-open":
+            return self.kernel.cf_send_open(request)
+        if kind == "cf-send-admit":
+            return self.kernel.cf_send_admit(request)
+        if kind == "cf-send-outcome":
+            return self.kernel.cf_send_outcome(request)
         if kind == "memory-promote":
             return vnext_memory.promote(self.kernel,request)
         if kind == "memory-read":
