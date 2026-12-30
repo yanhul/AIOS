@@ -168,3 +168,47 @@ def test_persisted_interruption_without_result_is_reported_not_assumed(tmp_path,
         db.execute("UPDATE missions SET interrupted_reason='secret' WHERE id=?",(MID,))
     d=c._observation_snapshot(MID)
     assert d["failure_category"] is None and "secret" not in json.dumps(d)
+
+@pytest.mark.parametrize("reason,category", [
+    ("free_route_quota","FREE_LIMIT_REPORTED"),
+    ("free_route_unknown","MISSION_FREE_ROUTE_UNKNOWN"),
+])
+def test_durable_free_stop_overrides_generic_result_diagnostic(tmp_path,monkeypatch,reason,category):
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    with sqlite3.connect(c.state/"timon.db") as db:
+        db.execute("UPDATE missions SET status='failed', interrupted_reason=? WHERE id=?",(reason,MID))
+    d=c._observation_snapshot(MID)
+    assert d["interrupted_reason"]==reason
+    assert d["failure_category"]==category
+    event(MID,"result",{"is_error":True,"error":"session exited unexpectedly"},11)
+    d=c._observation_snapshot(MID)
+    assert d["failure_category"]==category
+    assert d["result_error"]=="PROVIDER_OR_SESSION_ERROR"
+
+def test_durable_unknown_cannot_be_relabelled_quota_by_error_text(tmp_path,monkeypatch):
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    with sqlite3.connect(c.state/"timon.db") as db:
+        db.execute("UPDATE missions SET status='failed', interrupted_reason='free_route_unknown' WHERE id=?",(MID,))
+    event(MID,"result",{"is_error":True,"error":"free usage limit reached","result":"private prompt"},11)
+    d=c._observation_snapshot(MID)
+    assert d["failure_category"]=="MISSION_FREE_ROUTE_UNKNOWN"
+    assert d["result_error"]=="UNCONFIRMED_FREE_LIMIT_TEXT"
+
+@pytest.mark.parametrize("reason",["free_route_quota","free_route_unknown"])
+def test_durable_free_stop_denies_stale_cli_success(tmp_path,monkeypatch,reason):
+    from core.vnext_timon_stage import ROUTE
+    c,_,_,event=fixture(tmp_path,monkeypatch)
+    (c.state/"tmp").mkdir()
+    (c.state/"tmp"/"daemon-test.log").write_text(
+        f"[strict-route:{MID[:8]}] {ROUTE} model={MODEL} credential=anonymous cost=no-billable-credential\n")
+    with sqlite3.connect(c.state/"timon.db") as db:
+        db.execute("UPDATE missions SET status='failed',interrupted_reason=? WHERE id=?",(reason,MID))
+    event(MID,"result",{"is_error":True,"error":"session exited"},11)
+    monkeypatch.setattr(c,"_run",lambda *a,**kw:SimpleNamespace(returncode=0,stdout=json.dumps({
+        "id":MID,"status":"running","turn_complete":True,"turn_active":False,"total_cost_usd":0,
+        "events":[{"type":"result","payload":{"is_error":False,"stop_reason":"end_turn","total_cost_usd":0}}]
+    }).encode()))
+    monkeypatch.setattr(c,"stop",lambda:None)
+    with pytest.raises(Denied,match="durable free-route stop"):
+        c._observe_turn(MID)
+    assert not (c.home/"turn-evidence.json").exists()

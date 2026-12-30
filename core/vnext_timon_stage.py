@@ -53,7 +53,17 @@ def require_approved_workspace(workspace,roots):
     raise Denied("workspace outside operator-approved retaining-route roots")
 
 
-def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None):
+FREE_ROUTE_STOPS = ("free_route_quota", "free_route_unknown")
+
+
+def require_no_durable_free_stop(reason):
+    """A persisted Timon negative diagnostic can veto, never grant, a proposal."""
+    if reason in FREE_ROUTE_STOPS:
+        raise Denied("Timon durable free-route stop; no proposal or replay")
+
+
+def verify_timon_evidence(result,mission,lines,free_only,*,stopped_after=None,persisted_reason=None):
+    require_no_durable_free_stop(persisted_reason)
     if result.get("id")!=mission or result.get("turn_active") is not False:
         raise Denied("Timon turn not proven complete")
     if stopped_after is None:
@@ -352,7 +362,7 @@ class TimonCLI:
             statuses=("queued","running","completed","failed","terminated")
             reasons=("rate_limit","exhausted","backend_unavailable","overloaded","request_refused",
                      "permission_denied","killed","stopped","timeout","turn_budget","tool_loop",
-                     "step_limit","token_budget","crash","unknown")
+                     "step_limit","token_budget","crash","unknown",*FREE_ROUTE_STOPS)
             reason=row[1] if row and row[1] in reasons else None
             counts={x[0]:{"count":x[1],"first_ms":x[2],"last_ms":x[3]} for x in events}
             error=result[0] if result else None
@@ -360,7 +370,14 @@ class TimonCLI:
                 ("spawn_failed","BACKEND_SPAWN_FAILED"),("fence_refused","FENCE_REFUSAL_REPORTED"),
                 ("backend_failed","BACKEND_EXIT_REPORTED"),("rate_limit_event","RATE_LIMIT_EVENT_REPORTED"),
                 ("turn_interrupted","TURN_INTERRUPTED_REPORTED")) if kind in counts),None)
-            if category is None and reason is not None:category="MISSION_"+reason.upper()
+            # The new durable stop diagnostic is emitted by the trusted daemon,
+            # not inferred from arbitrary provider text. It outranks a generic
+            # result or a stale/contradictory textual quota classification.
+            if reason=="free_route_quota":category="FREE_LIMIT_REPORTED"
+            elif reason=="free_route_unknown":
+                category="MISSION_FREE_ROUTE_UNKNOWN"
+                if error=="FREE_LIMIT_REPORTED":error="UNCONFIRMED_FREE_LIMIT_TEXT"
+            elif category is None and reason is not None:category="MISSION_"+reason.upper()
             return {"session_ready":ready is not None,
                     "status":row[0] if row and row[0] in statuses else None,
                     "interrupted_reason":reason,
@@ -426,8 +443,9 @@ class TimonCLI:
                 lines.extend(line.rstrip("\n") for line in fh if tag in line)
         dbpath=(self.state/"timon.db").as_uri()+"?mode=ro"
         with sqlite3.connect(dbpath,uri=True) as db:
-            row=db.execute("SELECT free_only FROM missions WHERE id=?",(mission,)).fetchone()
-        try:evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0])
+            row=db.execute("SELECT free_only,interrupted_reason FROM missions WHERE id=?",(mission,)).fetchone()
+        try:evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],
+                                           persisted_reason=None if row is None else row[1])
         except Denied as exc:
             if native:
                 category=diagnostic["failure_category"]
@@ -477,8 +495,9 @@ class TimonCLI:
         if len(stops)!=1:
             raise Denied("no unique scoped stop evidence")
         with sqlite3.connect((self.state/"timon.db").as_uri()+"?mode=ro",uri=True) as db:
-            row=db.execute("SELECT free_only FROM missions WHERE id=? AND agent_name=?",(mission,agent)).fetchone()
-        evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0])
+            row=db.execute("SELECT free_only,interrupted_reason FROM missions WHERE id=? AND agent_name=?",(mission,agent)).fetchone()
+        evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0],
+                                       persisted_reason=None if row is None else row[1])
         base=self._semantic_git()
         baseline=self.home/"fixture-baseline.json"
         mode="semantic-recovery-opencode-marker"

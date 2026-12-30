@@ -356,3 +356,19 @@ def test_operational_claim_rejects_missing_scope(tmp_path):
     attempt(db,op,"PREPARING",create=True);controller_start(db,op);attempt(db,op,"CLI_REQUEST_UNKNOWN")
     with pytest.raises(Denied,match="requires exact scoped process"):
         claim_backend(db,op,mission,"b"*64,"c"*64)
+
+@pytest.mark.parametrize("reason",["free_route_quota","free_route_unknown"])
+def test_native_scope_empty_cannot_override_durable_free_stop(tmp_path,monkeypatch,reason):
+    import sqlite3
+    from scripts.dr_reset_timon_backend_support import ScopeObserver
+    mid="11111111-2222-4333-8444-555555555555"
+    agent="aios-fenced-test"
+    state=tmp_path/"state";state.mkdir()
+    with sqlite3.connect(state/"timon.db") as db:
+        db.execute("CREATE TABLE missions(id,agent_name,status,interrupted_reason)")
+        db.execute("INSERT INTO missions VALUES(?,?,?,?)",(mid,agent,"failed",reason))
+    obs=ScopeObserver(tmp_path/"receiver.db","a"*64,state,agent)
+    obs.empty=True;obs.fact={"mission":mid}
+    monkeypatch.setattr(obs,"refresh",lambda:None)
+    with pytest.raises(Denied,match="durable free-route stop"):
+        obs.wait(mid)

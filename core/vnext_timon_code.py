@@ -171,8 +171,9 @@ def read_stopped_code_rejection(client,mission,operation):
                 if f'[stop] agent {agent} by daemon:' in line:stops.append(line.rstrip('\n'))
     if len(stops)!=1:raise Denied('missing unique scoped stop')
     with sqlite3.connect((client.state/'timon.db').as_uri()+'?mode=ro',uri=True) as db:
-        row=db.execute('SELECT free_only FROM missions WHERE id=? AND agent_name=?',(mission,agent)).fetchone()
-    evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0])
+        row=db.execute('SELECT free_only,interrupted_reason FROM missions WHERE id=? AND agent_name=?',(mission,agent)).fetchone()
+    evidence=verify_timon_evidence(result,mission,lines,None if row is None else row[0],stopped_after=stops[0],
+                                   persisted_reason=None if row is None else row[1])
     live=json.loads((client.home/'turn-evidence.json').read_text())
     for k in ('mission','route','route_digest','free_only','turn_complete','total_cost_usd'):
         if live.get(k)!=(mission if k=='mission' else evidence[k]):raise Denied('prior live code proof mismatch')
