@@ -256,3 +256,37 @@ mission identity derives its URL from this setting, not `TIMON_API`;
 without it, the default `localhost` spelling fails the exact shim binding.
 The receiver preflight rejects a missing or different URL before creating
 an agent or sending the one-shot request.
+
+
+### Public-writer launch mode and ledger compatibility (v3)
+
+All three public-writer boundaries (native exec, local CLI and in-process
+reference) now commit an exact `public-launch-mode` proof and event in an
+independent anchored transaction **before** reserving W or handing over
+any executable authority. The later grant revalidates the full submission,
+permit, graph, handoff and anchored mode. A duplicate request, a different
+mode, or crash after mode commitment is no second attempt; no downgrade,
+retry or renewed reservation. A new native receipt requires the exact
+local-scope proof at the kernel even if the service restarts in another
+mode. The receiver-signed scope fact is not independent host custody or
+proof of remote acceptance.
+
+Fresh ledgers use schema v3, and the kernel checks the exact schema and
+guard inside every transaction. Version 2 or a nonempty unversioned main
+file (including an old committed SQLite WAL not yet checkpointed) refuses
+before opening SQLite, preserving the existing main/WAL/SHM bytes. There is
+**no automatic live migration** and no mixed-version support. In particular,
+an old non-anchored process already holding a ledger cannot be controlled by
+a newer binary's check: all old processes must be stopped and verified
+before an independently approved offline migration. No migration tool is
+provided or executed here.
+
+When a separately qualified offline migration exists, its anchored cutoff
+must quarantine all pre-binding public-writer operations. Do not infer mode,
+backfill grants or reissue receipts for pending historical attempts; a
+reservation without a mode is also quarantined. An already retained exact
+signed receipt remains historical evidence, never new execution authority.
+The offline migration must preserve the original ledger and anchor, advance
+the independent head consistently and prove recovery before any cutover.
+The v3 code and fresh fixture evidence do not authorize upgrading the
+running service or declaring production GO.

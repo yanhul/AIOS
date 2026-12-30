@@ -41,6 +41,11 @@ REPO_CODE_INPUT = "45dd3782297653598aad3c25b7c4f38447da1584d15184cc6b2e7186ef905
 REPO_CODE_SUITE = "8393aafb48693fa2d5551255daade3c958ecae932a42c1290ad9342272a17592"
 REPO_CODE_NODE = "public-ipc-fix"
 REPO_PUBLIC_WRITER_CAPABILITY = "pilot.timon-public-code"
+# L5 proof kind binding a public-writer operation to exactly one launch
+# boundary. Committed and anchored BEFORE any grant (FD transfer or in-process
+# fence) for EVERY mode; a different or repeated mode is refused.
+LAUNCH_MODE = "public-launch-mode"
+LAUNCH_MODES = ("native-exec", "local-cli", "in-process")
 REPO_PUBLIC_WRITER_MANIFEST = hashlib.sha256(b"B13:signed public one-file code writer and scoped reproducible cache; proposal only").hexdigest()
 REPO_PUBLIC_WRITER_POLICY = hashlib.sha256(b"B13:one plan one prompt one scoped source artifact and independent suite; zero USD; no retry or publish").hexdigest()
 REPO_PUBLIC_WRITER_NODE = "public-code-edit"
@@ -740,12 +745,15 @@ class Kernel:
         both local and independent negative-writer fences through receiver DB
         commit. No state transition or provider call is made by this method.
         """
-        broker,request,_=self._signed(envelope,"broker","receiver-send")
+        broker,request,signed=self._signed(envelope,"broker","receiver-send")
         exact(request,"effect operation")
         hex_digest(request["effect"]);hex_digest(request["operation"])
         if self.anchor is None:
             raise Denied("receiver needs independent anchor")
         try:
+            mode=None
+            if capability==REPO_PUBLIC_WRITER_CAPABILITY:
+                mode=self._record_inprocess_mode(broker,request,signed,receiver,instance)
             with self._transaction() as db:
                 head=self.ledger.state_digest(db)
                 row=db.execute("SELECT * FROM effects WHERE id=?",(request["effect"],)).fetchone()
@@ -761,6 +769,8 @@ class Kernel:
                     rec=vnext_repo_review._plan(self,db,c["mission"])
                     if vnext_repo_review._observed(self,db,rec) is not None:
                         raise Denied("review already observed; no provider launch")
+                if capability==REPO_PUBLIC_WRITER_CAPABILITY:
+                    self._require_launch_mode(db,submission,"in-process",mode)
                 p=json.loads(db.execute("SELECT body FROM permits WHERE id=?",(row["permit"],)).fetchone()["body"])
                 deadlines=[]
                 denial=self._active(db,c,p,deadlines,persist=False)
@@ -784,28 +794,121 @@ class Kernel:
 
     @contextmanager
     def timon_transfer_gate(self,envelope,review,*,native=False):
-        """Explicit operator-pinned public proposal. Strictly local start."""
+        """Explicit operator-pinned public proposal. Strictly local start.
+
+        Both boundaries first run a separate anchored admission transaction
+        that rechecks handoff/review/graph/permit/W and records the exact
+        launch mode (native-exec or local-cli). Only then does the transferable
+        transaction reserve W and hand over the lock FDs; that transaction
+        writes nothing to L5 because it commits only after the recipient
+        releases the descriptors. After a crash anywhere past the mode record
+        the operation keeps that mode, is never downgraded and never retried.
+        """
         hex_digest(review)
+        if type(native) is not bool:raise Denied("invalid launch boundary")
         kind="receiver-exec-public-timon" if native else "receiver-start-public-timon"
-        with self._transfer_gate(envelope,kind,REPO_PUBLIC_WRITER_CAPABILITY,review) as grant:
+        mode="native-exec" if native else "local-cli"
+        intent=self._record_public_launch_mode(envelope,kind,review,mode)
+        with self._transfer_gate(envelope,kind,REPO_PUBLIC_WRITER_CAPABILITY,review,launch_mode=(mode,intent)) as grant:
             yield grant
 
+    def _launch_mode(self,db,operation):
+        rows=db.execute("SELECT digest,envelope FROM proofs WHERE subject=? AND kind=?",
+                        (operation,LAUNCH_MODE)).fetchall()
+        if not rows:return None
+        if len(rows)!=1:raise Denied("conflicting launch modes")
+        intent=json.loads(rows[0]["envelope"])
+        if type(intent) is not dict or intent.get("mode") not in LAUNCH_MODES:raise Denied("unknown launch mode")
+        return rows[0]["digest"],intent
+
+    def _legacy_effect(self,db,effect):
+        """Pre-binding era (before the v3 cutoff) operations are quarantined."""
+        first=db.execute("SELECT min(seq) FROM events WHERE subject=?",(effect,)).fetchone()[0]
+        return first is None or first<=self.ledger.launch_mode_cutoff(db)
+
+    def _require_launch_mode(self,db,sub,mode,expected):
+        current=self._launch_mode(db,sub["operation"])
+        if (expected is None or current is None or current[0]!=expected or current[1]["mode"]!=mode
+                or current[1]["submission"]!=digest(sub)):
+            raise Denied("launch mode missing, different or not this admission")
+
+    def _record_launch_mode(self,db,sub,mode,receiver,request_digest,review):
+        if mode not in LAUNCH_MODES:raise Denied("unknown launch mode")
+        if self._legacy_effect(db,sub["effect"]):
+            raise Denied("pre-binding operation quarantined; reconcile history only")
+        if self._launch_mode(db,sub["operation"]) is not None:
+            raise Denied("launch mode already recorded; reconcile only, no retry or downgrade")
+        if self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],sub["receiver"],
+                                            sub["receiver_instance"],digest(sub)) is not False:
+            raise Denied("reservation exists without launch mode; quarantined")
+        intent={"mode":mode,"store":sub["store"],"effect":sub["effect"],"operation":sub["operation"],
+                "submission":digest(sub),"receiver":receiver,"receiver_instance":sub["receiver_instance"],
+                "review":review,"request":request_digest}
+        proof=self._proof(db,sub["operation"],LAUNCH_MODE,intent)
+        self._event(db,"LAUNCH_MODE_BOUND",sub["effect"],{"operation":sub["operation"],"mode":mode,"intent":proof})
+        return proof
+
+    def _public_launch_context(self,db,receiver,b,capability,review):
+        sub,c,p=self._handoff_context(db,b["effect"],b["operation"])
+        if (c["capability"],sub["receiver"],sub["receiver_instance"])!=(capability,receiver,b["receiver_instance"]):
+            raise Denied("only the exact qualified receiver capability is allowed")
+        if review is not None and (sub.get("review_id")!=review or "graph" not in c):
+            raise Denied("public Timon requires pinned review and graph")
+        signed=self._retained_handoff(db,sub)
+        if signed is None or digest(signed)!=b["handoff_proof"]:raise Denied("receiver execution handoff binding")
+        deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
+        if denial is not None:raise denial
+        return sub,c,p,deadlines[0]
+
+    def _record_public_launch_mode(self,envelope,kind,review,mode):
+        """Durable, anchored launch-mode admission. Never a launch grant."""
+        receiver,b,signed=self._signed(envelope,"receiver",kind)
+        exact(b,"store effect operation receiver_instance handoff_proof")
+        for v in b.values():hex_digest(v)
+        if b["store"]!=self.ledger.store_id or self.anchor is None:raise Denied("receiver execution store")
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            sub,c,p,deadline=self._public_launch_context(db,receiver,b,REPO_PUBLIC_WRITER_CAPABILITY,review)
+            proof=self._record_launch_mode(db,sub,mode,receiver,digest(signed),review)
+            admissions.append((c["issuer"],p["id"],deadline,c.get("graph")))
+        return proof
+
+    def _record_inprocess_mode(self,broker,request,signed,receiver,instance):
+        """Same discipline for the in-process public writer fence."""
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            row=db.execute("SELECT * FROM effects WHERE id=?",(request["effect"],)).fetchone()
+            if row is None or row["state"]!="SUBMITTING":
+                raise Denied("no active one-shot submission; reconcile only")
+            c=self._load(db,row["contract"]);submission=json.loads(row["submission"])
+            if (c["capability"],c["receiver"],c["receiver_instance"],submission["operation"],submission["broker"])!=(
+                    REPO_PUBLIC_WRITER_CAPABILITY,receiver,instance,request["operation"],broker):
+                raise Denied("receiver submission binding")
+            from core import vnext_repo_review
+            rec=vnext_repo_review._plan(self,db,c["mission"])
+            if vnext_repo_review._observed(self,db,rec) is not None:
+                raise Denied("review already observed; no provider launch")
+            p=json.loads(db.execute("SELECT body FROM permits WHERE id=?",(row["permit"],)).fetchone()["body"])
+            deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
+            if denial is not None:raise denial
+            proof=self._record_launch_mode(db,submission,"in-process",receiver,digest(signed),submission.get("review_id"))
+            admissions.append((c["issuer"],p["id"],deadlines[0],c.get("graph")))
+        return proof
+
     @contextmanager
-    def _transfer_gate(self,envelope,kind,capability,review=None):
+    def _transfer_gate(self,envelope,kind,capability,review=None,*,launch_mode=None):
         receiver,b,_=self._signed(envelope,"receiver",kind)
         exact(b,"store effect operation receiver_instance handoff_proof")
         for v in b.values():hex_digest(v)
         if b["store"]!=self.ledger.store_id or self.anchor is None:raise Denied("receiver execution store")
         with self._transaction(transferable=True) as (db,local_fd):
-            sub,c,p=self._handoff_context(db,b["effect"],b["operation"])
-            if (c["capability"],sub["receiver"],sub["receiver_instance"])!=(capability,receiver,b["receiver_instance"]):
-                raise Denied("only the exact qualified receiver capability is allowed")
-            if review is not None and (sub.get("review_id")!=review or "graph" not in c):
-                raise Denied("public Timon requires pinned review and graph")
-            signed=self._retained_handoff(db,sub)
-            if signed is None or digest(signed)!=b["handoff_proof"]:raise Denied("receiver execution handoff binding")
-            deadlines=[];denial=self._active(db,c,p,deadlines,persist=False)
-            if denial is not None:raise denial
+            sub,c,p,deadline=self._public_launch_context(db,receiver,b,capability,review)
+            deadlines=[deadline]
+            if capability==REPO_PUBLIC_WRITER_CAPABILITY:
+                if launch_mode is None:raise Denied("public writer grant requires a recorded launch mode")
+                self._require_launch_mode(db,sub,*launch_mode)
+            elif launch_mode is not None:
+                raise Denied("launch mode for unsupported capability")
             head=self.ledger.state_digest(db)
             self.anchor.reserve_receiver(self.ledger.store_id,sub["operation"],receiver,sub["receiver_instance"],digest(sub))
             with self.anchor.receiver_fence(self.ledger.store_id,head,c["issuer"],p["id"],sub["operation"],
@@ -831,6 +934,13 @@ class Kernel:
             if denial is not None:raise denial
             reserved=self.anchor.receiver_reservation(self.ledger.store_id,sub["operation"],receiver,sub["receiver_instance"],digest(sub))
             if type(reserved) is not bool or (not native and not reserved):raise Denied("observation reservation unavailable")
+            if self._legacy_effect(db,sub["effect"]):raise Denied("pre-binding operation quarantined")
+            mode=self._launch_mode(db,sub["operation"])
+            if native:
+                if (mode is None and reserved) or (mode is not None and mode[1]["mode"]!="native-exec"):
+                    raise Denied("observation launch mode mismatch")
+            elif mode is None or mode[1]["mode"]!="local-cli":
+                raise Denied("observation launch mode mismatch")
             return {**b,"status":"OBSERVATION_ACTIVE" if reserved else "AWAITING_LOCAL_ADMISSION","authority":"NONE","remote_acceptance":"UNKNOWN"}
 
     def check_receiver_deadline(self,deadline):
@@ -982,6 +1092,16 @@ class Kernel:
                 return row["state"]
             if row["state"] not in ("SUBMITTING","UNKNOWN_AFTER_SEND"):
                 raise Denied("not receivable")
+            if sub["capability"]==REPO_PUBLIC_WRITER_CAPABILITY:
+                # New acceptance only. An identical stored receipt is returned
+                # above unchanged (history reconcile under the old policy).
+                if self._legacy_effect(db,row["id"]):
+                    raise Denied("pre-binding operation quarantined; no new receipt")
+                mode=self._launch_mode(db,sub["operation"])
+                if mode is None or mode[1]["submission"]!=digest(sub):
+                    raise Denied("receipt without durable launch mode")
+                if mode[1]["mode"]=="native-exec" and "local_stop" not in receipt["proposal"]:
+                    raise Denied("native launch mode requires confirmed local scope exit")
             self._proof(db,row["id"],"receipt",signed)
             db.execute("UPDATE effects SET state='OBSERVED',receipt=? WHERE id=?",(raw,row["id"]))
             self._event(db,"OBSERVED",row["id"],signed)
