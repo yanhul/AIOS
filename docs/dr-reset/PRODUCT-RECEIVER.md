@@ -330,3 +330,44 @@ A later independently approved cutover would still require an exclusive stop
 and an exact compare-and-reserve; a signed observation alone does not guarantee
 that the head remains current. Reference UID separation is not production
 independent failure-domain custody.
+
+#### Candidate and observation preflight (reference, no effect)
+
+`python -m scripts.dr_reset_ledger_cutover_preflight` takes the reference
+configuration, the offline v2 snapshot, a completed candidate directory, a
+separately retained fresh challenge, and the signed owner request plus W
+receipt as a bounded JSON packet on stdin. It verifies the pinned W key and
+freshness, requires no observed pending head, binds the exact predecessor,
+checks the candidate file hash/manifest and rebuilds the expected v3 state
+from the original snapshot. Tampered historical facts or cutoff cannot pass
+by simply rehashing the modified candidate. Source and candidate are copied
+before opening SQLite; no W network call or mutation is made. The output is
+`PREFLIGHT_EVIDENCE_ONLY`, `authority: NONE`, `production: HOLD`, and binds
+the exact candidate-byte and manifest hashes for a later separate approval.
+
+**The following is an unexecuted cutover design, not an operational command.**
+
+1. Freeze ingress and prove all old kernel/receiver processes are stopped,
+   including already-open non-anchored v2 handles. A newer binary refusing the
+   old schema cannot stop an older process. Independent exclusive-stop proof
+   is mandatory; keeping W available is separate.
+2. Preserve the raw offline snapshot and the independent W record. Verify a
+   signed W observation and refuse any pending state. Prepare the private v3
+   candidate without changing the original; retain the manifest and hashes.
+3. Obtain a *new* signed W observation and run the preflight with its challenge.
+   A passing receipt is an observation at its signed time, not a continuing
+   lease or fence. Approval must bind release identity, store, predecessor,
+   proposed head, manifest/candidate byte hashes and independent stop proof.
+4. Only an independently authorized cutover protocol may atomically compare
+   the current W predecessor and reserve the planned head. It must subsequently
+   publish only the exact candidate while the old principals remain stopped.
+   Neither preparation nor preflight implements this operation.
+5. If reserve acknowledgement is lost or W is pending, do not clear/rebootstrap
+   W or restart the predecessor. Reconcile the exact pending candidate using
+   independent custody; only exact committed new state may close the pending
+   transition. A mismatched head or missing candidate remains HOLD. A completed
+   head must reject rollback to the old snapshot. No historic operation may
+   obtain a new grant or provider invocation.
+
+Production remains HOLD until those failure-domain, exclusivity, cutover and
+real-provider gates are independently qualified and explicitly authorized.
