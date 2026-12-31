@@ -18,6 +18,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -460,6 +461,25 @@ class World32(b30.World):
 
     def journal(self):
         return self.jdir / f"{self.sub['operation']}.jsonl"
+
+
+@pytest.fixture
+def tmp_path():
+    """Module-local temp storage for AF_UNIX fixture paths, independent of pytest basetemp.
+
+    Linux socket addresses must fit a short fixed-length pathname. Descriptive
+    test directories under nested CI workspace roots may exceed it before
+    the receiver starts. Keep the fixture private and short rather than
+    changing receiver deadlines or assertions.
+    """
+    parent = "/tmp" if sys.platform.startswith("linux") else None
+    with tempfile.TemporaryDirectory(prefix="b32-", dir=parent) as directory:
+        yield Path(directory)
+
+
+def test_socket_fixture_is_short_and_private(tmp_path):
+    assert len(os.fsencode(tmp_path / "w0" / "b32" / "kernel-sock" / "kernel.sock")) < 100
+    assert tmp_path.stat().st_mode & 0o077 == 0
 
 
 @pytest.fixture
