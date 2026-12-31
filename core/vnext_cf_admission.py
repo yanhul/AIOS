@@ -149,13 +149,34 @@ def freeze_registry(entries):
         raise CfDenied("qualification registry must be a sequence")
     out = {}
     keys = set()
+    sources = {}
     for entry in entries:
         d = validate_qualification(entry)
+        # B34: an evidence source identity is ONE signer: one source id <-> one key. A source id bound to
+        # two keys (or a key shared by two source ids or two entries) is ambiguous trust wiring: refused.
+        source = entry["evidence_source"]
+        if source in sources and sources[source] != entry["evidence_key"]:
+            raise CfDenied("evidence source id bound to two different keys")
         if d in out or entry["evidence_key"] in keys:
             raise CfDenied("duplicate qualification or shared evidence key")
+        sources[source] = entry["evidence_key"]
         keys.add(entry["evidence_key"])
         out[d] = MappingProxyType(dict(entry))
     return MappingProxyType(out)
+
+
+REGISTRY_TRUST_VERSION = "aios.trust.cf-qualifications.v1"
+
+
+def registry_trust_root(registry):
+    """B34: domain-separated, order-independent commitment to a frozen NON-EMPTY qualification registry.
+
+    Each element is the SHA-256 of the entry's full canonical content (every field: key, model, timeout,
+    pins, ...), sorted, so an equivalent reordering commits identically and any add/remove/change does not.
+    """
+    if not registry:
+        raise CfDenied("an empty qualification registry has no CF trust root")
+    return {"version": REGISTRY_TRUST_VERSION, "qualifications": sorted(_digest(dict(e)) for e in registry.values())}
 
 
 def route_of(entry):

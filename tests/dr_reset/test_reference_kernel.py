@@ -17,8 +17,11 @@ from core.vnext_ledger import Ledger
 
 
 class Harness:
-    def __init__(self, tmp_path, anchored=False, cooperative=False, artifact=None, timon=False):
+    def __init__(self, tmp_path, anchored=False, cooperative=False, artifact=None, timon=False, kernel_kwargs=None):
         self.path = tmp_path / "ledger.sqlite"
+        # Trusted wiring given to EVERY Kernel from the ledger's first boot (e.g. a CF qualification
+        # registry, which B34 anchors in the trust registry): never swapped in after first boot.
+        self.kernel_kwargs = dict(kernel_kwargs or {})
         self.keys = {n: Ed25519PrivateKey.generate() for n in
                      ("owner", "issuer", "worker", "other_worker", "broker", "oracle", "witness")}
         if cooperative or timon:
@@ -82,7 +85,8 @@ class Harness:
             observed_at=self.time if self.w_clock is None else self.w_clock))
 
     def new_kernel(self):
-        return Kernel(Ledger(self.path), self.principals, self.witness, clock=lambda: self.time, anchor=self.anchor)
+        return Kernel(Ledger(self.path), self.principals, self.witness, clock=lambda: self.time, anchor=self.anchor,
+                      **self.kernel_kwargs)
 
     def claim(self, worker="worker", body=None, permit=None):
         return self.kernel.claim(self.sign(worker,"claim", body if body is not None else

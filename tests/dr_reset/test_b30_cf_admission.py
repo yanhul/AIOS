@@ -90,11 +90,12 @@ class World:
         path = repo / "core/vnext_ipc.py"; path.parent.mkdir(); path.write_bytes(BEFORE); (repo / "keep.txt").write_text("stable")
         base = commit(repo); tree = git(repo, "rev-parse", "HEAD^{tree}")
         p = tmp_path / "kernel"; p.mkdir()
-        h = Harness(p, anchored=True, cooperative=True)
+        # B34: the qualification registry is trusted wiring anchored at the ledger's FIRST boot, so the
+        # Harness boots with it (not swapped in afterwards).
+        kwargs = {"cf_clock_ms": lambda: self.ms, **({"cf_qualifications": (self.entry,)} if qualify else {})} if cf_kernel else {}
+        h = Harness(p, anchored=True, cooperative=True, kernel_kwargs=kwargs)
         if cf_kernel:
-            kwargs = {"cf_qualifications": (self.entry,)} if qualify else {}
-            h.kernel = Kernel(Ledger(h.path), h.principals, h.witness, clock=lambda: h.time, anchor=h.anchor,
-                              cf_clock_ms=lambda: self.ms, **kwargs)
+            h.kernel = Kernel(Ledger(h.path), h.principals, h.witness, clock=lambda: h.time, anchor=h.anchor, **kwargs)
         self.h = h
         self.receiver = PublicWriterReceiver(h.kernel, h.receiver.filename, "receiver", h.keys["receiver"])
         runner = {"orchestra_commit": ORCHESTRA_COMMIT, "orchestra_tree": ORCHESTRA_TREE, "oracle_sha256": ORACLE_DIGEST,

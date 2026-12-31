@@ -1147,10 +1147,13 @@ def test_G12_v1_historical_flow_still_valid_and_readable(tmp_path):
 
 def test_G12_b30_suite_and_legacy_files_unchanged():
     # Exact baseline bytes from 6a7b4106b7243aa7783dd5afee3892bfa75cdfac
-    # (tree bf298154d1591c2a3b17789d0fbc9db9fa52f3b9).
+    # (tree bf298154d1591c2a3b17789d0fbc9db9fa52f3b9); fixtures unchanged since.
+    # B34 re-pins test_b30_cf_admission.py (was 138b1d917183adcde71b9d1720804dab3220206176a57eae0d773d185ec571d0):
+    # its one change is that World boots the Harness WITH its qualification registry (first-boot trust
+    # wiring, which B34 anchors), instead of swapping it into a second Kernel. No assertion changed.
     # CI intentionally uses shallow checkouts, so don't depend on a parent object.
     expected = {
-        "tests/dr_reset/test_b30_cf_admission.py": "138b1d917183adcde71b9d1720804dab3220206176a57eae0d773d185ec571d0",
+        "tests/dr_reset/test_b30_cf_admission.py": "cf4832ef020de212e63d4fa9f7b96695b8e6dc46a14a92439f301e402bd01aa4",
         "tests/dr_reset/fixtures/b30/broker_harness.mjs": "ba088ff0f50979419037f058ab9103a3a8df27ffaeac7ce0bc9a42cf9484c990",
         "tests/dr_reset/fixtures/b30/ts_loader.mjs": "715c332ff82545f12651ef2d34183c230c26d02099290454f2393b08c604866f",
     }
@@ -1182,9 +1185,13 @@ def test_G12_production_tables_empty_and_kernel_holds(tmp_path):
     assert cf().CF_QUALIFIED_ROUTES == ()
     src = (TIMON / "orchestrator/src/cloudflare-bridge.ts").read_text()
     assert "CLOUDFLARE_BRIDGE_VOUCHED_AUTHORITIES: readonly string[] = Object.freeze([]);" in src
-    w = World32(tmp_path / "w", observers=False)
-    w.h.kernel = Kernel(Ledger(w.h.path), w.h.principals, w.h.witness, clock=lambda: w.h.time, anchor=w.h.anchor,
-                        cf_clock_ms=lambda: w.ms)  # the release wiring: qualification and observer registries EMPTY
+    q = World32(tmp_path / "q", observers=False)
+    with pytest.raises(Denied, match="trust registry"):  # B34: release wiring cannot reopen a qualified ledger
+        Kernel(Ledger(q.h.path), q.h.principals, q.h.witness, clock=lambda: q.h.time, anchor=q.h.anchor,
+               cf_clock_ms=lambda: q.ms)
+    # The release wiring from first boot: qualification and observer registries EMPTY.
+    w = World32(tmp_path / "w", qualify=False, observers=False)
+    w.entry = q.entry  # an admission naming a qualification this Kernel does not have
     with pytest.raises(Denied, match="not registered"):
         w.admit2()
     with pytest.raises(Denied):

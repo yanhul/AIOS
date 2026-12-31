@@ -149,31 +149,54 @@ class Kernel:
         self.clock = clock or (lambda: int(time.time()))
         self.freshness = fixture_freshness
         roster={name:{"role":p.role,"key":p.key.hex()} for name,p in self.principals.items()}
-        # B32 R3: a trusted Timon-journal observer is a trust root for v2 mission receipts. Its key and
-        # name must be disjoint from every principal and every registered evidence source, and the
-        # registry is part of the anchored trust registry: fixed at the ledger's first boot, so a
-        # reopen with a substituted, added, removed or newly non-empty registry is refused (no implicit
-        # rotation or migration). An EMPTY registry keeps the pre-B32 digest (B30 ledgers unaffected).
+        # B34 F1: the Kernel verifies signatures from exactly three trust domains: principals, CF evidence
+        # sources and Timon-journal observers. Each signer identity (name AND key) must belong to exactly
+        # one domain; otherwise a principal (receiver, worker, broker, ...) could sign "independent" evidence
+        # or attestations for itself. Checked at EVERY boot, before any ledger access (first boot included).
+        principal_keys={v["key"] for v in roster.values()}
         evidence={(e["evidence_source"],e["evidence_key"]) for e in self.cf_registry.values()}
+        for name,key in evidence:
+            if name in self.principals or key in principal_keys:
+                raise Denied("CF evidence source name or key collides with a principal")
+        # B32 R3: a trusted Timon-journal observer is a trust root for v2 mission receipts. Its key and
+        # name must be disjoint from every principal and every registered evidence source.
         for name,key in self.cf_observers.items():
-            if name in self.principals or key in {v["key"] for v in roster.values()}:
+            if name in self.principals or key in principal_keys:
                 raise Denied("journal observer name or key collides with a principal")
             if name in {n for n,_ in evidence} or key in {k for _,k in evidence}:
                 raise Denied("journal observer name or key collides with an evidence source")
-        self.trust_digest = digest(roster) if not self.cf_observers else digest(
+        # Anchored trust registry, fixed at the ledger's first boot; a reopen with any substituted, added,
+        # removed, emptied or newly non-empty registry is refused (no implicit rotation or migration).
+        # EMPTY CF registries keep the pre-B32/pre-B34 digests (non-CF and B30-unqualified ledgers unaffected).
+        # B34 F2: a NON-EMPTY qualification registry is part of the trust root (it decides which evidence
+        # source may vouch a CF provider send), so it is committed under its own domain-separated version.
+        legacy_digest = digest(roster) if not self.cf_observers else digest(
             {"version":"aios.trust.cf-journal-observers.v1","principals":roster,"cf_journal_observers":dict(self.cf_observers)})
+        if not self.cf_registry:
+            self.trust_digest = legacy_digest
+        else:
+            self.trust_digest = digest({"version":"aios.trust.cf-registry.v1","principals":roster,
+                                        "cf_journal_observers":dict(self.cf_observers),
+                                        "cf_qualifications":cf.registry_trust_root(self.cf_registry)})
+
+        def mismatch(stored):
+            if self.cf_registry and stored==legacy_digest:
+                # A ledger first booted by a Kernel that did not anchor its CF qualification registry
+                # (pre-B34) or with an empty one: HOLD. No implicit adoption, migration, reset or history loss.
+                return Denied("trust registry mismatch: ledger trust root does not anchor this CF qualification registry (HOLD)")
+            return Denied("trust registry mismatch")
         # Existing authorities are bound to exact pinned role keys. Reopening
         # with a replacement key under the same identifier is not key rotation.
         with self.ledger.transaction() as db:
             row=db.execute("SELECT value FROM metadata WHERE name='trust_registry'").fetchone()
             if row is not None and row[0]!=self.trust_digest:
-                raise Denied("trust registry mismatch")
+                raise mismatch(row[0])
         if row is None:
             with self._transaction() as db:
                 current=db.execute("SELECT value FROM metadata WHERE name='trust_registry'").fetchone()
                 if current is not None:
                     if current[0]!=self.trust_digest:
-                        raise Denied("trust registry mismatch")
+                        raise mismatch(current[0])
                 else:
                     if db.execute("SELECT 1 FROM contracts").fetchone():
                         raise Denied("refuse to adopt existing authority")
