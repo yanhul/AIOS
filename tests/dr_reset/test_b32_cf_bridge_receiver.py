@@ -1146,9 +1146,36 @@ def test_G12_v1_historical_flow_still_valid_and_readable(tmp_path):
 
 
 def test_G12_b30_suite_and_legacy_files_unchanged():
-    out = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", "6a7b4106b7243aa7783dd5afee3892bfa75cdfac", "--",
-                          "tests/dr_reset/test_b30_cf_admission.py", "tests/dr_reset/fixtures/b30"], capture_output=True, text=True)
-    assert out.returncode == 0 and out.stdout == ""
+    # Exact baseline bytes from 6a7b4106b7243aa7783dd5afee3892bfa75cdfac
+    # (tree bf298154d1591c2a3b17789d0fbc9db9fa52f3b9).
+    # CI intentionally uses shallow checkouts, so don't depend on a parent object.
+    expected = {
+        "tests/dr_reset/test_b30_cf_admission.py": "138b1d917183adcde71b9d1720804dab3220206176a57eae0d773d185ec571d0",
+        "tests/dr_reset/fixtures/b30/broker_harness.mjs": "ba088ff0f50979419037f058ab9103a3a8df27ffaeac7ce0bc9a42cf9484c990",
+        "tests/dr_reset/fixtures/b30/ts_loader.mjs": "715c332ff82545f12651ef2d34183c230c26d02099290454f2393b08c604866f",
+    }
+    fixtures = ROOT / "tests/dr_reset/fixtures/b30"
+    assert {x.relative_to(ROOT).as_posix() for x in fixtures.rglob("*") if not x.is_dir() or x.is_symlink()} == set(expected) - {
+        "tests/dr_reset/test_b30_cf_admission.py"
+    }
+    for rel, wanted in expected.items():
+        path = ROOT / rel
+        assert path.is_file() and not path.is_symlink(), rel
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == wanted, rel
+
+
+def test_G12_b32_gate_git_child_filters_deployment_secrets(monkeypatch):
+    from scripts import b32_ci_gate
+
+    secrets = ("AIOS_AUTHORITY_ATTESTATION_SECRET", "AIOS_EVIDENCE_SIGNING_SECRET")
+    for key in secrets:
+        monkeypatch.setenv(key, "fixture-secret")
+    def fake_run(*args, **kwargs):
+        assert not set(secrets).intersection(kwargs["env"])
+        assert kwargs["env"]["GIT_CONFIG_KEY_0"] == "safe.directory"
+        return subprocess.CompletedProcess(args, 0, stdout="fixture")
+    monkeypatch.setattr(b32_ci_gate.subprocess, "run", fake_run)
+    assert b32_ci_gate.git("rev-parse", "HEAD") == "fixture"
 
 
 def test_G12_production_tables_empty_and_kernel_holds(tmp_path):

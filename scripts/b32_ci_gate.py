@@ -15,9 +15,13 @@ B31 = ("6df0fe0dcb6abc1497c617242b3acecca6513772", "879ceca5c20396599e0be81a2b17
 ROOT = Path(__file__).resolve().parents[1]
 MIN_TESTS = 1
 
+# This gate is invoked as a script, even when the checkout is shallow.
+sys.path.insert(0, str(ROOT))
+from core.process_env import child_process_environment
+
 
 def git(*args, cwd=None):
-    env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
+    env = {**child_process_environment(), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
     return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout.strip()
 
 
@@ -40,9 +44,9 @@ def main():
         if git("-C", str(t), "rev-parse", "HEAD", "HEAD^{tree}").split() != list(B31) or \
                 git("-C", str(a), "rev-parse", "HEAD", "HEAD^{tree}").split() != head:
             return fail("copied checkouts are not the exact commits/trees")
-        subprocess.run(["chmod", "-R", "a+rX", str(base)], check=True)
+        subprocess.run(["chmod", "-R", "a+rX", str(base)], check=True, env=child_process_environment())
         xml = base / "junit.xml"
-        env = {**os.environ, "B32_TIMON_CHECKOUT": str(t), "B32_REQUIRE_MULTIUID": "1",
+        env = {**child_process_environment(), "B32_TIMON_CHECKOUT": str(t), "B32_REQUIRE_MULTIUID": "1",
                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
         proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "b32_multiuid", "-rA",
                                "--junitxml", str(xml), "tests/dr_reset/test_b32_cf_bridge_receiver.py"], cwd=a, env=env)
