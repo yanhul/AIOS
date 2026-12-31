@@ -1,0 +1,19 @@
+name: Prepare pinned B31 Timon fixture (B32 receiver)
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: '22.24.0'
+    - shell: bash
+      run: |
+        set -euo pipefail
+        checkout="$RUNNER_TEMP/b32-timon"
+        mkdir "$checkout"
+        git -C "$checkout" init -q
+        git -C "$checkout" fetch --depth 1 https://github.com/simple8x/timon.git 6df0fe0dcb6abc1497c617242b3acecca6513772
+        git -C "$checkout" checkout --detach FETCH_HEAD
+        test "$(git -C "$checkout" rev-parse HEAD)" = 6df0fe0dcb6abc1497c617242b3acecca6513772
+        test "$(git -C "$checkout" rev-parse HEAD^{tree})" = 879ceca5c20396599e0be81a2b1765f2aab5b477
+        test -z "$(git -C "$checkout" status --porcelain --untracked-files=no)"
+        echo "B32_TIMON_CHECKOUT=$checkout" >> "$GITHUB_ENV"

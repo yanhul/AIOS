@@ -56,10 +56,13 @@ jobs:
       - name: Six-layer boundary gate (strict against reviewed baseline)
         run: python scripts/architecture_boundary_check.py --root "$GITHUB_WORKSPACE" --strict
       - uses: ./.github/actions/setup-b30-timon
+      - uses: ./.github/actions/setup-b32-timon
       - name: Run test suite
         env:
           HARNESS_GATEWAY_CLI: ${{ runner.temp }}/harness-gateway/gateway_cli.py
         run: python -m pytest -q
+      - name: B32 real multi-UID receiver gate (root, pinned Timon, zero skips)
+        run: sudo env "PATH=$PATH" "B32_TIMON_CHECKOUT=$B32_TIMON_CHECKOUT" "$(command -v python)" scripts/b32_ci_gate.py
       - name: Assert tests leave research artifacts clean
         run: |
           changes="$(git status --porcelain --untracked-files=all -- research/artifacts)"

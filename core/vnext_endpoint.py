@@ -98,6 +98,10 @@ class ReferenceEndpoint:
             return self.kernel.cf_send_admit(request)
         if kind == "cf-send-outcome":
             return self.kernel.cf_send_outcome(request)
+        if kind == "cf-bridge-session":
+            return self.kernel.cf_bridge_hello(request)
+        if kind == "cf-send-delivery":
+            return self.kernel.cf_send_delivery(request)
         if kind == "memory-promote":
             return vnext_memory.promote(self.kernel,request)
         if kind == "memory-read":

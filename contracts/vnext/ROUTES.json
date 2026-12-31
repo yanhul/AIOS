@@ -43,7 +43,9 @@
     "cf-qualification-withdraw",
     "cf-send-open",
     "cf-send-admit",
-    "cf-send-outcome"
+    "cf-send-outcome",
+    "cf-bridge-session",
+    "cf-send-delivery"
   ],
   "fixture_capabilities": [
     "fixture.counter",

@@ -56,7 +56,10 @@ REPO_WRITER_CAPABILITIES = (REPO_DOC_CAPABILITY, REPO_CODE_CAPABILITY, REPO_PUBL
 # legacy (anonymous OpenCode) operation can never become a Cloudflare one, and
 # a Cloudflare one never matches the legacy route constants.
 REPO_PUBLIC_WRITER_CF_MANIFEST = hashlib.sha256(b"B30:signed public one-file code writer; B29 Timon db09a2c Cloudflare Workers AI broker route; owner admission per operation; proposal only").hexdigest()
-CF_SEND_EVENTS = ("CF_SEND_OPENED", "CF_SEND_ADMITTED", "CF_SEND_OUTCOME")
+CF_SEND_EVENTS = ("CF_SEND_OPENED", "CF_SEND_ADMITTED", "CF_SEND_OUTCOME", "CF_SEND_DELIVERY")
+# B32: the ONE anchored bridge session of a v2 (Timon B31 bridge) CF operation; never reissued.
+CF_BRIDGE_SESSION = "CF_BRIDGE_SESSION"
+CF_MISSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 
 
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\Z")
@@ -110,7 +113,8 @@ class Kernel:
     synthetic freshness window. Production is not implemented.
     """
     def __init__(self, ledger: Ledger, principals, witness, *, clock=None,
-                 fixture_freshness=5, anchor=None, cf_qualifications=cf.CF_QUALIFIED_ROUTES, cf_clock_ms=None):
+                 fixture_freshness=5, anchor=None, cf_qualifications=cf.CF_QUALIFIED_ROUTES, cf_clock_ms=None,
+                 cf_journal_observers=cf.CF_JOURNAL_OBSERVERS):
         self.ledger = ledger
         # B30: registered independently qualified CF route identities. Trusted
         # wiring only (like principals); EMPTY in this release => CF HOLD.
@@ -119,6 +123,12 @@ class Kernel:
         except cf.CfDenied as exc:
             raise Denied(str(exc)) from exc
         self.cf_clock_ms = cf_clock_ms or (lambda: time.time_ns() // 1_000_000)
+        # B32 R2: trusted Timon-journal observers (trusted wiring only; EMPTY in this release =>
+        # every v2 mission receipt HOLDs).
+        try:
+            self.cf_observers = cf.freeze_observers(cf_journal_observers)
+        except cf.CfDenied as exc:
+            raise Denied(str(exc)) from exc
         self.anchor = anchor
         self.principals = MappingProxyType(dict(principals))
         roles = {"owner", "issuer", "worker", "broker", "oracle", "witness"}
@@ -138,8 +148,20 @@ class Kernel:
         self.witness = witness
         self.clock = clock or (lambda: int(time.time()))
         self.freshness = fixture_freshness
-        self.trust_digest = digest({name:{"role":p.role,"key":p.key.hex()}
-                                    for name,p in self.principals.items()})
+        roster={name:{"role":p.role,"key":p.key.hex()} for name,p in self.principals.items()}
+        # B32 R3: a trusted Timon-journal observer is a trust root for v2 mission receipts. Its key and
+        # name must be disjoint from every principal and every registered evidence source, and the
+        # registry is part of the anchored trust registry: fixed at the ledger's first boot, so a
+        # reopen with a substituted, added, removed or newly non-empty registry is refused (no implicit
+        # rotation or migration). An EMPTY registry keeps the pre-B32 digest (B30 ledgers unaffected).
+        evidence={(e["evidence_source"],e["evidence_key"]) for e in self.cf_registry.values()}
+        for name,key in self.cf_observers.items():
+            if name in self.principals or key in {v["key"] for v in roster.values()}:
+                raise Denied("journal observer name or key collides with a principal")
+            if name in {n for n,_ in evidence} or key in {k for _,k in evidence}:
+                raise Denied("journal observer name or key collides with an evidence source")
+        self.trust_digest = digest(roster) if not self.cf_observers else digest(
+            {"version":"aios.trust.cf-journal-observers.v1","principals":roster,"cf_journal_observers":dict(self.cf_observers)})
         # Existing authorities are bound to exact pinned role keys. Reopening
         # with a replacement key under the same identifier is not key rotation.
         with self.ledger.transaction() as db:
@@ -1094,9 +1116,9 @@ class Kernel:
 
     def _cf_sends(self,db,effect):
         sends={}
-        for r in db.execute("SELECT kind,payload FROM events WHERE subject=? AND kind IN (?,?,?) ORDER BY seq",(effect,*CF_SEND_EVENTS)):
+        for r in db.execute("SELECT kind,payload FROM events WHERE subject=? AND kind IN (?,?,?,?) ORDER BY seq",(effect,*CF_SEND_EVENTS)):
             v=json.loads(r["payload"]);s=sends.setdefault(v["seq"],{})
-            key={"CF_SEND_OPENED":"opened","CF_SEND_ADMITTED":"admitted","CF_SEND_OUTCOME":"outcome"}[r["kind"]]
+            key={"CF_SEND_OPENED":"opened","CF_SEND_ADMITTED":"admitted","CF_SEND_OUTCOME":"outcome","CF_SEND_DELIVERY":"delivery"}[r["kind"]]
             if key in s:raise Denied("duplicate CF send record")
             s[key]=v
         return sends
@@ -1128,6 +1150,7 @@ class Kernel:
     def cf_send_open(self,envelope):
         """Gate phase 1 before ONE provider send. Records the gate window."""
         receiver,b,signed=self._signed(envelope,"receiver","cf-send-open")
+        if type(b) is dict and "api" in b:return self._cf_open_v2(receiver,b,signed)
         exact(b,"store effect operation admission seq mission observed")
         for k in ("store","effect","operation","admission"):hex_digest(b[k])
         integer(b["seq"],1)
@@ -1136,6 +1159,7 @@ class Kernel:
         admissions=[]
         with self._transaction(admissions=admissions) as db:
             row,sub,c,adm_t,adm_digest,adm,entry=self._cf_send_context(db,receiver,b)
+            self._cf_v1_only(adm)
             if b["admission"]!=adm_digest:raise Denied("CF send names another admission")
             if b["observed"]!=adm["route"]:raise Denied("CF route binding drift; HOLD")
             sends=self._cf_sends(db,row["id"])
@@ -1154,12 +1178,14 @@ class Kernel:
     def cf_send_admit(self,envelope):
         """Gate phase 2: fresh signed FREE hard-cap evidence; admits ONE send."""
         receiver,b,signed=self._signed(envelope,"receiver","cf-send-admit")
+        if type(b) is dict and "api" in b:return self._cf_admit_v2(receiver,b,signed)
         exact(b,"store effect operation seq opened observed evidence")
         for k in ("store","effect","operation","opened"):hex_digest(b[k])
         integer(b["seq"],1)
         admissions=[]
         with self._transaction(admissions=admissions) as db:
             row,sub,c,adm_t,adm_digest,adm,entry=self._cf_send_context(db,receiver,b)
+            self._cf_v1_only(adm)
             if b["observed"]!=adm["route"]:raise Denied("CF route binding drift; HOLD")
             s=self._cf_sends(db,row["id"]).get(b["seq"])
             if s is None or "admitted" in s or "outcome" in s or s["opened"]["opened"]!=b["opened"]:
@@ -1181,13 +1207,15 @@ class Kernel:
     def cf_send_outcome(self,envelope):
         """History: the broker receipt of an admitted send. Never a new send."""
         receiver,b,signed=self._signed(envelope,"receiver","cf-send-outcome")
+        if type(b) is dict and "api" in b:return self._cf_outcome_v2(receiver,b,signed)
         exact(b,"store effect operation seq receipt")
         for k in ("store","effect","operation"):hex_digest(b[k])
         integer(b["seq"],1)
         try:cf.validate_broker_receipt(b["receipt"])
         except cf.CfDenied as exc:raise Denied(str(exc)) from exc
         with self._transaction() as db:
-            row,sub,*_=self._cf_send_context(db,receiver,b,history=True)
+            row,sub,_,_,_,adm,_=self._cf_send_context(db,receiver,b,history=True)
+            self._cf_v1_only(adm)
             sends=self._cf_sends(db,row["id"])
             s=sends.get(b["seq"])
             if s is None or "admitted" not in s:raise Denied("outcome for a send that was never admitted")
@@ -1212,12 +1240,8 @@ class Kernel:
         hex_digest(effect)
         with self.ledger.transaction() as db:
             sends=self._cf_sends(db,effect)
-        out=[]
-        for seq in sorted(sends):
-            s=sends[seq]
-            state=(s["outcome"]["state"] if "outcome" in s else ("UNKNOWN" if "admitted" in s else "NOT_ADMITTED"))
-            out.append({"seq":seq,"state":state})
-        return {"effect":effect,"sends":out,"retry":False,"authority":"NONE"}
+        return {"effect":effect,"sends":[{"seq":seq,"state":self._cf_state(sends[seq])} for seq in sorted(sends)],
+                "retry":False,"authority":"NONE"}
 
     def _cf_receipt_route(self,db,sub,proof):
         """The receipt's CF proof must equal the Kernel's own send ledger."""
@@ -1226,6 +1250,8 @@ class Kernel:
         adm_digest,signed=found
         _,adm,_=self._signed(signed,"owner","cf-route-admission")
         sends=self._cf_sends(db,sub["effect"])
+        if adm["version"]==cf.ADMISSION_VERSION_V2:return self._cf_receipt_route_v2(db,sub,proof,adm_digest,adm,sends)
+        self._cf_v1_only(adm)
         expected=[]
         for seq in sorted(sends):
             s=sends[seq]
@@ -1235,6 +1261,236 @@ class Kernel:
             expected.append({"seq":seq,"request_sha256":s["outcome"]["receipt"]["requestSha256"],"evidence":s["admitted"]["evidence"]})
         if not 1<=len(expected)<=adm["max_provider_sends"]:raise Denied("CF receipt send count outside the owner budget")
         if proof.get("cf")!={"admission":adm_digest,"qualification":adm["qualification"],"sends":expected}:
+            raise Denied("CF receipt proof differs from the Kernel send ledger")
+        return adm["route"]["opencode_model"]
+
+    # ------------------------------------------------------------------ B32: bridge API v2
+    # Timon B31 `timon.cf-bridge.v1` through the AIOS receiver. One anchored session per operation;
+    # every send bound (session, ordinal = seq, exact request digest/bytes) BEFORE evidence and wire;
+    # VALIDATED is not COMPLETED; only an anchored delivery completes. History never authorizes a send.
+
+    @staticmethod
+    def _cf_state(s):
+        if "delivery" in s:return s["delivery"]["state"]
+        if "outcome" in s:return s["outcome"]["state"]
+        return "UNKNOWN" if "admitted" in s else "NOT_ADMITTED"
+
+    @staticmethod
+    def _cf_v1_only(adm):
+        if adm.get("version")!=cf.ADMISSION_VERSION:
+            raise Denied("v1 CF send API on a v2 (bridge) admission; no v1/v2 mixing per effect")
+
+    def _cf_session(self,db,effect):
+        rows=db.execute("SELECT payload FROM events WHERE subject=? AND kind=?",(effect,CF_BRIDGE_SESSION)).fetchall()
+        if len(rows)>1:raise Denied("more than one CF bridge session record; HOLD")
+        return json.loads(rows[0]["payload"]) if rows else None
+
+    def _cf_v2(self,db,receiver,b,*,history=False):
+        if b.get("api")!=cf.API_V2:raise Denied("unknown CF send API version")
+        ctx=self._cf_send_context(db,receiver,b,history=history)
+        adm=ctx[5]
+        if adm.get("version")!=cf.ADMISSION_VERSION_V2:raise Denied("v2 CF bridge API needs a v2 admission; no v1/v2 mixing")
+        sends=self._cf_sends(db,ctx[0]["id"])
+        if any(s.get("opened",{}).get("api")!=cf.API_V2 for s in sends.values()):
+            raise Denied("v1 CF send records on this effect; quarantined, no v2 continuation")
+        return ctx,sends
+
+    def _cf_bound_session(self,db,effect,b):
+        sess=self._cf_session(db,effect)
+        hex_digest(b["session"])
+        if sess is None or sess["session"]!=b["session"]:raise Denied("CF send outside the one anchored bridge session")
+        return sess
+
+    @staticmethod
+    def _cf_ms_deadline(adm,adm_t):
+        """Owner admission deadline and the tighter existing authority deadline (seconds) in ms."""
+        return min(adm["deadline"],adm_t[2])*1000
+
+    def cf_bridge_hello(self,envelope):
+        """One bridge session per operation, ever (lost ACK, wiped Timon journal or a new broker
+        instance included). Anchored before the receiver may sign the hello ACK."""
+        receiver,b,signed=self._signed(envelope,"receiver","cf-bridge-session")
+        exact(b,"api store effect operation admission mission agent submission broker_instance hello_nonce model "
+                "binding_sha256 fence_profile_sha256 bridge_profile_sha256")
+        for k in ("store","effect","operation","admission","submission","broker_instance","hello_nonce","binding_sha256",
+                  "fence_profile_sha256","bridge_profile_sha256"):hex_digest(b[k])
+        if type(b["mission"]) is not str or not CF_MISSION.fullmatch(b["mission"]):raise Denied("CF bridge mission identity")
+        identifier(b["agent"])
+        if type(b["model"]) is not str:raise Denied("CF bridge model")
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            (row,sub,c,adm_t,adm_digest,adm,entry),sends=self._cf_v2(db,receiver,b)
+            if b["admission"]!=adm_digest:raise Denied("CF bridge hello names another admission")
+            if b["submission"]!=digest(sub):raise Denied("CF bridge hello names another submission")
+            if b["fence_profile_sha256"]!=adm["profile_sha256"]:raise Denied("CF bridge fence profile differs from the admitted profile")
+            if (b["model"],b["binding_sha256"])!=(adm["route"]["model"],adm["route"]["binding_sha256"]):
+                raise Denied("CF bridge route model/binding differs from the admission; HOLD")
+            if self._cf_session(db,row["id"]) is not None:
+                raise Denied("one CF bridge session per operation, ever; never reissued")
+            if sends:raise Denied("CF send records before the bridge session; quarantined")
+            # Session lifetime = the owner admission deadline only (contract §7). Every send is then
+            # bounded again by the tighter live authority deadline at its own open.
+            not_after=adm["deadline"]*1000
+            if self._now_ms()>=min(not_after,self._cf_ms_deadline(adm,adm_t)):raise Denied("CF admission deadline passed; HOLD")
+            proof=self._proof(db,row["id"],"cf-bridge-session",signed)
+            session=digest({"cf-bridge-session":proof,"effect":row["id"]})
+            payload={"api":cf.API_V2,"session":session,"hello":proof,"mission":b["mission"],"agent":b["agent"],
+                     "broker_instance":b["broker_instance"],"hello_nonce":b["hello_nonce"],
+                     "bridge_profile_sha256":b["bridge_profile_sha256"],"fence_profile_sha256":b["fence_profile_sha256"],
+                     "max_sends":adm["max_provider_sends"],"not_after_ms":not_after,"trust":self.trust_digest}
+            self._event(db,CF_BRIDGE_SESSION,row["id"],payload)
+            admissions.append(adm_t)
+        return {"status":"CF_BRIDGE_SESSION_OPEN","session":session,"max_sends":payload["max_sends"],
+                "not_after_ms":not_after,"authority":"NONE"}
+
+    def _cf_open_v2(self,receiver,b,signed):
+        exact(b,"api store effect operation admission session seq mission observed request_sha256 request_bytes")
+        for k in ("store","effect","operation","admission","session","request_sha256"):hex_digest(b[k])
+        integer(b["seq"],1);integer(b["request_bytes"],1)
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            (row,sub,c,adm_t,adm_digest,adm,entry),sends=self._cf_v2(db,receiver,b)
+            if b["admission"]!=adm_digest:raise Denied("CF send names another admission")
+            if b["observed"]!=adm["route"]:raise Denied("CF route binding drift; HOLD")
+            sess=self._cf_bound_session(db,row["id"],b)
+            if b["mission"]!=sess["mission"]:raise Denied("CF send for another mission")
+            for seq,s in sends.items():
+                if self._cf_state(s)!="COMPLETED":
+                    raise Denied("CF earlier send not COMPLETED (delivered): "+self._cf_state(s)+"; no further send")
+                if s["opened"]["request_sha256"]==b["request_sha256"]:raise Denied("the same wire bytes cannot be two sends")
+            if b["seq"]!=len(sends)+1:raise Denied("CF send ordinal is not the next Kernel seq")
+            if b["seq"]>adm["max_provider_sends"] or b["seq"]>sess["max_sends"]:
+                raise Denied("CF owner send budget exhausted; no further provider send")
+            now=self._now_ms();not_after=min(sess["not_after_ms"],self._cf_ms_deadline(adm,adm_t))
+            if now>=not_after:raise Denied("CF admission deadline passed; HOLD")
+            expires=min(now+entry["request_timeout_ms"],not_after)
+            opened={"api":cf.API_V2,"seq":b["seq"],"opened":digest(signed),"mission":b["mission"],"started_ms":now,
+                    "session":b["session"],"request_sha256":b["request_sha256"],"request_bytes":b["request_bytes"],
+                    "expires_at_ms":expires}
+            self._event(db,"CF_SEND_OPENED",row["id"],opened)
+            admissions.append(adm_t)
+        return {"status":"CF_SEND_GATE_OPEN","seq":b["seq"],"opened":opened["opened"],"started_ms":now,
+                "expires_at_ms":expires,"authority":"NONE"}
+
+    def _cf_admit_v2(self,receiver,b,signed):
+        exact(b,"api store effect operation session seq opened observed evidence request_sha256")
+        for k in ("store","effect","operation","session","opened","request_sha256"):hex_digest(b[k])
+        integer(b["seq"],1)
+        admissions=[]
+        with self._transaction(admissions=admissions) as db:
+            (row,sub,c,adm_t,adm_digest,adm,entry),sends=self._cf_v2(db,receiver,b)
+            self._cf_bound_session(db,row["id"],b)
+            if b["observed"]!=adm["route"]:raise Denied("CF route binding drift; HOLD")
+            s=sends.get(b["seq"])
+            if s is None or "admitted" in s or "outcome" in s or s["opened"]["opened"]!=b["opened"]:
+                raise Denied("CF admit without its exact open gate")
+            if max(sends)!=b["seq"]:raise Denied("CF admit for a stale gate")
+            if b["request_sha256"]!=s["opened"]["request_sha256"]:raise Denied("CF admit for other bytes than opened")
+            started=s["opened"]["started_ms"];ended=self._now_ms()
+            if ended-started>entry["request_timeout_ms"] or ended>=s["opened"]["expires_at_ms"]:
+                raise Denied("CF gate exceeded the owner deadline; HOLD")
+            try:cf.verify_evidence(b["evidence"],entry,VERSION,started,ended)
+            except cf.CfDenied as exc:raise Denied(str(exc)) from exc
+            if db.execute("SELECT 1 FROM proofs WHERE digest=? AND kind='cf-free-evidence'",(digest(b["evidence"]),)).fetchone():
+                raise Denied("CF evidence replay; HOLD")
+            ev=self._proof(db,row["id"],"cf-free-evidence",b["evidence"])
+            self._event(db,"CF_SEND_ADMITTED",row["id"],{"api":cf.API_V2,"seq":b["seq"],"opened":b["opened"],"evidence":ev,
+                        "admission":adm_digest,"session":b["session"],"expires_at_ms":s["opened"]["expires_at_ms"]})
+            admissions.append(adm_t)
+        return {"status":"CF_SEND_ADMITTED","seq":b["seq"],"evidence":ev,"expires_at_ms":s["opened"]["expires_at_ms"],
+                "authority":"ONE_PROVIDER_SEND","remote_acceptance":"UNKNOWN"}
+
+    def _cf_outcome_v2(self,receiver,b,signed):
+        exact(b,"api store effect operation session seq request_sha256 "+" ".join(cf.OUTCOME_FIELDS))
+        for k in ("store","effect","operation","session","request_sha256"):hex_digest(b[k])
+        integer(b["seq"],1)
+        fields={k:b[k] for k in cf.OUTCOME_FIELDS}
+        try:state=cf.outcome_state_v2(fields)
+        except cf.CfDenied as exc:raise Denied(str(exc)) from exc
+        with self._transaction() as db:
+            (row,*_),sends=self._cf_v2(db,receiver,b,history=True)
+            self._cf_bound_session(db,row["id"],b)
+            s=sends.get(b["seq"])
+            if s is None or "admitted" not in s:raise Denied("outcome for a send that was never admitted")
+            if "outcome" in s:raise Denied("CF send outcome already recorded; no late or contradictory outcome")
+            if b["request_sha256"]!=s["opened"]["request_sha256"]:raise Denied("CF outcome for other bytes than opened")
+            self._proof(db,row["id"],"cf-send-outcome",signed)
+            self._event(db,"CF_SEND_OUTCOME",row["id"],{"api":cf.API_V2,"seq":b["seq"],"fields":fields,"state":state})
+        return state
+
+    def cf_send_delivery(self,envelope):
+        """VALIDATED -> COMPLETED iff the validated answer reached the client; else UNKNOWN. Once."""
+        receiver,b,signed=self._signed(envelope,"receiver","cf-send-delivery")
+        exact(b,"api store effect operation session seq request_sha256 response_sha256 delivered")
+        for k in ("store","effect","operation","session","request_sha256","response_sha256"):hex_digest(b[k])
+        integer(b["seq"],1)
+        if type(b["delivered"]) is not bool:raise Denied("CF delivery flag")
+        with self._transaction() as db:
+            (row,*_),sends=self._cf_v2(db,receiver,b,history=True)
+            self._cf_bound_session(db,row["id"],b)
+            s=sends.get(b["seq"])
+            if s is None or "outcome" not in s:raise Denied("delivery for a send without a recorded outcome")
+            if "delivery" in s:raise Denied("CF delivery already recorded; no second transition")
+            if s["outcome"]["state"]!="VALIDATED":raise Denied("delivery of a send that is not VALIDATED")
+            if b["request_sha256"]!=s["opened"]["request_sha256"] or b["response_sha256"]!=s["outcome"]["fields"]["response_sha256"]:
+                raise Denied("CF delivery binds other bytes than validated")
+            state="COMPLETED" if b["delivered"] else "UNKNOWN"
+            self._proof(db,row["id"],"cf-send-delivery",signed)
+            self._event(db,"CF_SEND_DELIVERY",row["id"],{"api":cf.API_V2,"seq":b["seq"],"delivered":b["delivered"],
+                        "response_sha256":b["response_sha256"],"state":state})
+        return state
+
+    def cf_send_receipt_check(self,effect,receipt):
+        """Read-only: does a B31 broker receipt agree with the anchored record? Never a transition,
+        never evidence (receipts are the broker's diagnostics), never a retry permission."""
+        hex_digest(effect)
+        try:cf.validate_broker_receipt_v2(receipt)
+        except cf.CfDenied as exc:raise Denied(str(exc)) from exc
+        claimed=cf.receipt_state_v2(receipt)
+        with self.ledger.transaction() as db:
+            sends=self._cf_sends(db,effect)
+        seq=receipt["sendSeq"];s=sends.get(seq) if seq is not None else None
+        anchored=None if s is None else self._cf_state(s)
+        if seq is None:consistent=claimed=="NOT_ADMITTED"
+        elif s is None or s["opened"].get("api")!=cf.API_V2 or s["opened"]["request_sha256"]!=receipt["requestSha256"]:consistent=False
+        else:consistent=claimed==anchored  # R2: an UNKNOWN claim never agrees with an anchored success
+        return {"seq":seq,"receipt_state":claimed,"anchored_state":anchored,"consistent":consistent,"retry":False,"authority":"NONE"}
+
+    def _cf_receipt_route_v2(self,db,sub,proof,adm_digest,adm,sends):
+        sess=self._cf_session(db,sub["effect"])
+        if sess is None:raise Denied("CF v2 receipt without its bridge session")
+        if sess.get("trust")!=self.trust_digest:raise Denied("CF v2 receipt under another trust registry than its session")
+        expected=[]
+        for seq in sorted(sends):
+            s=sends[seq]
+            if s["opened"].get("api")!=cf.API_V2 or "delivery" not in s or s["delivery"]["state"]!="COMPLETED":
+                raise Denied("CF receipt with a send that is not delivered COMPLETED")
+            if s["opened"]["mission"]!=proof.get("mission"):raise Denied("CF receipt for another mission")
+            expected.append({"seq":seq,"request_sha256":s["opened"]["request_sha256"],
+                             "response_sha256":s["delivery"]["response_sha256"],"evidence":s["admitted"]["evidence"]})
+        if not 1<=len(expected)<=adm["max_provider_sends"]:raise Denied("CF receipt send count outside the owner budget")
+        # R2: a Kernel delivery record is history (the receiver signed an ACK), not proof that Timon
+        # received it. The receipt needs the trusted observer's attestation of Timon's own journal.
+        p=proof.get("cf")
+        if type(p) is not dict or set(p)!={"admission","qualification","session","sends","journal_attestation"}:
+            raise Denied("CF v2 receipt without a Timon journal attestation; HOLD")
+        try:att=cf.verify_journal_attestation(p["journal_attestation"],self.cf_observers,VERSION)
+        except cf.CfDenied as exc:raise Denied(str(exc)) from exc
+        entry=self.cf_registry.get(adm["qualification"])
+        if entry is None:raise Denied("CF receipt for an unregistered qualification")
+        want={"store":self.ledger.store_id,"effect":sub["effect"],"operation":sub["operation"],"admission":adm_digest,
+              "session":sess["session"],"mission":sess["mission"],"agent":sess["agent"],
+              "bridge_profile_sha256":sess["bridge_profile_sha256"],"fence_profile_sha256":sess["fence_profile_sha256"],
+              "timon_commit":entry["timon_commit"],"timon_tree":entry["timon_tree"]}
+        if any(att[k]!=v for k,v in want.items()):
+            raise Denied("Timon journal attestation binds another store, effect, session, mission, profile or Timon pin")
+        hex_digest(att["journal_sha256"])
+        attested=[{"ordinal":x["seq"],"state":"COMPLETED","request_sha256":x["request_sha256"],"response_sha256":x["response_sha256"]}
+                  for x in expected]
+        if att["sends"]!=attested:
+            raise Denied("Timon journal attestation differs from the Kernel send ledger (stale, partial or other sends)")
+        if {k:p[k] for k in ("admission","qualification","session","sends")}!={"admission":adm_digest,"qualification":adm["qualification"],
+                                                                                "session":sess["session"],"sends":expected}:
             raise Denied("CF receipt proof differs from the Kernel send ledger")
         return adm["route"]["opencode_model"]
 

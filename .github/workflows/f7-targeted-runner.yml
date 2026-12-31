@@ -81,6 +81,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install --disable-pip-version-check pytest PyYAML cryptography
       - uses: ./.github/actions/setup-b30-timon
+      - uses: ./.github/actions/setup-b32-timon
       - name: Run full AIOS test suite
         run: python -m pytest -q
 

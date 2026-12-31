@@ -46,3 +46,8 @@ def _isolate_absorption_artifacts(tmp_path, monkeypatch):
     )
     for name in outputs:
         monkeypatch.setenv(name, str(tmp_path / (name.lower() + ".json")))
+
+
+def pytest_configure(config):
+    # B32: the real multi-UID receiver test; scripts/b32_ci_gate.py runs it as root and refuses skips.
+    config.addinivalue_line("markers", "b32_multiuid: real separate Linux UIDs (root only; CI gate requires zero skips)")

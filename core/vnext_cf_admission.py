@@ -42,6 +42,17 @@ B29_TIMON_COMMIT = "db09a2caea834e84558ff9cb1f9ac27f74bc2d4b"
 B29_TIMON_TREE = "c1b7c17924ff5a5ace9b14c3bbd5b2c31858a0b5"
 QUALIFICATION_VERSION = "aios.cf-qualification.v1"
 ADMISSION_VERSION = "aios.cf-route-admission.v1"
+# B32: explicit v2 API for the Timon B31 authenticated bridge (`timon.cf-bridge.v1`). A v2
+# qualification names the B31 Timon pin (staging GO offline by Dot, CI 52784335702); a v2 admission
+# names only a v2 qualification; an effect admitted under v1 never runs v2 operations and vice versa.
+QUALIFICATION_VERSION_V2 = "aios.cf-qualification.v2"
+ADMISSION_VERSION_V2 = "aios.cf-route-admission.v2"
+B31_TIMON_COMMIT = "6df0fe0dcb6abc1497c617242b3acecca6513772"
+B31_TIMON_TREE = "879ceca5c20396599e0be81a2b1765f2aab5b477"
+API_V2 = "aios.cf-send.v2"
+BRIDGE_VERSION = "timon.cf-bridge.v1"
+PINS = {QUALIFICATION_VERSION: (None, None), QUALIFICATION_VERSION_V2: (B31_TIMON_COMMIT, B31_TIMON_TREE)}
+ADMISSION_FOR = {ADMISSION_VERSION: QUALIFICATION_VERSION, ADMISSION_VERSION_V2: QUALIFICATION_VERSION_V2}
 EVIDENCE_VERSION = "cloudflare-free-evidence.v1"
 OPT_IN = "explicit-cf-for-this-operation"
 # Release data: EMPTY by design. Owner must supply a vouched model and an
@@ -103,7 +114,7 @@ def endpoint_for(account_id):
 def validate_qualification(entry):
     """One registered, independently qualified route identity. Returns digest."""
     _exact(entry, QUAL_KEYS, "qualification")
-    if entry["version"] != QUALIFICATION_VERSION or entry["family"] != FAMILY:
+    if entry["version"] not in PINS or entry["family"] != FAMILY:
         raise CfDenied("qualification version/family")
     if type(entry["model"]) is not str or not CF_MODEL.fullmatch(entry["model"]):
         raise CfDenied("qualification model shape")
@@ -121,8 +132,9 @@ def validate_qualification(entry):
     for key in ("timon_commit", "timon_tree"):
         if type(entry[key]) is not str or not HEX40.fullmatch(entry[key]):
             raise CfDenied("qualification Timon pin")
-    if (entry["timon_commit"], entry["timon_tree"]) != (B29_TIMON_COMMIT, B29_TIMON_TREE):
-        raise CfDenied("qualification is not for the independently qualified B29 Timon pin")
+    pin = (B29_TIMON_COMMIT, B29_TIMON_TREE) if entry["version"] == QUALIFICATION_VERSION else PINS[entry["version"]]
+    if (entry["timon_commit"], entry["timon_tree"]) != pin:
+        raise CfDenied("qualification is not for the independently qualified Timon pin of its version")
     if type(entry["evidence_source"]) is not str or not SOURCE_ID.fullmatch(entry["evidence_source"]):
         raise CfDenied("qualification evidence source")
     if type(entry["evidence_key"]) is not str or not re.fullmatch(r"[0-9a-f]{64}", entry["evidence_key"]):
@@ -157,7 +169,7 @@ def admission_problem(body, *, registry, contract, contract_digest, effect, rost
     """None if this owner admission binds exactly this operation's context."""
     if type(body) is not dict or set(body) != set(ADMISSION_KEYS):
         return "admission fields are not exactly the expected ones"
-    if body["version"] != ADMISSION_VERSION:
+    if body["version"] not in ADMISSION_FOR:
         return "admission version"
     if body["opt_in"] != OPT_IN:
         return "admission lacks explicit opt-in for this operation"
@@ -166,6 +178,8 @@ def admission_problem(body, *, registry, contract, contract_digest, effect, rost
     entry = registry.get(body["qualification"]) if type(body["qualification"]) is str else None
     if entry is None:
         return "qualification is not registered (HOLD)"
+    if entry["version"] != ADMISSION_FOR[body["version"]]:
+        return "admission and qualification API versions differ (no v1/v2 mixing)"
     if body["route"] != route_of(entry):
         return "admission route differs from the registered qualification"
     if body["roster"] != roster:
@@ -267,6 +281,138 @@ def validate_broker_receipt(receipt):
     if receipt["outcome"] in ("held", "refused-local", "refused-stopped", "aborted-before-send") and receipt["upstream"]:
         raise CfDenied("pre-send outcome claims an upstream call")
     return receipt
+
+
+# ------------------------------------------------- B32: bridge v2 outcome and receipt
+
+# Pinned B31 broker outcome names after a dispatch (cloudflare-workers-ai-broker.ts, 6df0fe0).
+TERMINAL_AFTER_DISPATCH = frozenset(("quota-terminal paid-only-terminal capacity-terminal http-terminal route-violation "
+                                     "unknown-timeout unknown-transport unknown-truncated unknown-invalid unknown-cancelled").split())
+# The ONLY explicit provider refusals (B29 B6 classifyRefusal exact pairs); anything else may have run.
+EXPLICIT_REFUSALS = {"quota-terminal": (429, 3036), "paid-only-terminal": (403, 5035), "capacity-terminal": (429, 3040)}
+OUTCOME_FIELDS = ("outcome", "upstream", "status", "code", "response_sha256", "phase")
+
+
+def outcome_state_v2(o):
+    """The authority state for a bridge outcome, or CfDenied when the outcome is malformed.
+
+    Mirrors the pinned B31 `expectedOutcomeState`, stricter on terminal refusals: the status/code pair
+    must be the exact provider refusal; a well-formed terminal of any other kind is UNKNOWN."""
+    if type(o) is not dict or set(o) != set(OUTCOME_FIELDS):
+        raise CfDenied("bridge outcome fields")
+    phase, out, up, status, code, resp = (o[k] for k in ("phase", "outcome", "upstream", "status", "code", "response_sha256"))
+    if type(up) is not bool or (status is not None and (type(status) is not int or not 100 <= status <= 599)) \
+            or (code is not None and (type(code) is not int or not 0 <= code <= 2**53 - 1)) \
+            or (resp is not None and (type(resp) is not str or not HEX64.fullmatch(resp))):
+        raise CfDenied("bridge outcome field types")
+    if phase == "not-dispatched":
+        if (out, up, status, code, resp) != ("not-dispatched", False, None, None, None):
+            raise CfDenied("a not-dispatched outcome cannot claim a provider call or answer")
+        return "STOPPED_NO_SEND"
+    if phase == "validated":
+        if (out, up, status, code) != ("validated", True, 200, None) or resp is None:
+            raise CfDenied("validated phase without a validated 200 answer digest")
+        return "VALIDATED"
+    if phase != "terminal" or out not in TERMINAL_AFTER_DISPATCH or up is not True or resp is not None:
+        raise CfDenied("terminal outcome malformed")
+    return "TERMINAL_REFUSED" if EXPLICIT_REFUSALS.get(out) == (status, code) else "UNKNOWN"
+
+
+# ---------------------------------------------- B32 R2: Timon journal attestation (receipt gate)
+# A Kernel delivery record proves only that the receiver signed a delivery ACK, never that Timon
+# received it (B31 Timon signs nothing; its journal is unkeyed and private to the daemon uid T). A v2
+# mission receipt therefore needs an attestation by an independently trusted observer that ran the
+# PINNED B31 recovery (recoverLaneFromProfile) on T's actual journal: VERIFIED, every send COMPLETED,
+# lane closed. Release registry: EMPTY. Missing interface for production: a release-vouched journal
+# observer with read custody of T's journal, or a Timon-authenticated completion attestation (not in
+# B31). Without one the v2 receipt route is HOLD.
+CF_JOURNAL_OBSERVERS = ()
+ATTESTATION_VERSION = "aios.cf-journal-attestation.v1"
+ATTESTATION_KEYS = ("version store effect operation admission session mission agent bridge_profile_sha256 "
+                    "fence_profile_sha256 timon_commit timon_tree journal_sha256 closed recovery sends").split()
+ATTESTED_SEND_KEYS = ("ordinal", "state", "request_sha256", "response_sha256")
+
+
+def freeze_observers(entries):
+    """Trusted wiring only: (name, Ed25519 public key hex) pairs; names and keys unique."""
+    if type(entries) not in (tuple, list):
+        raise CfDenied("journal observer registry must be a sequence")
+    out = {}
+    for entry in entries:
+        if type(entry) not in (tuple, list) or len(entry) != 2:
+            raise CfDenied("journal observer entry")
+        name, key = entry
+        if type(name) is not str or not SOURCE_ID.fullmatch(name) or type(key) is not str or not HEX64.fullmatch(key):
+            raise CfDenied("journal observer name/key")
+        if name in out or key in out.values():
+            raise CfDenied("duplicate journal observer")
+        out[name] = key
+    return MappingProxyType(out)
+
+
+def verify_journal_attestation(envelope, observers, version):
+    """Verified body of an observer-signed Timon journal attestation, or CfDenied."""
+    if not observers:
+        raise CfDenied("HOLD: no trusted Timon journal observer (release registry EMPTY); B31 offers no "
+                       "Timon-authenticated completion proof")
+    if type(envelope) is not dict or set(envelope) != {"signer", "kind", "body", "signature"}:
+        raise CfDenied("journal attestation envelope shape")
+    if type(envelope["signer"]) is not str or envelope["kind"] != "cf-journal-attestation" or envelope["signer"] not in observers:
+        raise CfDenied("journal attestation signer/kind is not a trusted observer")
+    sig = envelope["signature"]
+    if type(sig) is not str or not re.fullmatch(r"[0-9a-f]{128}", sig):
+        raise CfDenied("journal attestation signature encoding")
+    payload = {"version": version, "kind": "cf-journal-attestation", "signer": envelope["signer"], "body": envelope["body"]}
+    try:
+        encoded = _canonical(payload).encode()
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(observers[envelope["signer"]])).verify(bytes.fromhex(sig), encoded)
+    except (InvalidSignature, TypeError, ValueError) as exc:
+        raise CfDenied("journal attestation signature invalid") from exc
+    body = json.loads(encoded)["body"]
+    _exact(body, ATTESTATION_KEYS, "journal attestation")
+    if body["version"] != ATTESTATION_VERSION or body["closed"] is not True or body["recovery"] != "VERIFIED":
+        raise CfDenied("journal attestation is not a closed, VERIFIED pinned recovery")
+    if type(body["sends"]) is not list or not body["sends"]:
+        raise CfDenied("journal attestation without sends")
+    for x in body["sends"]:
+        _exact(x, ATTESTED_SEND_KEYS, "attested send")
+        if x["state"] != "COMPLETED":
+            raise CfDenied("journal attestation with a send that is not COMPLETED in Timon's journal")
+    return body
+
+
+# Protected-lane receipt (B31 BrokerReceipt + sendSeq; new outcome unknown-unpersisted). Diagnostic only.
+RECEIPT_KEYS_V2 = RECEIPT_KEYS + ["sendSeq"]
+OUTCOMES_V2 = OUTCOMES | {"unknown-unpersisted"}
+
+
+def validate_broker_receipt_v2(receipt):
+    """Exact shape of a B31 protected-lane receipt; never evidence, never a transition."""
+    _exact(receipt, RECEIPT_KEYS_V2, "broker receipt v2")
+    send_seq = receipt["sendSeq"]
+    if send_seq is not None:
+        _int(send_seq, "broker receipt sendSeq")
+    core = {k: receipt[k] for k in RECEIPT_KEYS}
+    if receipt["outcome"] == "unknown-unpersisted":
+        core["outcome"] = "unknown-invalid"  # same field rules as any other post-dispatch UNKNOWN
+        if receipt["upstream"] is not True or receipt["requestSha256"] is None or send_seq is None:
+            raise CfDenied("unknown-unpersisted receipt without an admitted send")
+    validate_broker_receipt(core)
+    if receipt["outcome"] == "completed" and send_seq is None:
+        raise CfDenied("completed protected-lane receipt without its admitted send")
+    return receipt
+
+
+def receipt_state_v2(receipt):
+    """The state a receipt CLAIMS (compared read-only with the anchored record)."""
+    o = receipt["outcome"]
+    if o == "completed":
+        return "COMPLETED"
+    if not receipt["upstream"]:
+        return "STOPPED_NO_SEND" if receipt["sendSeq"] is not None else "NOT_ADMITTED"
+    if EXPLICIT_REFUSALS.get(o) == (receipt["status"], receipt["code"]):
+        return "TERMINAL_REFUSED"
+    return "UNKNOWN"
 
 
 # ---------------------------------------------------------------- native env
