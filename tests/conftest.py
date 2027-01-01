@@ -51,3 +51,4 @@ def _isolate_absorption_artifacts(tmp_path, monkeypatch):
 def pytest_configure(config):
     # B32: the real multi-UID receiver test; scripts/b32_ci_gate.py runs it as root and refuses skips.
     config.addinivalue_line("markers", "b32_multiuid: real separate Linux UIDs (root only; CI gate requires zero skips)")
+    config.addinivalue_line("markers", "integration: requires the installed KiCad CLI; dedicated workflow forbids missing CLI")

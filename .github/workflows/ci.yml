@@ -60,7 +60,15 @@ jobs:
       - name: Run test suite
         env:
           HARNESS_GATEWAY_CLI: ${{ runner.temp }}/harness-gateway/gateway_cli.py
-        run: python -m pytest -q
+        run: python -m pytest -q --strict-markers -rs --junitxml="$RUNNER_TEMP/aios-full-suite.xml"
+      - name: Upload full-suite test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aios-full-suite-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aios-full-suite.xml
+          if-no-files-found: warn
+          retention-days: 7
       - name: B32 real multi-UID receiver gate (root, pinned Timon, zero skips)
         run: sudo env "PATH=$PATH" "B32_TIMON_CHECKOUT=$B32_TIMON_CHECKOUT" "$(command -v python)" scripts/b32_ci_gate.py
       - name: Assert tests leave research artifacts clean
