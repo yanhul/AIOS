@@ -10,9 +10,14 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# The CI entrypoint is invoked directly, like the existing B32 gate.
+sys.path.insert(0, str(ROOT))
+from core.process_env import child_process_environment
+
 SHA40 = re.compile(r"[0-9a-f]{40}")
 MAX_ARCHIVE = 16 * 1024 * 1024
 MAX_MEMBER = 2_000_000
@@ -24,7 +29,8 @@ def digest(raw):
 
 def git(root, *args):
     return subprocess.run(["git", "-C", str(root), *args],
-                          check=True, capture_output=True).stdout
+                          check=True, capture_output=True,
+                          env=child_process_environment()).stdout
 
 
 def verify(root, archive, candidate):
