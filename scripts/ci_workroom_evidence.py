@@ -5,7 +5,11 @@ assertions. This tool does not authenticate GitHub, certify a release, or verify
 the bundle's commit graph. It reads local files and emits Workroom evidence v2.
 The expected artifact SHA256 is also caller-asserted. The supported full-suite
 log format is the pinned pytest step in .github/workflows/ci.yml with a count
-summary before the next GitHub Actions command group. Other formats are refused.
+summary before the next GitHub Actions command group, with the finalized
+artifact upload name and ID in the same log. Other formats are refused.
+Run/attempt/job IDs and expected log digests are caller-supplied provenance,
+not authenticated by this offline converter. Successful explicitly carried
+jobs remain labeled as prior-attempt jobs in the v2 display.
 """
 import argparse
 import hashlib
@@ -17,6 +21,8 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 MAX_XML = 32 * 1024 * 1024
+# OpenDuet WR8 display-only evidence v2 LABEL grammar.
+WR_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()/-]{0,119}")
 
 
 def read_junit(path, expected_sha256):
@@ -88,6 +94,17 @@ def read_reported(log_bytes):
             counts.get("failed", 0) + counts.get("errors", 0))
 
 
+def check_artifact_upload(log_bytes, artifact):
+    lines = [STAMP.sub("", line) for line in log_bytes.decode("utf-8").splitlines()]
+    finalized = []
+    for line in lines:
+        match = re.fullmatch(r"Artifact (aios-full-suite-\S+) has been successfully uploaded! Final size is [0-9]+ bytes\. Artifact ID is ([0-9]+)", line)
+        if match:
+            finalized.append((match[1], int(match[2])))
+    if finalized != [(artifact["name"], artifact["id"])]:
+        raise ValueError("full-suite log artifact upload name/ID mismatch or ambiguity")
+
+
 def hash_file(path):
     digest = hashlib.sha256()
     size = 0
@@ -109,14 +126,17 @@ def convert(manifest, directory):
     attempt = manifest["attempt"]
     run = manifest["run"]
     artifact = manifest["artifact"]
-    if any(type(n) is not int or n <= 0 for n in (attempt, run, artifact["id"])):
+    if any(type(n) is not int or n <= 0 for n in (attempt, run, artifact["id"], artifact["run"], artifact["attempt"])):
         raise ValueError("invalid run/attempt/artifact ID")
-    if artifact["name"] != f"aios-full-suite-{candidate}-{attempt}" or manifest["ciSha"] != candidate:
+    if (artifact["name"] != f"aios-full-suite-{candidate}-{artifact['attempt']}"
+            or manifest["ciSha"] != candidate or artifact["run"] != run
+            or artifact["attempt"] > attempt):
         raise ValueError("artifact/run SHA or attempt mismatch")
     passed, skipped, failed = read_junit(local("junit"), artifact["sha256"])
     bundle_sha, size = hash_file(local("bundle"))
     jobs = []
     seen = set()
+    seen_ids = set()
     reported = None
     for job in manifest["jobs"]:
         name = job["name"]
@@ -125,17 +145,44 @@ def convert(manifest, directory):
         }:
             raise ValueError("invalid or duplicate job")
         seen.add(name)
+        job_id, job_run, job_attempt = job["id"], job["run"], job["attempt"]
+        if (any(type(n) is not int or n <= 0 for n in (job_id, job_run, job_attempt))
+                or job_id in seen_ids or job_run != run or job["headSha"] != candidate
+                or job_attempt > attempt):
+            raise ValueError("invalid or mismatched job provenance")
+        seen_ids.add(job_id)
+        carried = job["carriedForward"]
+        if (type(carried) is not bool or carried != (job_attempt < attempt)
+                or (carried and job["outcome"] != "success")):
+            raise ValueError("prior job must be explicitly carried forward as successful")
+        log_bytes = (directory / job["log"]).read_bytes()
+        names = [STAMP.sub("", line).removeprefix("Complete job name: ")
+                 for line in log_bytes.decode("utf-8").splitlines()
+                 if STAMP.sub("", line).startswith("Complete job name: ")]
+        if names != [name]:
+            raise ValueError("job log name mismatch or ambiguity")
         if name == "full-suite":
-            log_bytes = (directory / job["log"]).read_bytes()
+            if job_attempt != artifact["attempt"]:
+                raise ValueError("full-suite job attempt disagrees with artifact attempt")
             reported = read_reported(log_bytes)
-            digest = hashlib.sha256(log_bytes).hexdigest()
-        else:
-            digest, _ = hash_file(directory / job["log"])
-        jobs.append({"name": name, "outcome": job["outcome"], "logSha256": digest})
+            check_artifact_upload(log_bytes, artifact)
+        digest = hashlib.sha256(log_bytes).hexdigest()
+        if digest != job["logSha256"]:
+            raise ValueError("job log SHA256 mismatch")
+        display_name = f"{name} (carried from attempt {job_attempt})" if carried else name
+        if not WR_LABEL.fullmatch(display_name):
+            raise ValueError("job display name incompatible with Workroom v2")
+        jobs.append({"name": display_name, "outcome": job["outcome"], "logSha256": digest})
+    if len({job["name"] for job in jobs}) != len(jobs):
+        raise ValueError("duplicate display job name")
     if "full-suite" not in seen:
         raise ValueError("full-suite job log is required")
     if reported != (passed, skipped, failed):
         raise ValueError("full-suite log summary disagrees with JUnit counts")
+    scope = (f"GitHub full-suite JUnit artifact {artifact['id']} "
+             f"attempt {artifact['attempt']} of {attempt} (caller metadata)")
+    if not WR_LABEL.fullmatch(scope):
+        raise ValueError("scope incompatible with Workroom v2")
     # Two records of the same run, not independent test execution.
     return {"schema": "workroom.evidence.v2", "handoff": {
         "task": manifest["task"], "repo": manifest["repo"],
@@ -143,7 +190,7 @@ def convert(manifest, directory):
         "bundleSha256": bundle_sha, "bundleBytes": size,
         "reportedPass": reported[0], "reportedSkip": reported[1],
         "checkedPass": passed, "checkedSkip": skipped, "checkedFail": failed,
-        "checkedScope": f"GitHub full-suite JUnit artifact {artifact['id']}",
+        "checkedScope": scope,
     }, "ci": {"repo": manifest["repo"], "sha": candidate, "run": run, "jobs": jobs}}
 
 
