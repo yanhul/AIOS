@@ -80,6 +80,19 @@ jobs:
             exit 1
           fi
           echo "PASS: research/artifacts remained clean after the full test suite"
+      - name: Build and verify model-free reference package evidence
+        run: |
+          python -m scripts.dr_reset_build_bundle --output "$RUNNER_TEMP/aios-reference.zip"
+          python scripts/reference_package_receipt.py --archive "$RUNNER_TEMP/aios-reference.zip" --candidate "$GITHUB_SHA" > "$RUNNER_TEMP/aios-reference-receipt.json"
+      - name: Retain model-free reference package evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aios-reference-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/aios-reference.zip
+            ${{ runner.temp }}/aios-reference-receipt.json
+          if-no-files-found: error
+          retention-days: 7
 
   minimind-key-isolation:
     name: minimind-key-isolation
