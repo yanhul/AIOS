@@ -186,3 +186,61 @@ def test_prior_label_length_includes_suffix(tmp_path, manifest):
                                  logSha256=hashlib.sha256(data).hexdigest()))
     proc = run(tmp_path, manifest)
     assert proc.returncode == 2 and "incompatible with Workroom" in proc.stderr
+
+
+@pytest.mark.parametrize("patch", [
+    {"task": "B39 audit: CI evidence"}, {"task": "B39 kiểm thử"},
+    {"task": "a"*121}, {"repo": "example/repo/extra"}, {"repo": "example repo"},
+])
+def test_incompatible_snapshot_labels_refused(tmp_path, manifest, patch):
+    manifest.update(patch)
+    proc = run(tmp_path, manifest)
+    assert proc.returncode == 2 and not proc.stdout
+
+
+def test_javascript_safe_run_bound(tmp_path, manifest):
+    for value in [9007199254740991, 9007199254740992]:
+        manifest["run"] = manifest["artifact"]["run"] = manifest["jobs"][0]["run"] = value
+        proc = run(tmp_path, manifest)
+        if value == 9007199254740991:
+            assert proc.returncode == 0, proc.stderr
+        else:
+            assert proc.returncode == 2 and not proc.stdout
+
+
+def test_workroom_jobs_bound(tmp_path, manifest):
+    for i in range(2, 32):
+        name = f"test-{i}"
+        data = f"Complete job name: {name}\n".encode()
+        file = f"job-{i}.log"
+        (tmp_path / file).write_bytes(data)
+        manifest["jobs"].append(dict(manifest["jobs"][0], id=i, name=name,
+                                     log=file, logSha256=hashlib.sha256(data).hexdigest()))
+        if i == 30:
+            proc = run(tmp_path, manifest)
+            assert proc.returncode == 0, proc.stderr
+    proc = run(tmp_path, manifest)
+    assert proc.returncode == 2 and not proc.stdout
+
+
+def test_workroom_bundle_count_bound(tmp_path, manifest):
+    for size in [10000000, 10000001]:
+        with (tmp_path / "bundle").open("wb") as stream:
+            stream.truncate(size)
+        proc = run(tmp_path, manifest)
+        if size == 10000000:
+            assert proc.returncode == 0, proc.stderr
+        else:
+            assert proc.returncode == 2 and not proc.stdout
+
+
+def test_workroom_serialized_size_bound(tmp_path, manifest):
+    manifest["repo"] = "a"*33000 + "/repo"
+    proc = run(tmp_path, manifest)
+    assert proc.returncode == 2 and not proc.stdout
+
+
+def test_workroom_maximum_valid_task_label(tmp_path, manifest):
+    manifest["task"] = "a"*120
+    proc = run(tmp_path, manifest)
+    assert proc.returncode == 0, proc.stderr

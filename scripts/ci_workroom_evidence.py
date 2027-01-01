@@ -23,6 +23,11 @@ from xml.etree import ElementTree as ET
 MAX_XML = 32 * 1024 * 1024
 # OpenDuet WR8 display-only evidence v2 LABEL grammar.
 WR_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()/-]{0,119}")
+WR_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+WR_MAX_COUNT = 10_000_000
+WR_MAX_JOBS = 30
+WR_MAX_SNAPSHOT_BYTES = 65_536
+JS_MAX_SAFE_INTEGER = 9_007_199_254_740_991
 
 
 def read_junit(path, expected_sha256):
@@ -119,6 +124,12 @@ def convert(manifest, directory):
     def local(name):
         return directory / manifest[name]
 
+    task, repo, input_jobs = manifest["task"], manifest["repo"], manifest["jobs"]
+    if (not isinstance(task, str) or not WR_LABEL.fullmatch(task)
+            or not isinstance(repo, str) or not WR_REPO.fullmatch(repo)):
+        raise ValueError("task/repo incompatible with Workroom v2")
+    if not isinstance(input_jobs, list) or not 1 <= len(input_jobs) <= WR_MAX_JOBS:
+        raise ValueError("job count incompatible with Workroom v2")
     candidate = manifest["candidate"]
     for name in ("base", "candidate", "tree"):
         if not re.fullmatch(r"[a-f0-9]{40}", manifest[name]):
@@ -128,17 +139,21 @@ def convert(manifest, directory):
     artifact = manifest["artifact"]
     if any(type(n) is not int or n <= 0 for n in (attempt, run, artifact["id"], artifact["run"], artifact["attempt"])):
         raise ValueError("invalid run/attempt/artifact ID")
+    if run > JS_MAX_SAFE_INTEGER:
+        raise ValueError("CI run incompatible with Workroom v2")
     if (artifact["name"] != f"aios-full-suite-{candidate}-{artifact['attempt']}"
             or manifest["ciSha"] != candidate or artifact["run"] != run
             or artifact["attempt"] > attempt):
         raise ValueError("artifact/run SHA or attempt mismatch")
     passed, skipped, failed = read_junit(local("junit"), artifact["sha256"])
     bundle_sha, size = hash_file(local("bundle"))
+    if any(n < 0 or n > WR_MAX_COUNT for n in (size, passed, skipped, failed)):
+        raise ValueError("bundle/test count incompatible with Workroom v2")
     jobs = []
     seen = set()
     seen_ids = set()
     reported = None
-    for job in manifest["jobs"]:
+    for job in input_jobs:
         name = job["name"]
         if not isinstance(name, str) or not name or name in seen or job["outcome"] not in {
             "success", "failure", "cancelled", "skipped", "unknown",
@@ -184,14 +199,18 @@ def convert(manifest, directory):
     if not WR_LABEL.fullmatch(scope):
         raise ValueError("scope incompatible with Workroom v2")
     # Two records of the same run, not independent test execution.
-    return {"schema": "workroom.evidence.v2", "handoff": {
+    result = {"schema": "workroom.evidence.v2", "handoff": {
         "task": manifest["task"], "repo": manifest["repo"],
         "base": manifest["base"], "candidate": candidate, "tree": manifest["tree"],
         "bundleSha256": bundle_sha, "bundleBytes": size,
         "reportedPass": reported[0], "reportedSkip": reported[1],
         "checkedPass": passed, "checkedSkip": skipped, "checkedFail": failed,
         "checkedScope": scope,
-    }, "ci": {"repo": manifest["repo"], "sha": candidate, "run": run, "jobs": jobs}}
+    }, "ci": {"repo": repo, "sha": candidate, "run": run, "jobs": jobs}}
+    # Match importer serialized UTF-8 snapshot limit, including CLI newline.
+    if len((json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")) > WR_MAX_SNAPSHOT_BYTES:
+        raise ValueError("snapshot size incompatible with Workroom v2")
+    return result
 
 
 def main():
