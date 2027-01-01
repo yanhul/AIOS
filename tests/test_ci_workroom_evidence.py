@@ -26,13 +26,22 @@ def manifest(tmp_path):
               "run": 123, "attempt": 1,
               "artifact": {"id": 456, "run": 123, "attempt": 1, "name": "aios-full-suite-"+"b"*40+"-1"},
               "junit": "tests.zip", "bundle": "bundle",
-              "jobs": [{"name": "full-suite", "outcome": "success", "log": "job.log",
+              "jobs": [{"name": "full-suite", "outcome": "failure", "log": "job.log",
                         "id": 1, "run": 123, "attempt": 1, "headSha": "b"*40,
                         "carriedForward": False, "logSha256": hashlib.sha256(FULL_LOG).hexdigest()}]}
     return config
 
 
 XML = b'<testsuites><testsuite tests="3" failures="0" errors="1" skipped="1"><testcase name="a"/><testcase name="b"><skipped/></testcase><testcase name="c"><error/></testcase></testsuite></testsuites>'
+
+
+PASSED_LOG = FULL_LOG.replace(b"1 passed, 1 skipped, 1 error", b"2 passed, 1 skipped")
+PASSED_XML = XML.replace(b'errors="1"', b'errors="0"').replace(b"<error/>", b"")
+
+
+def set_passing_pytest(tmp_path, config):
+    (tmp_path / "job.log").write_bytes(PASSED_LOG)
+    config["jobs"][0]["logSha256"] = hashlib.sha256(PASSED_LOG).hexdigest()
 
 
 def run(tmp_path, config, xml=XML, name="aios-full-suite.xml", bind=True):
@@ -81,7 +90,9 @@ def test_unsupported_workroom_job_outcomes(tmp_path, manifest, outcome):
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled", "skipped", "unknown"])
 def test_workroom_job_outcomes(tmp_path, manifest, outcome):
     manifest["jobs"][0]["outcome"] = outcome
-    assert run(tmp_path, manifest).returncode == 0
+    if outcome == "success":
+        set_passing_pytest(tmp_path, manifest)
+    assert run(tmp_path, manifest, PASSED_XML if outcome == "success" else XML).returncode == 0
 
 
 @pytest.mark.parametrize("log", [
@@ -127,12 +138,13 @@ def test_job_provenance_mismatch(tmp_path, manifest, key, value):
 
 def test_prior_success_explicitly_labeled(tmp_path, manifest):
     manifest["attempt"] = 2
-    manifest["jobs"][0]["carriedForward"] = True
+    manifest["jobs"][0].update(carriedForward=True, outcome="success")
+    set_passing_pytest(tmp_path, manifest)
     other = b"2027-01-01T00:00:00Z Complete job name: other\n"
     (tmp_path / "other.log").write_bytes(other)
     manifest["jobs"].append(dict(manifest["jobs"][0], id=2, name="other", attempt=2, carriedForward=False,
                                  log="other.log", logSha256=hashlib.sha256(other).hexdigest()))
-    proc = run(tmp_path, manifest)
+    proc = run(tmp_path, manifest, PASSED_XML)
     assert proc.returncode == 0, proc.stderr
     result = json.loads(proc.stdout)
     assert result["ci"]["jobs"][0]["name"] == "full-suite (carried from attempt 1)"
@@ -145,9 +157,10 @@ def test_prior_success_explicitly_labeled(tmp_path, manifest):
 @pytest.mark.parametrize("change", [{"carriedForward": False}, {"outcome": "failure"}])
 def test_prior_job_requires_explicit_success(tmp_path, manifest, change):
     manifest["attempt"] = 2
-    manifest["jobs"][0].update(carriedForward=True)
+    manifest["jobs"][0].update(carriedForward=True, outcome="success")
+    set_passing_pytest(tmp_path, manifest)
     manifest["jobs"][0].update(change)
-    assert run(tmp_path, manifest).returncode == 2
+    assert run(tmp_path, manifest, PASSED_XML).returncode == 2
 
 
 def test_full_suite_attempt_must_match_artifact(tmp_path, manifest):
@@ -181,10 +194,11 @@ def test_prior_label_length_includes_suffix(tmp_path, manifest):
     data = f"Complete job name: {name}\n".encode()
     (tmp_path / "extra.log").write_bytes(data)
     manifest["attempt"] = 2
-    manifest["jobs"][0]["carriedForward"] = True
+    manifest["jobs"][0].update(carriedForward=True, outcome="success")
+    set_passing_pytest(tmp_path, manifest)
     manifest["jobs"].append(dict(manifest["jobs"][0], name=name, id=2, log="extra.log",
                                  logSha256=hashlib.sha256(data).hexdigest()))
-    proc = run(tmp_path, manifest)
+    proc = run(tmp_path, manifest, PASSED_XML)
     assert proc.returncode == 2 and "incompatible with Workroom" in proc.stderr
 
 
@@ -244,3 +258,42 @@ def test_workroom_maximum_valid_task_label(tmp_path, manifest):
     manifest["task"] = "a"*120
     proc = run(tmp_path, manifest)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("outcome", ["failure", "cancelled", "skipped", "unknown"])
+def test_non_success_full_suite_preserves_pytest_error_evidence(tmp_path, manifest, outcome):
+    manifest["jobs"][0]["outcome"] = outcome
+    proc = run(tmp_path, manifest)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["handoff"]["checkedFail"] == 1
+    assert result["ci"]["jobs"][0]["outcome"] == outcome
+
+
+def test_successful_full_suite_cannot_report_pytest_errors(tmp_path, manifest):
+    manifest["jobs"][0]["outcome"] = "success"
+    proc = run(tmp_path, manifest)
+    assert proc.returncode == 2 and not proc.stdout
+    assert "full-suite marked success but pytest reports 1 failures/errors" in proc.stderr
+
+
+def test_successful_full_suite_cannot_report_pytest_failures(tmp_path, manifest):
+    manifest["jobs"][0]["outcome"] = "success"
+    failed_log = FULL_LOG.replace(b"1 error in", b"1 failed in")
+    (tmp_path / "job.log").write_bytes(failed_log)
+    manifest["jobs"][0]["logSha256"] = hashlib.sha256(failed_log).hexdigest()
+    failed_xml = XML.replace(b'failures="0" errors="1"', b'failures="1" errors="0"').replace(b"<error/>", b"<failure/>")
+    proc = run(tmp_path, manifest, failed_xml)
+    assert proc.returncode == 2 and not proc.stdout
+    assert "full-suite marked success but pytest reports 1 failures/errors" in proc.stderr
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_zero_pytest_failures_allow_success_or_later_gate_failure(tmp_path, manifest, outcome):
+    manifest["jobs"][0]["outcome"] = outcome
+    set_passing_pytest(tmp_path, manifest)
+    proc = run(tmp_path, manifest, PASSED_XML)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert (result["handoff"]["checkedPass"], result["handoff"]["checkedSkip"], result["handoff"]["checkedFail"]) == (2, 1, 0)
+    assert result["ci"]["jobs"][0]["outcome"] == outcome

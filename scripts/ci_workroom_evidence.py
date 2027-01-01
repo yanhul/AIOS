@@ -153,6 +153,7 @@ def convert(manifest, directory):
     seen = set()
     seen_ids = set()
     reported = None
+    full_suite_outcome = None
     for job in input_jobs:
         name = job["name"]
         if not isinstance(name, str) or not name or name in seen or job["outcome"] not in {
@@ -177,6 +178,7 @@ def convert(manifest, directory):
         if names != [name]:
             raise ValueError("job log name mismatch or ambiguity")
         if name == "full-suite":
+            full_suite_outcome = job["outcome"]
             if job_attempt != artifact["attempt"]:
                 raise ValueError("full-suite job attempt disagrees with artifact attempt")
             reported = read_reported(log_bytes)
@@ -194,6 +196,10 @@ def convert(manifest, directory):
         raise ValueError("full-suite job log is required")
     if reported != (passed, skipped, failed):
         raise ValueError("full-suite log summary disagrees with JUnit counts")
+    # The pinned pytest step does not continue on errors. A later gate may
+    # fail after pytest passes, but a successful job cannot contain pytest failures.
+    if full_suite_outcome == "success" and failed:
+        raise ValueError(f"full-suite marked success but pytest reports {failed} failures/errors")
     scope = (f"GitHub full-suite JUnit artifact {artifact['id']} "
              f"attempt {artifact['attempt']} of {attempt} (caller metadata)")
     if not WR_LABEL.fullmatch(scope):
