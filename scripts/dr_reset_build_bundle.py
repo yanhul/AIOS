@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import tempfile
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -60,7 +61,7 @@ def _verify_imports(relative,data,allowed_modules):
 
 def build(root: Path,output: Path,*,native_staging=False):
     root=Path(root).resolve(strict=True)
-    if output.exists():
+    if output.exists() or output.is_symlink():
         raise ValueError("bundle output must be fresh")
     registry=json.loads(_read(root,"contracts/vnext/ROUTES.json"))
     files=registry["reference_bundle_files"]
@@ -88,15 +89,22 @@ def build(root: Path,output: Path,*,native_staging=False):
     manifest={"classification":"NATIVE_STAGING_ONLY" if native_staging else "MODEL_FREE_REFERENCE_ONLY","production":"HOLD",
               "files":{p:{"sha256":_hash(raw),"bytes":len(raw)} for p,raw in data.items()}}
     data["MANIFEST.json"]=json.dumps(manifest,sort_keys=True,separators=(",",":")).encode()
-    # ZIP's deterministic timestamp and mode avoid archive build-time drift.
-    with zipfile.ZipFile(output,"x",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
-        for p,raw in sorted(data.items()):
-            info=zipfile.ZipInfo(p,(1980,1,1,0,0,0))
-            info.create_system=3
-            info.external_attr=0o100644<<16
-            info.compress_type=zipfile.ZIP_DEFLATED
-            z.writestr(info,raw,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
-    return {"status":"PASS_NATIVE_STAGING_BUNDLE" if native_staging else "PASS_REFERENCE_BUNDLE","production":"HOLD","files":len(files),"sha256":_hash(output.read_bytes())}
+    # Build and hash in a private sibling directory; readers of the final path
+    # must never see a partially written ZIP. Publish atomically without
+    # replacing a file created concurrently by another build.
+    with tempfile.TemporaryDirectory(prefix=".reference-bundle-",dir=output.parent) as work:
+        archive=Path(work)/"archive.zip"
+        # ZIP's deterministic timestamp and mode avoid archive build-time drift.
+        with zipfile.ZipFile(archive,"x",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+            for p,raw in sorted(data.items()):
+                info=zipfile.ZipInfo(p,(1980,1,1,0,0,0))
+                info.create_system=3
+                info.external_attr=0o100644<<16
+                info.compress_type=zipfile.ZIP_DEFLATED
+                z.writestr(info,raw,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
+        checksum=_hash(archive.read_bytes())
+        os.link(archive,output)
+    return {"status":"PASS_NATIVE_STAGING_BUNDLE" if native_staging else "PASS_REFERENCE_BUNDLE","production":"HOLD","files":len(files),"sha256":checksum}
 
 
 if __name__=="__main__":
