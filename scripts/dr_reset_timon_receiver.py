@@ -100,6 +100,34 @@ def fenced_start(cfg,receiver,path,key,body,sub,uids,client):
             raise
 
 
+
+def configured_writer_client(root,operation,*,timon_repo,timon_state,workspace,source_git_dir,plan,prompt,backend_profile=None,profile=None):
+    """Build both the operational receiver and no-inference preflight client.
+
+    The durable receiver store can be on tmpfs; native preparation needs its
+    private home on the actual service/workspace disk without changing the
+    receiver journal or weakening TimonCLI's filesystem check.
+    """
+    hex_digest(operation)
+    if (backend_profile is None)!=(profile is None):raise Denied("native client profile mismatch")
+    if profile is not None:
+        state=Path(timon_state)
+        st=state.lstat()
+        if state.resolve(strict=True)!=state or not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.geteuid() or stat.S_IMODE(st.st_mode)&0o077:
+            raise Denied("native client requires private service state")
+        home=state/("aios-client-"+operation)
+    else:
+        home=state_dir(root)/("timon-"+operation)
+    home.mkdir(mode=0o700)
+    client=PublicWriterCLI(timon_repo,timon_state,workspace,home,git_dir=source_git_dir,plan=plan,prompt=prompt)
+    if profile is not None:
+        client.source_pin=(profile["timon_commit"],profile["timon_tree"])
+        client.backend_profile=backend_profile
+        client.profile_agent=profile["agent"]
+        client.unit=profile["timon_unit"]
+        client.env["TIMON_API"]=profile["timon_api"]
+    return client
+
 def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_state,workspace,source_git_dir,prompt,backend_profile=None):
     path,key,body,sub,plan,uids=retained(cfg,receiver,root,key_path,effect,operation,plan_env)
     if sub.get("manifest")==REPO_PUBLIC_WRITER_CF_MANIFEST:
@@ -117,17 +145,12 @@ def run(cfg,receiver,root,key_path,effect,operation,plan_env,*,timon_repo,timon_
             raise Denied("native backend profile does not bind this operation")
     attempt(path,operation,"PREPARING",create=True) # unique durable attempt, no automatic respawn
     # Trusted operator provisioned paths; child receives only public projection.
-    home=state_dir(root)/("timon-"+operation)
     client=None;mission=None;proc=None;scope_observer=None
     try:
-        home.mkdir(mode=0o700)
-        client=PublicWriterCLI(timon_repo,timon_state,workspace,home,git_dir=source_git_dir,plan=plan,prompt=prompt)
+        client=configured_writer_client(root,operation,timon_repo=timon_repo,timon_state=timon_state,
+            workspace=workspace,source_git_dir=source_git_dir,plan=plan,prompt=prompt,
+            backend_profile=backend_profile,profile=profile)
         if native:
-            client.source_pin=(profile["timon_commit"],profile["timon_tree"])
-            client.backend_profile=backend_profile
-            client.profile_agent=profile["agent"]
-            client.unit=profile["timon_unit"]
-            client.env["TIMON_API"]=profile["timon_api"]
             controller_start(path,operation,require_scope=True)
             scope_observer=ScopeObserver(path,operation,client.state,profile["agent"])
             client.quiescence=scope_observer.wait

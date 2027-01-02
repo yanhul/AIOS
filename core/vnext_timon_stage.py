@@ -8,6 +8,7 @@ from pathlib import Path
 import json
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -256,6 +257,65 @@ def parse_daemon_environment(raw):
     return env
 
 
+def native_cli_path(raw):
+    """Reuse only the exact checked daemon's root-controlled executable path.
+
+    A native receiver must see the same installed tools as its daemon. Never
+    import ambient PATH, accept relative search entries, or use a search path
+    containing a non-root/writable parent or selected executable.
+    """
+    try:
+        if not isinstance(raw,bytes) or not 0<len(raw)<=4096:raise ValueError
+        path=raw.decode("utf-8")
+        entries=path.split(":")
+        if len(entries)>32:raise ValueError
+        def controlled(location,executable=False):
+            # Resolve every symlink hop, not just its final destination.
+            # A root-owned link through a writable alias is also unsafe.
+            if location.anchor!="/":raise ValueError
+            current=Path("/")
+            pending=list(location.parts[1:]);links=0
+            root=current.lstat()
+            if root.st_uid!=0 or not stat.S_ISDIR(root.st_mode) or root.st_mode&0o022:raise ValueError
+            while pending:
+                part=pending.pop(0)
+                if part=="..":
+                    current=current.parent
+                    continue
+                candidate=current/part
+                st=candidate.lstat()
+                if st.st_uid!=0:raise ValueError
+                if stat.S_ISLNK(st.st_mode):
+                    links+=1
+                    if links>40:raise ValueError
+                    target=candidate.readlink()
+                    if target.is_absolute():
+                        if target.anchor!="/":raise ValueError
+                        current=Path("/")
+                        parts=target.parts[1:]
+                    else:parts=target.parts
+                    pending=list(parts)+pending
+                    if len(pending)>512:raise ValueError
+                    continue
+                if executable and not pending:
+                    if not stat.S_ISREG(st.st_mode) or st.st_mode&0o022 or not st.st_mode&0o111:raise ValueError
+                elif not stat.S_ISDIR(st.st_mode) or st.st_mode&0o022:raise ValueError
+                current=candidate
+            if executable and not stat.S_ISREG(current.lstat().st_mode):raise ValueError
+        for entry in entries:
+            directory=Path(entry)
+            if not entry or not directory.is_absolute() or str(directory)!=entry or ".." in directory.parts or directory==Path("/"):
+                raise ValueError
+            controlled(directory)
+        for executable in ("node","opencode","git"):
+            selected=shutil.which(executable,path=path)
+            if not selected:raise ValueError
+            controlled(Path(selected),executable=True)
+        return path
+    except (OSError,ValueError,UnicodeError,RuntimeError) as exc:
+        raise Denied("native executable path missing or mutable") from exc
+
+
 # Derived from the pinned Timon anonymousFreeProcessEnv, missionIdentityEnv
 # and strict OpenCode route. The local Timon token is never forwarded from
 # this one-file native writer to its external provider.
@@ -480,6 +540,9 @@ class TimonCLI:
             expected=self.env["TIMON_API"].encode()
             if env.get(b"TIMON_ORCH_URL")!=expected:
                 raise Denied("native Timon orchestrator URL not explicitly bound")
+            # The authenticated daemon's immutable tools (especially OpenCode)
+            # may not be on the ordinary system PATH used for legacy clients.
+            self.env["PATH"]=native_cli_path(env.get(b"PATH",b""))
         require_approved_workspace(self.workspace,env.get(b"TIMON_STRICT_RETAINING_ROUTE_ROOTS",b"").decode())
         token=self.state/"daemon-token"
         if not token.is_file() or stat.S_IMODE(token.stat().st_mode)!=0o600:

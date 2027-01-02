@@ -286,7 +286,9 @@ def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monk
     token=client.state/"daemon-token";token.write_text("fixture");token.chmod(0o600)
     monkeypatch.setattr(client,"_git",lambda *a,**kw: TIMON_SHA if a[-1]=="HEAD" and a[0]=="rev-parse" else TIMON_TREE)
     monkeypatch.setattr(client,"_manager_pid",lambda:123)
-    proc_env={"TIMON_STRICT_FREE_ONLY":"1","TIMON_MCP_HARD_ALLOWLIST":"1","TIMON_HOME":str(client.state),
+    chosen="/opt/immutable-runtime/bin:/usr/bin"
+    monkeypatch.setattr("core.vnext_timon_stage.native_cli_path",lambda raw: raw.decode() if raw==chosen.encode() else pytest.fail("wrong path source"))
+    proc_env={"PATH":chosen,"TIMON_STRICT_FREE_ONLY":"1","TIMON_MCP_HARD_ALLOWLIST":"1","TIMON_HOME":str(client.state),
         "TIMON_AIOS_PUBLIC_FENCE_PROFILE":str(client.backend_profile),"TIMON_RESOURCE_GUARD_ENABLED":"1",
         "TIMON_STRICT_RETAINING_ROUTE_ROOTS":str(ws.parent),"TIMON_API":client.env["TIMON_API"],"PORT":"33002"}
     if configured is not None:proc_env["TIMON_ORCH_URL"]=configured
@@ -297,7 +299,9 @@ def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monk
     monkeypatch.setattr(client,"_run",lambda *a,**kw:SimpleNamespace(stdout=json.dumps({"strictHostPreflight":{
         "enabled":True,"host":{"fence":"verified","mechanism":"landlock","abi":7,"systemd":"verified"}}}).encode()))
     monkeypatch.setattr(os,"statvfs",lambda _:SimpleNamespace(f_bavail=2**30,f_frsize=2))
-    if configured==client.env["TIMON_API"]:client.preflight()
+    if configured==client.env["TIMON_API"]:
+        client.preflight()
+        assert client.env["PATH"]==chosen
     else:
         with pytest.raises(Denied,match="orchestrator URL"):client.preflight()
 
@@ -393,3 +397,39 @@ def test_daemon_env_exact_unit_names_and_local_bus_only():
     assert len(parse_daemon_environment(old+bus))==13
     for invalid in (b"XDG_RUNTIME_DIR=/tmp\0",b"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\0",b"USER=duplicate\0"):
         with pytest.raises(Denied):parse_daemon_environment(old+invalid)
+
+@pytest.mark.parametrize("fault",[None,"empty_entry","relative","writable_dir","mutable_binary","missing_binary","foreign_owner","symlink_target","writable_alias"])
+def test_native_cli_path_only_root_controlled_tools(tmp_path,monkeypatch,fault):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from core.vnext_timon_stage import native_cli_path
+    directory=tmp_path/"runtime";directory.mkdir(mode=0o755)
+    for name in ("node","opencode","git"):
+        p=directory/name;p.write_text("fixture, not executed");p.chmod(0o555)
+    # Model immutable root-owned ancestors without root or touching system dirs.
+    # Actual runtime directory ownership/modes are separately tested by Linux CI.
+    original=Path.lstat
+    ancestors={tmp_path,*tmp_path.parents}
+    foreign=directory/"opencode"
+    def lstat(p):
+        st=original(p)
+        return SimpleNamespace(st_mode=st.st_mode&~0o022 if p in ancestors else st.st_mode,
+            st_uid=12345 if fault=="foreign_owner" and p==foreign else 0)
+    monkeypatch.setattr(Path,"lstat",lstat)
+    raw=str(directory)
+    if fault=="empty_entry":raw+=":"
+    elif fault=="relative":raw="runtime"
+    elif fault=="writable_dir":directory.chmod(0o777)
+    elif fault=="mutable_binary":foreign.chmod(0o777)
+    elif fault=="missing_binary":foreign.unlink()
+    elif fault in ("symlink_target","writable_alias"):
+        other=tmp_path/"mutable";other.mkdir();other.chmod(0o777)
+        p=other/"opencode"
+        if fault=="writable_alias":p.symlink_to(directory/"node")
+        else:p.write_text("fixture");p.chmod(0o555)
+        foreign.unlink();foreign.symlink_to(p)
+    if fault is None:
+        assert native_cli_path(raw.encode())==raw
+    else:
+        with pytest.raises(Denied,match="native executable path"):
+            native_cli_path(raw.encode())

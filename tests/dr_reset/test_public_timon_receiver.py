@@ -419,3 +419,43 @@ def test_native_completed_scope_with_late_failed_result_is_not_success(tmp_path,
     monkeypatch.setattr(obs,"refresh",lambda:None)
     with pytest.raises(Denied,match="durable result"):
         obs.wait(mid)
+
+@pytest.mark.parametrize("unsafe",[False,True])
+def test_native_writer_client_uses_fresh_private_service_disk_home(tmp_path,monkeypatch,unsafe):
+    from types import SimpleNamespace
+    from scripts import dr_reset_timon_receiver as product
+    root=tmp_path/"journal";root.mkdir(mode=0o700)
+    state=tmp_path/"disk-state";state.mkdir(mode=0o700)
+    workspace=tmp_path/"workspace";workspace.mkdir()
+    if unsafe:state.chmod(0o755)
+    profile={"timon_commit":"a"*40,"timon_tree":"b"*40,"agent":"fixture","timon_unit":"timon-test.service","timon_api":"http://127.0.0.1:33002"}
+    calls=[]
+    def fake(repo,s,w,home,**kwargs):
+        calls.append(home)
+        return SimpleNamespace(home=home,state=s,env={})
+    monkeypatch.setattr(product,"PublicWriterCLI",fake)
+    def build():
+        return product.configured_writer_client(root,"c"*64,timon_repo=tmp_path,
+            timon_state=state,workspace=workspace,source_git_dir=tmp_path,plan={},prompt=b"x",
+            backend_profile=tmp_path/"profile",profile=profile)
+    if unsafe:
+        with pytest.raises(Denied,match="private service state"):build()
+        assert not calls
+    else:
+        client=build()
+        assert client.home==state/("aios-client-"+"c"*64)
+        assert client.home.stat().st_dev==state.stat().st_dev and client.home.stat().st_mode&0o777==0o700
+        assert client.env=={"TIMON_API":profile["timon_api"]}
+        assert not list(root.iterdir())
+        with pytest.raises(FileExistsError):build()
+        assert len(calls)==1
+
+
+def test_actual_daemon_preflight_uses_operational_receiver_factory_not_path_override():
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[2]
+    probe=(root/"scripts/dr_reset_timon_daemon_e2e.py").read_text()
+    receiver=(root/"scripts/dr_reset_timon_receiver.py").read_text()
+    assert "client=configured_writer_client(" in probe and "client=configured_writer_client(" in receiver
+    assert 'client.env["PATH"]=' not in probe.replace('client.env["PATH"]==','')
+    assert 'operational_client_path_and_home' in probe

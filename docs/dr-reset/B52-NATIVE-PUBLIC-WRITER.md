@@ -42,3 +42,29 @@ jobs plus one separately gated manual job, whose branch, event, first attempt,
 false default, read-only permission and unique live invocation are asserted.
 A push, an enabled-by-default flag, or a live call in a reference job fails
 that contract. No reference-job trigger or provider authorization is relaxed.
+
+## B52.2 — one live dispatch, preflight refusal and operational parity
+
+The one authorized manual run at `67ec3ae74076cfc245427d274eb782c53fb88f74`
+([53351173207](https://github.com/yanhul/AIOS/actions/runs/53351173207))
+failed at the trusted CLI `doctor` command, inside preparation, before the
+receiver calls `launch`. The free-route/source metadata was validated;
+no candidate or receipt was produced. Full suite: 2,425 passed / 20 skipped /
+15 subtests; dedicated B32 gate 1 passed, zero skipped. Do not rerun the
+manual workflow based on this failure. Provider billing is not independently
+verified. The native writer remains HOLD.
+
+Source comparison identified two mismatched preparation inputs: the
+successful offline probe overrode the CLI search path with the immutable
+runtime directory while operational receiver preparation retained its generic
+system PATH; the operational receiver home was under its /run journal while
+the actual workspace was on disk. Native preparation now uses the identical
+client factory in both paths: a fresh per-operation private service-disk
+home and the verified daemon's root-controlled executable search path.
+Relative, empty, user-owned, writable and unsafe symlink-hop paths are
+refused. The same-device check, STOP, durable attempt and one-shot launch
+guard remain unchanged. Live exception diagnostics report only bounded
+counts/finite attempt states, never provider data or credentials.
+
+CI on ordinary push runs only no-inference actual preparation using this
+same factory; a new mission requires a separate explicit approval.

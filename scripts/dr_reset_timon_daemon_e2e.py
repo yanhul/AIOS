@@ -62,7 +62,6 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     workspace_parent=private_dir(disk/"approved-workspaces")
     workspace=private_dir(workspace_parent/"public-fixture")
     state=private_dir(disk/"daemon-state")
-    home=private_dir(disk/"operator-home")
     daemon_home=private_dir(disk/"daemon-home")
     release=disk/"timon-release"
     source=Path(timon_source).resolve(strict=True)
@@ -224,21 +223,20 @@ print('EGRESS_DENIED',flush=True)
         actual_pid=int(cmd([*manager,"/usr/bin/systemctl","--user","show",unit,"-p","MainPID","--value"]).stdout.strip())
         if actual_pid<=1 or Path(f"/proc/{actual_pid}").stat().st_uid!=uid or os.readlink(f"/proc/{actual_pid}/ns/net")!=ns_identity:
             raise RuntimeError("daemon not in verified private namespace")
-        packet={"repo":str(release),"state":str(state),"workspace":str(workspace),"home":str(home),
+        packet={"repo":str(release),"state":str(state),"workspace":str(workspace),"receiver_root":str(receiver_root),
             "git_dir":str(source_git),"prompt_hex":prompt.hex(),"plan":plan_envelope["body"],"profile":str(profile),
             "unit":unit,"api":api,"agent":agent,"path":path,"sub":sub}
         worker_code="""
 import json,sqlite3,sys
 from pathlib import Path
 from scripts.dr_reset_timon_backend_support import load_profile
-from core.vnext_timon_writer import PublicWriterCLI
+from scripts.dr_reset_timon_receiver import configured_writer_client
 p=json.load(sys.stdin)
 v=load_profile(p["profile"])
 assert v["agent"]==p["agent"] and v["timon_api"]==p["api"]
-client=PublicWriterCLI(p["repo"],p["state"],p["workspace"],p["home"],git_dir=p["git_dir"],plan=p["plan"],prompt=bytes.fromhex(p["prompt_hex"]))
-client.source_pin=(v["timon_commit"],v["timon_tree"])
-client.backend_profile=Path(p["profile"]);client.profile_agent=p["agent"];client.unit=p["unit"]
-client.env["TIMON_API"]=p["api"];client.env["PATH"]=p["path"]
+client=configured_writer_client(Path(p["receiver_root"]),p["sub"]["operation"],timon_repo=Path(p["repo"]),
+    timon_state=Path(p["state"]),workspace=Path(p["workspace"]),source_git_dir=Path(p["git_dir"]),
+    plan=p["plan"],prompt=bytes.fromhex(p["prompt_hex"]),backend_profile=Path(p["profile"]),profile=v)
 ## prepare calls the actual preflight, exactly once.
 # Actual protected agent creation, but never call spawn or a provider.
 try:
@@ -260,12 +258,13 @@ except Exception as exc:
     except (ValueError,TypeError,AttributeError):
         print("DOCTOR_DIAGNOSTIC unavailable",file=sys.stderr,flush=True)
     raise
+assert client.env["PATH"]==p["path"] and client.home.parent==Path(p["state"])
 ro=(Path(p["state"])/"timon.db").as_uri()+"?mode=ro"
 with sqlite3.connect(ro,uri=True) as db:
     assert db.execute("SELECT count(*) FROM missions").fetchone()[0]==0
 roster=json.loads(client._run([client.cli,"list"]).stdout)
 assert len([a for a in roster if isinstance(a,dict) and a.get("name")==p["agent"]])==1
-print(json.dumps({"protected_agent_created":True,"source_base":base,"mission_rows":0,"preflight":"PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE","manager_pid":client._manager_pid()}))
+print(json.dumps({"protected_agent_created":True,"source_base":base,"mission_rows":0,"preflight":"PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE","manager_pid":client._manager_pid(),"operational_client_path_and_home":True}))
 """
         if network and not live:
             # The same receiver and namespace must read fresh public source and
@@ -290,6 +289,25 @@ try:
         prompt=bytes.fromhex(p["prompt_hex"]),backend_profile=Path(p["profile"]))
 except Exception as exc:
     print("LIVE_EXCEPTION "+json.dumps({"type":type(exc).__name__}),file=sys.stderr,flush=True)
+    # Retain counts and finite states only, never provider payloads, logs,
+    # credentials or raw exception text. UNKNOWN remains non-retryable.
+    try:
+        ro=(Path(p["state"])/"timon.db").as_uri()+"?mode=ro"
+        with sqlite3.connect(ro,uri=True) as db:
+            missions=db.execute("SELECT count(*) FROM missions").fetchone()[0]
+        receiver_db=(Path(p["receiver_root"])/"receiver.sqlite").as_uri()+"?mode=ro"
+        with sqlite3.connect(receiver_db,uri=True) as db:
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            op=p["sub"]["operation"]
+            attempt=db.execute("SELECT state,mission IS NOT NULL FROM public_timon_attempts WHERE operation=?",(op,)).fetchone() if "public_timon_attempts" in tables else None
+            native=db.execute("SELECT count(*) FROM public_timon_backend_attempts WHERE operation=?",(op,)).fetchone()[0] if "public_timon_backend_attempts" in tables else 0
+            receipts=db.execute("SELECT count(*) FROM applied WHERE operation=?",(op,)).fetchone()[0]
+        allowed={"PREPARING","CLI_REQUEST_UNKNOWN","CLI_REQUEST_RETURNED","OBSERVING","UNKNOWN","OBSERVED"}
+        print("LIVE_FAILURE_EVIDENCE "+json.dumps({"mission_rows":missions,"native_attempts":native,"receipts":receipts,
+            "attempt_state":attempt[0] if attempt and attempt[0] in allowed else "ABSENT_OR_UNKNOWN",
+            "mission_bound":bool(attempt and attempt[1]),"retry":False},sort_keys=True),file=sys.stderr,flush=True)
+    except (OSError,sqlite3.Error,ValueError):
+        print("LIVE_FAILURE_EVIDENCE unavailable",file=sys.stderr,flush=True)
     raise
 ro=(Path(p["state"])/"timon.db").as_uri()+"?mode=ro"
 with sqlite3.connect(ro,uri=True) as db:
@@ -303,7 +321,7 @@ print(json.dumps({"result":result,"metadata":evidence,"mission_rows":1},sort_key
             # Only the reviewed, static denial class can supply its reason.
             reason=last[0] if last[0].startswith("core.vnext_authority.Denied:") and len(last[0])<240 else "see worker exit status"
             for diag in worker.stderr.splitlines():
-                if diag.startswith(("DOCTOR_DIAGNOSTIC ","PREPARE_EXCEPTION ","LIVE_METADATA ","LIVE_EXCEPTION ")) and len(diag)<1200:print(diag,flush=True)
+                if diag.startswith(("DOCTOR_DIAGNOSTIC ","PREPARE_EXCEPTION ","LIVE_METADATA ","LIVE_EXCEPTION ","LIVE_FAILURE_EVIDENCE ")) and len(diag)<1200:print(diag,flush=True)
             raise RuntimeError("actual daemon preflight refused: "+reason+"; rc="+str(worker.returncode))
         result=json.loads(worker.stdout.strip())
         if network:
@@ -337,7 +355,7 @@ print(json.dumps({"result":result,"metadata":evidence,"mission_rows":1},sort_key
             for file in output.iterdir():file.chmod(0o444)
             return {**result,"status":"PROPOSAL_OBSERVED_NOT_INDEPENDENTLY_REVIEWED","artifact_sha256":proof["artifact_sha256"],
                    "timon_daemon":"ACTUAL","native_scope":"LOCAL_SCOPE_EMPTY","provider_requests":"COUNT_UNVERIFIED","production":"HOLD","retry":False}
-        if result["mission_rows"]!=0 or result["preflight"]!="PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE" or result["manager_pid"]!=actual_pid:
+        if result.get("operational_client_path_and_home") is not True or result["mission_rows"]!=0 or result["preflight"]!="PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE" or result["manager_pid"]!=actual_pid:
             raise RuntimeError("actual preflight proof missing")
         return {**result,"status":"PASS_ACTUAL_TIMON_PUBLIC_METADATA_PREPARE" if network else "PASS_ACTUAL_TIMON_DAEMON_PREPARE_REFERENCE","timon_daemon":"ACTUAL",
             "provider_requests":0,"timon_result":"NOT_RUN","remote_acceptance":"NOT_RUN",
