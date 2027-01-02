@@ -188,3 +188,13 @@ and verify its version as the non-root receiver in the same private
 namespace. The real doctor exit gate remains mandatory; if it still
 refuses, retain only safe diagnostic categories. No inference request
 or paid credential is enabled or attempted.
+
+B51.3: B51.2 verified the immutable archive checksum, but the non-root
+OpenCode version probe refused before daemon boot. Running the exact
+verified binary locally reproduces exit 1 with an unwritable/nonexistent
+home (EROFS while creating the directory); a private home and private XDG
+directories return 1.19.5, exit 0. The fresh system receiver UID intentionally
+has no writable system home. Provision only a receiver-owned disposable
+HOME/XDG set for this version probe, use an empty authentication config
+and disable auto-update. The actual private network namespace and every
+daemon/doctor/graph gate remain mandatory. No inference is performed.

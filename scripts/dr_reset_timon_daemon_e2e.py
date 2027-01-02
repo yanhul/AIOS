@@ -83,6 +83,7 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     if cmd([node,"--version"]).stdout.strip()!="v22.24.0":
         raise RuntimeError("unexpected Node release")
     opencode=bindir/"opencode";shutil.copyfile(Path(opencode_path).resolve(strict=True),opencode);opencode.chmod(0o555)
+    if sha(opencode)!="7df4e4136301f16589b0f30bf91a61380fca5f8ef22dd36570f5ebe1d4ec802c":raise RuntimeError("OpenCode binary digest mismatch")
     path=str(bindir)+":/usr/local/bin:/usr/bin:/bin"
     shim=lib/"scripts/dr_reset_timon_backend_shim.py"
     plan=base/"daemon-plan.json";plan.write_text(json.dumps(plan_envelope));plan.chmod(0o644)
@@ -138,8 +139,22 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
             if any(r.get("dev")!="lo" or r.get("dst")=="default" for r in routes):
                 raise RuntimeError("private namespace contains non-loopback route")
         manager=[*enter,*manager]
-        version_check=cmd([*manager,str(opencode),"--version"]).stdout.strip()
-        if version_check!="1.19.5":raise RuntimeError("immutable OpenCode CLI version mismatch")
+        # A newly provisioned system UID has no writable /home/<user>.
+        # OpenCode initializes XDG paths even for --version; give the probe
+        # only receiver-owned disposable directories and an empty auth config.
+        version_home=private_dir(disk/"opencode-version-home")
+        version_env={"HOME":str(version_home),"PATH":path,"LANG":"C.UTF-8",
+                     "OPENCODE_DISABLE_AUTOUPDATE":"1","OPENCODE_DISABLE_PROJECT_CONFIG":"1",
+                     "OPENCODE_AUTH_CONTENT":"{}"}
+        for key,suffix in (("XDG_CONFIG_HOME","config"),("XDG_DATA_HOME","data"),
+                           ("XDG_CACHE_HOME","cache"),("XDG_STATE_HOME","state")):
+            version_env[key]=str(private_dir(version_home/suffix))
+        check_version=subprocess.run([*manager,"/usr/bin/env","-i",
+                     *[f"{k}={v}" for k,v in version_env.items()],str(opencode),"--version"],
+                     env=ENV,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=15)
+        version_check=check_version.stdout.strip()
+        if check_version.returncode!=0 or version_check!="1.19.5":
+            raise RuntimeError("immutable OpenCode CLI version refused rc="+str(check_version.returncode))
         # Verify actual kernel non-loopback refusal in this exact namespace.
         net_probe="""
 import errno,socket
