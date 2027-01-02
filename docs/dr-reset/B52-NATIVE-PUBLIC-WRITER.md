@@ -31,3 +31,14 @@ candidate/plan/receipt/decision metadata, not private state or credentials.
 
 This is not general production authority, external acceptance fencing, remote
 cancel proof, independently hosted custody or release approval. Production HOLD.
+
+B52.1: the first metadata qualification reached the real pinned source and
+Orchestra manifest, then correctly refused an empty dependency inventory.
+Provision the existing hash-pinned binary runtime wheel set into a separate
+read-only dependency store and bind its actual inventory; the existing
+nonempty verifier requirement is not changed.
+The original reference-only CI invariant remains exact: the original four
+jobs plus one separately gated manual job, whose branch, event, first attempt,
+false default, read-only permission and unique live invocation are asserted.
+A push, an enabled-by-default flag, or a live call in a reference job fails
+that contract. No reference-job trigger or provider authorization is relaxed.

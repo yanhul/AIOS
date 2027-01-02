@@ -61,12 +61,30 @@ def test_qualification_job_is_reference_only():
     root=Path(__file__).resolve().parents[2]
     y=(root/".github/workflows/ci.yml").read_text()
     import re, yaml
-    jobs=yaml.safe_load(y)["jobs"]
-    assert len(jobs)==4 and "vnext-os-qualification" in jobs
+    workflow=yaml.safe_load(y)
+    jobs=workflow["jobs"]
+    # B52 adds an independently gated manual qualification; the original
+    # reference job remains push-only with no live provider entrypoint.
+    assert set(jobs)=={"full-suite","minimind-key-isolation","minimind-capability-readiness",
+                       "vnext-os-qualification","b52-live-public-writer"}
     assert jobs["vnext-os-qualification"]["if"] == (
         "${{ github.event_name == 'push' && "
         "(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dot/aios-dr-reset') }}"
     )
+    manual=jobs["b52-live-public-writer"]
+    assert manual["if"] == (
+        "${{ github.event_name == 'workflow_dispatch' && "
+        "github.ref == 'refs/heads/dot/aios-dr-reset' && "
+        "github.run_attempt == '1' && inputs.b52_live_public_writer == true }}"
+    )
+    # PyYAML treats the YAML 1.1 bare `on` key as True. GitHub treats it as `on`.
+    triggers=workflow.get("on",workflow.get(True))
+    flag=triggers["workflow_dispatch"]["inputs"]["b52_live_public_writer"]
+    assert flag["type"]=="boolean" and flag["default"] is False
+    assert manual["permissions"]=={"contents":"read"}
+    assert sum("--live-only" in step.get("run", "") for step in manual["steps"])==1
+    assert all("--live-only" not in step.get("run", "")
+               for name,job in jobs.items() if name!="b52-live-public-writer" for step in job["steps"])
     assert all(re.fullmatch(r"[a-f0-9]{40}",s) for s in re.findall(r"uses: [^@]+@([^\s]+)",y))
     assert "persist-credentials: false" in y
     assert "--require-hashes --only-binary=:all:" in y

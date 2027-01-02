@@ -44,7 +44,7 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     if network:
         from scripts.dr_reset_timon_live_net import ci_only,resolve_hosts,pinned_hosts_text,EgressLease
         ci_only()
-        if live and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+        if live and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1" or os.environ.get("GITHUB_REF")!="refs/heads/dot/aios-dr-reset"):
             raise RuntimeError("live requires first manually dispatched CI run")
         addresses=resolve_hosts()
     uid=receiver.pw_uid;gid=receiver.pw_gid;user=receiver.pw_name

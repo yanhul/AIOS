@@ -253,8 +253,9 @@ jobs:
         if: github.ref == 'refs/heads/dot/aios-dr-reset'
         run: |
           set -euo pipefail
-          mkdir -m 755 "$RUNNER_TEMP/b52-empty-deps"
-          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_EVENT_NAME,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT "$(command -v python)" -m scripts.dr_reset_os_e2e --network-only --public-git-dir "$GITHUB_WORKSPACE/.b52-public-source/.git" --orchestra-git-dir "$GITHUB_WORKSPACE/.b52-orchestra/.git" --oracle-deps "$RUNNER_TEMP/b52-empty-deps" --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b52-metadata-reference.json"
+          mkdir -m 755 "$RUNNER_TEMP/b52-oracle-deps"
+          python -m pip install --require-hashes --only-binary=:all: --no-compile --target "$RUNNER_TEMP/b52-oracle-deps" -r contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_EVENT_NAME,GITHUB_RUN_ATTEMPT,GITHUB_REF,RUNNER_ENVIRONMENT "$(command -v python)" -m scripts.dr_reset_os_e2e --network-only --public-git-dir "$GITHUB_WORKSPACE/.b52-public-source/.git" --orchestra-git-dir "$GITHUB_WORKSPACE/.b52-orchestra/.git" --oracle-deps "$RUNNER_TEMP/b52-oracle-deps" --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b52-metadata-reference.json"
       - name: Exercise actual loopback SSH measurement with separate UIDs
         run: |
           set -o pipefail
@@ -363,8 +364,9 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git -C .b52-public-source rev-parse HEAD^{tree})" = c5bf0c376eef47bc48eaf1d7e02bda8677534531
           test "$(git -C .b52-orchestra rev-parse HEAD^{tree})" = a023a30dae01b58da8a3f187a2ce7216a11941e0
-          mkdir -m 755 "$RUNNER_TEMP/b52-empty-deps"
-          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_EVENT_NAME,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT "$(command -v python)" -m scripts.dr_reset_os_e2e --live-only --public-git-dir "$GITHUB_WORKSPACE/.b52-public-source/.git" --orchestra-git-dir "$GITHUB_WORKSPACE/.b52-orchestra/.git" --oracle-deps "$RUNNER_TEMP/b52-empty-deps" --live-output "$RUNNER_TEMP/b52-public-result" --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b52-live-summary.json"
+          mkdir -m 755 "$RUNNER_TEMP/b52-oracle-deps"
+          python -m pip install --require-hashes --only-binary=:all: --no-compile --target "$RUNNER_TEMP/b52-oracle-deps" -r contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_EVENT_NAME,GITHUB_RUN_ATTEMPT,GITHUB_REF,RUNNER_ENVIRONMENT "$(command -v python)" -m scripts.dr_reset_os_e2e --live-only --public-git-dir "$GITHUB_WORKSPACE/.b52-public-source/.git" --orchestra-git-dir "$GITHUB_WORKSPACE/.b52-orchestra/.git" --oracle-deps "$RUNNER_TEMP/b52-oracle-deps" --live-output "$RUNNER_TEMP/b52-public-result" --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b52-live-summary.json"
       - name: Retain public proposal and independent decision only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

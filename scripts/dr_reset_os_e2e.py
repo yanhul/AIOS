@@ -16,6 +16,7 @@ import re
 import signal
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -93,7 +94,7 @@ def main():
     if public_mode:
         from scripts.dr_reset_timon_live_net import ci_only
         ci_only()
-        if args.live_only and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+        if args.live_only and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1" or os.environ.get("GITHUB_REF")!="refs/heads/dot/aios-dr-reset"):
             raise SystemExit("BLOCKED: first manual workflow dispatch required")
     if daemon_mode != bool(args.timon_runtime_source and args.node_binary and args.opencode_binary) or (not daemon_mode and (args.timon_runtime_source or args.node_binary or args.opencode_binary)):
         raise SystemExit("BLOCKED: daemon-only requires exact built runtime and Node binary")
@@ -369,11 +370,16 @@ def main():
                 for path in [orchestra,*orchestra.rglob("*")]:
                     if path.is_symlink():raise RuntimeError("symlink in public Orchestra Git input")
                     path.chmod(0o555 if path.is_dir() else 0o444)
-                deps=base/"oracle-deps";deps.mkdir(mode=0o755)
-                # The selected B13 suite and candidate use stdlib only. Require
-                # explicitly empty deps and pin their actual inventory.
-                if any(args.oracle_deps.iterdir()):raise RuntimeError("B13 oracle dependencies must be empty")
-                deps.chmod(0o555)
+                # The existing verifier intentionally refuses an empty dependency
+                # inventory. Provision the actual hash-pinned CI runtime wheel
+                # set separately and pin its real, immutable file inventory.
+                deps=base/"oracle-deps"
+                shutil.copytree(args.oracle_deps,deps,symlinks=True)
+                for path in [deps,*deps.rglob("*")]:
+                    st=path.lstat()
+                    if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                        raise RuntimeError("unsafe Oracle dependency input")
+                    path.chmod(0o555 if stat.S_ISDIR(st.st_mode) else 0o444)
                 nrunner=manifest(orchestra,deps)
             np_plan={"store":store,"tenant":"public","project":"native-fixture","repo":"yanhul/AIOS",
                 "base_commit":nr_sha,"base_tree":nr_tree,"scope":[{"path":"core/vnext_ipc.py","op":"modify"}],
