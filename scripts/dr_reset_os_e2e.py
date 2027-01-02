@@ -76,9 +76,10 @@ def main():
     ap.add_argument("--timon-native-source",type=Path)
     ap.add_argument("--timon-runtime-source",type=Path)
     ap.add_argument("--node-binary",type=Path)
+    ap.add_argument("--opencode-binary",type=Path)
     args=ap.parse_args()
     native_mode=args.native_only or args.shim_only or args.daemon_only
-    if args.daemon_only != bool(args.timon_runtime_source and args.node_binary) or (not args.daemon_only and (args.timon_runtime_source or args.node_binary)):
+    if args.daemon_only != bool(args.timon_runtime_source and args.node_binary and args.opencode_binary) or (not args.daemon_only and (args.timon_runtime_source or args.node_binary or args.opencode_binary)):
         raise SystemExit("BLOCKED: daemon-only requires exact built runtime and Node binary")
     if native_mode != (args.timon_native_source is not None):
         raise SystemExit("BLOCKED: native-only mode requires its exact source, ordinary reference mode does not")
@@ -394,7 +395,7 @@ def main():
                     receiver_dir=dirs["receiver"],receiver_root=receiver_root,config=config,
                     plan_envelope=sign("owner","repo-review-plan",np_plan),sub=nsub,
                     source_git=nr/".git",prompt=prompt,timon_source=args.timon_runtime_source,
-                    node_path=args.node_binary,role_argv=role_argv,cmd=cmd)
+                    node_path=args.node_binary,opencode_path=args.opencode_binary,role_argv=role_argv,cmd=cmd)
                 nquery=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":neffect,
                     "operation":nop,"receiver_instance":rbody["instance"]})
                 nstat=ok(ask("receiver",{"request":nquery}))

@@ -34,7 +34,7 @@ def run_daemon_probe(**kwargs):
 
 
 def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root,config,
-                     plan_envelope,sub,source_git,prompt,timon_source,node_path,role_argv,cmd):
+                     plan_envelope,sub,source_git,prompt,timon_source,node_path,opencode_path,role_argv,cmd):
     if (os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true"
             or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID",""))
             or Path("/proc/1/comm").read_text().strip()!="systemd"):
@@ -82,6 +82,7 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     node=bindir/"node";shutil.copyfile(node_source,node);node.chmod(0o555)
     if cmd([node,"--version"]).stdout.strip()!="v22.24.0":
         raise RuntimeError("unexpected Node release")
+    opencode=bindir/"opencode";shutil.copyfile(Path(opencode_path).resolve(strict=True),opencode);opencode.chmod(0o555)
     path=str(bindir)+":/usr/local/bin:/usr/bin:/bin"
     shim=lib/"scripts/dr_reset_timon_backend_shim.py"
     plan=base/"daemon-plan.json";plan.write_text(json.dumps(plan_envelope));plan.chmod(0o644)
@@ -137,6 +138,8 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
             if any(r.get("dev")!="lo" or r.get("dst")=="default" for r in routes):
                 raise RuntimeError("private namespace contains non-loopback route")
         manager=[*enter,*manager]
+        version_check=cmd([*manager,str(opencode),"--version"]).stdout.strip()
+        if version_check!="1.19.5":raise RuntimeError("immutable OpenCode CLI version mismatch")
         # Verify actual kernel non-loopback refusal in this exact namespace.
         net_probe="""
 import errno,socket
@@ -192,7 +195,24 @@ client.backend_profile=Path(p["profile"]);client.profile_agent=p["agent"];client
 client.env["TIMON_API"]=p["api"];client.env["PATH"]=p["path"]
 ## prepare calls the actual preflight, exactly once.
 # Actual protected agent creation, but never call spawn or a provider.
-base=client.prepare(p["sub"])
+try:
+    base=client.prepare(p["sub"])
+except Exception:
+    # Diagnostic only: never accept a doctor nonzero exit or bypass preflight.
+    doctor=client._run([client.cli,"doctor","--json"],timeout=45,allow_fail=True)
+    try:
+        report=json.loads(doctor.stdout)
+        known=["no LLM backend installed","required","filesystem fence","sandbox","Docker"]
+        categories=sorted({k for v in report.get("blockers",[]) if isinstance(v,str) for k in known if k.lower() in v.lower()})
+        strict=report.get("strictHostPreflight") or {}
+        host=strict.get("host") or {}
+        safe={"doctor_rc":doctor.returncode,"blocker_count":len(report.get("blockers",[])),"blocker_categories":categories,
+              "strict_enabled":strict.get("enabled") is True,"host_fence":host.get("fence") in ("verified","unavailable","unknown") and host.get("fence"),
+              "systemd":host.get("systemd") in ("verified","unavailable","unknown") and host.get("systemd")}
+        print("DOCTOR_DIAGNOSTIC "+json.dumps(safe),file=sys.stderr,flush=True)
+    except (ValueError,TypeError,AttributeError):
+        print("DOCTOR_DIAGNOSTIC unavailable",file=sys.stderr,flush=True)
+    raise
 ro=(Path(p["state"])/"timon.db").as_uri()+"?mode=ro"
 with sqlite3.connect(ro,uri=True) as db:
     assert db.execute("SELECT count(*) FROM missions").fetchone()[0]==0
@@ -206,13 +226,15 @@ print(json.dumps({"protected_agent_created":True,"source_base":base,"mission_row
             last=worker.stderr.strip().splitlines()[-1:] or [""]
             # Only the reviewed, static denial class can supply its reason.
             reason=last[0] if last[0].startswith("core.vnext_authority.Denied:") and len(last[0])<240 else "see worker exit status"
+            for diag in worker.stderr.splitlines():
+                if diag.startswith("DOCTOR_DIAGNOSTIC ") and len(diag)<800:print(diag,flush=True)
             raise RuntimeError("actual daemon preflight refused: "+reason+"; rc="+str(worker.returncode))
         result=json.loads(worker.stdout.strip())
         if result["mission_rows"]!=0 or result["preflight"]!="PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE" or result["manager_pid"]!=actual_pid:
             raise RuntimeError("actual preflight proof missing")
         return {**result,"status":"PASS_ACTUAL_TIMON_DAEMON_PREPARE_REFERENCE","timon_daemon":"ACTUAL",
             "provider_requests":0,"timon_result":"NOT_RUN","remote_acceptance":"NOT_RUN",
-            "egress_denied":True,"network_namespace":"ACTUAL_PRIVATE_LOOPBACK_ONLY","production":"HOLD"}
+            "egress_denied":True,"network_namespace":"ACTUAL_PRIVATE_LOOPBACK_ONLY","opencode_version":version_check,"opencode_binary_sha256":sha(opencode),"production":"HOLD"}
     finally:
         if started:
             subprocess.run([*manager,"/usr/bin/systemctl","--user","stop",unit],env=ENV,capture_output=True,timeout=20)

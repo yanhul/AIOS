@@ -207,10 +207,28 @@ jobs:
         run: |
           npm ci --include=dev
           npm run build
+      - name: Fetch immutable OpenCode v1.19.5 CLI (no inference)
+        run: |
+          set -euo pipefail
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --max-time 180 \
+            https://github.com/anomalyco/opencode/releases/download/v1.19.5/opencode-linux-x64-baseline.tar.gz \
+            -o "$RUNNER_TEMP/opencode-v1.19.5.tar.gz"
+          echo "17c200fd4b2289954cc01552559f9b6d03ec157b2ddfb5eb54144f491656333d  $RUNNER_TEMP/opencode-v1.19.5.tar.gz" | sha256sum -c
+          python - <<'PY'
+          import os, pathlib, tarfile
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with tarfile.open(root/"opencode-v1.19.5.tar.gz","r:gz") as z:
+              members=[m for m in z.getmembers() if m.name in ("opencode","./opencode")]
+              assert len(members)==1 and members[0].isfile() and 0<members[0].size<500_000_000
+              with z.extractfile(members[0]) as source, (root/"b51-opencode").open("xb") as dest:
+                  import shutil
+                  shutil.copyfileobj(source,dest)
+          (root/"b51-opencode").chmod(0o555)
+          PY
       - name: Exercise actual Timon daemon native-profile preparation (no spawn)
         run: |
           set -o pipefail
-          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e --daemon-only --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" | tee "$RUNNER_TEMP/b51-timon-daemon-reference.json"
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e --daemon-only --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b51-timon-daemon-reference.json"
       - name: Exercise actual loopback SSH measurement with separate UIDs
         run: |
           set -o pipefail

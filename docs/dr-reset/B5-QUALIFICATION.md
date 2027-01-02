@@ -176,3 +176,15 @@ non-loopback routes, and actual refused IPv4/IPv6 TEST-NET connections.
 The daemon PID and preparation client must use that exact namespace.
 The transient override is limited to this disposable CI user's manager
 and removed during cleanup. Any unverified condition refuses startup.
+
+B51.2: the actual B51.1 namespace and daemon startup passed, but the
+existing doctor command returned nonzero. Its source treats missing
+LLM backend as a blocker, and the disposable image had not provisioned
+the exact tested OpenCode binary. Install only the immutable public
+v1.19.5 baseline archive, with the SHA-256 from the upstream GitHub
+release API pinned in CI (17c200fd4b2289954cc01552559f9b6d03ec157b2ddfb5eb54144f491656333d).
+Extract only the regular binary, copy it to the root-owned runtime,
+and verify its version as the non-root receiver in the same private
+namespace. The real doctor exit gate remains mandatory; if it still
+refuses, retain only safe diagnostic categories. No inference request
+or paid credential is enabled or attempted.
