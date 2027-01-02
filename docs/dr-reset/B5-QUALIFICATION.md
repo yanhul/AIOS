@@ -95,3 +95,25 @@ writes production state or contacts a provider. The separate native
 launcher, durable Timon result/cancellation, independently administered
 custody and host deployment gates remain HOLD. It refuses execution on
 the ordinary developer host and uses only the disposable CI runner.
+
+## B49 — actual K/W grant to the pinned native C launcher
+
+The disposable OS gate uses a distinct, owner-signed public-writer fixture
+with a real local Git base, exact graph contract, separate role keys and
+authenticated broker handoff. A test-only receiver accepts the actual
+native grant from K/W over the existing peer-UID socket and receives two
+distinct-owner kernel lock descriptors with SCM_RIGHTS. It compiles the
+pinned Timon C launcher and invokes one harmless static executable with
+sealed policy bytes and the exact deadline. The harmless executable checks
+that the three authority/policy descriptors and control environment are
+absent and no-new-privileges is set. Wrong peer, downgraded route and replay
+remain denied; the actual W reservation remains, with no receipt, and
+owner STOP is retained.
+
+This links the real admission/descriptor path to the pinned native
+executable, not a production driver. The test driver deliberately does not
+start the Timon daemon, operational shim, a provider or any external model;
+no durable Timon result or remote acceptance/cancellation is claimed.
+The cgroup observer is qualified separately by B48. No real repo content
+is sent or modified. The real provider plus independently administered
+production custody remain HOLD.
