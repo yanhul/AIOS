@@ -62,3 +62,16 @@ The actual CI runs processes directly, not systemd.
   domain adapters, operational rotation/backup/recovery and production
   deployment approval remain HOLD. Retired routes remain blocked. No
   migration of legacy receipts into new authority is permitted.
+
+## B47 — exact merged-main reference qualification
+
+The disposable Linux/SSH reference job previously ran only on pushes to
+`dot/aios-dr-reset`; a push to main silently skipped that evidence even if
+the merged SHA differed from the reviewed candidate. Require the identical
+reference gate for pushes to main as well as the review branch. It still
+refuses pull requests, manual dispatch and every other ref; it stays on
+GitHub-hosted Ubuntu with contents-read permissions and no provider calls,
+and never runs on a shared VPS. Its verdict remains reference-only.
+The registered-domain Product E2E HOLD and main-only F7 attestation scope
+are unchanged. No production qualification or merge is established by this
+workflow change.

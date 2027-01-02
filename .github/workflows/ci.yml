@@ -150,8 +150,10 @@ jobs:
 
   vnext-os-qualification:
     name: vnext-os-qualification (reference only)
-    # Disposable GitHub Linux runner, never an arbitrary PR or shared VPS.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dot/aios-dr-reset'
+    # Disposable GitHub Linux runner on exact trusted branch pushes only.
+    # Qualify the merged main commit itself, not just the preceding review SHA.
+    # Never run for PRs, manual dispatch, another ref, or a shared VPS.
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dot/aios-dr-reset') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
