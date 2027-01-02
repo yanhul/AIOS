@@ -198,3 +198,14 @@ has no writable system home. Provision only a receiver-owned disposable
 HOME/XDG set for this version probe, use an empty authentication config
 and disable auto-update. The actual private network namespace and every
 daemon/doctor/graph gate remain mandatory. No inference is performed.
+
+B51.4: the private version environment now gets through version and the
+actual doctor returns exit 0 with no blockers, but strict daemon host
+evidence is absent. The pinned Timon CLI's isLocalDaemonUrl compares the
+explicit API to its home configuration (otherwise localhost:3000), while
+the fixture selected an ephemeral port only through environment overrides.
+The exact pinned cli-api module reproduced local=false with that missing
+config and local=true only after independently binding the same loopback
+port; wrong port and wrong host are still refused. Provision the exact
+receiver-owned daemon.listen host/port before startup. This aligns the
+actual CLI and daemon, not a relaxation of the strict doctor gate.

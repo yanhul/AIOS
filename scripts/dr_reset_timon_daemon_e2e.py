@@ -93,6 +93,13 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     with socket.socket() as probe:
         probe.bind(("127.0.0.1",0));port=probe.getsockname()[1]
     api=f"http://127.0.0.1:{port}"
+    # The deployed PORT/TIMON_ORCH_URL overrides are not sufficient for
+    # cli-api.isLocalDaemonUrl(): it independently resolves the home
+    # configuration. Pin the same loopback host and port in the real
+    # receiver-owned config, so the actual daemon doctor is authenticated.
+    config_file=state/"timon.config.json"
+    config_file.write_text(json.dumps({"daemon":{"listen":{"host":"127.0.0.1","port":port}}}))
+    os.chown(config_file,uid,gid);config_file.chmod(0o600)
     profile.write_text(json.dumps({"version":"aios.timon-backend-fence.v1","operation":op,"agent":agent,
         "workspace":str(workspace),"review":sub["review_id"],"effect":sub["effect"],"shim":str(shim),
         "shim_sha256":sha(shim),"receiver_config":str(config),"receiver_state":str(receiver_root),
@@ -212,7 +219,8 @@ client.env["TIMON_API"]=p["api"];client.env["PATH"]=p["path"]
 # Actual protected agent creation, but never call spawn or a provider.
 try:
     base=client.prepare(p["sub"])
-except Exception:
+except Exception as exc:
+    print("PREPARE_EXCEPTION "+json.dumps({"type":type(exc).__name__}),file=sys.stderr,flush=True)
     # Diagnostic only: never accept a doctor nonzero exit or bypass preflight.
     doctor=client._run([client.cli,"doctor","--json"],timeout=45,allow_fail=True)
     try:
@@ -242,7 +250,7 @@ print(json.dumps({"protected_agent_created":True,"source_base":base,"mission_row
             # Only the reviewed, static denial class can supply its reason.
             reason=last[0] if last[0].startswith("core.vnext_authority.Denied:") and len(last[0])<240 else "see worker exit status"
             for diag in worker.stderr.splitlines():
-                if diag.startswith("DOCTOR_DIAGNOSTIC ") and len(diag)<800:print(diag,flush=True)
+                if (diag.startswith("DOCTOR_DIAGNOSTIC ") or diag.startswith("PREPARE_EXCEPTION ")) and len(diag)<800:print(diag,flush=True)
             raise RuntimeError("actual daemon preflight refused: "+reason+"; rc="+str(worker.returncode))
         result=json.loads(worker.stdout.strip())
         if result["mission_rows"]!=0 or result["preflight"]!="PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE" or result["manager_pid"]!=actual_pid:
