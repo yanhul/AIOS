@@ -15,8 +15,12 @@ kernel status query. Stop intent fences future starts even if the kernel is
 unavailable. Only the actual anchored STOPPED_LOCAL reply confirms a local
 graph fence. Provider cancellation always NOT_CONFIRMED; a lost reply, busy
 lock, wrong UID, missing store or malformed response must never mean stopped.
-A repeated explicit STOP is an idempotent kernel stop request, not a retry of a
-provider effect. No task generation, worker permit creation, provider launch,
+An authenticated STOP received by a running bridge reaches the independent
+witness before the bridge opens its local lock. If local lock or state access
+fails, the bridge returns UNKNOWN without claiming a local fence. This does
+not certify a bridge that cannot start; the separate owner witness command
+remains available. A repeated explicit STOP is an idempotent kernel stop
+request, not a retry of a provider effect. No task generation, worker permit creation, provider launch,
 external scheduler or model call is granted by this bridge.
 
 This is a local reference control lane. The disposable CI graph still runs

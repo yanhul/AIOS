@@ -158,15 +158,19 @@ class TaskControl:
         op = message["operation"]
         if uid != self.binding["caller_uid"] or message["schema"] != SCHEMA or message["task"] != self.binding["task"] or type(op) is not str or op not in OPERATIONS:
             raise Denied("unbound task request")
-        fd = self._open_lock()
+        # Authenticated owner STOP records its negative at W independently
+        # of the local lock/state, including a damaged or missing lock.
+        # The existing OpenDuet reply remains UNKNOWN until local ACK.
+        witnessed=False
+        if op=="stop":
+            try:stop_witness(self.cfg,self.binding["envelopes"]["stop"],send=request);witnessed=True
+            except (OSError,IPCError,ValueError,TypeError,KeyError):pass
         try:
-            # Authenticated owner STOP records its negative at W even while
-            # another request holds the bridge lock or the kernel is offline.
-            # The existing OpenDuet reply remains UNKNOWN until local ACK.
-            witnessed=False
-            if op=="stop":
-                try:stop_witness(self.cfg,self.binding["envelopes"]["stop"],send=request);witnessed=True
-                except (OSError,IPCError,ValueError,TypeError,KeyError):pass
+            fd = self._open_lock()
+        except (OSError,ValueError,TypeError,KeyError):
+            if op=="stop":return self.result(op,"UNKNOWN")
+            raise
+        try:
             # Non-blocking interprocess lock prevents unbounded queues.
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -207,6 +211,11 @@ class TaskControl:
                 return self.result(op, "OK", value)
             except (OSError, IPCError, ValueError, TypeError, KeyError):
                 return self.result(op, "UNKNOWN")
+        except (OSError, IPCError, ValueError, TypeError, KeyError):
+            # Local state/readback failure must never imply a local STOP ACK.
+            # Other operations keep their original fail-closed behavior.
+            if op=="stop":return self.result(op,"UNKNOWN")
+            raise
         finally:
             os.close(fd)
 
