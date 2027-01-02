@@ -21,6 +21,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 MAX_XML = 32 * 1024 * 1024
+MAX_LOG_BYTES = 32 * 1024 * 1024
 # OpenDuet WR8 display-only evidence v2 LABEL grammar.
 WR_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()/-]{0,119}")
 WR_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -171,7 +172,11 @@ def convert(manifest, directory):
         if (type(carried) is not bool or carried != (job_attempt < attempt)
                 or (carried and job["outcome"] != "success")):
             raise ValueError("prior job must be explicitly carried forward as successful")
-        log_bytes = (directory / job["log"]).read_bytes()
+        # Retain exact log bytes. Oversize logs are refused, never truncated.
+        with (directory / job["log"]).open("rb") as stream:
+            log_bytes = stream.read(MAX_LOG_BYTES + 1)
+        if len(log_bytes) > MAX_LOG_BYTES:
+            raise ValueError("job log exceeds size limit")
         names = [STAMP.sub("", line).removeprefix("Complete job name: ")
                  for line in log_bytes.decode("utf-8").splitlines()
                  if STAMP.sub("", line).startswith("Complete job name: ")]
