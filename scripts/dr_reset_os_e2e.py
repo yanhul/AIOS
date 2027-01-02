@@ -73,13 +73,29 @@ def main():
     modes.add_argument("--native-only",action="store_true")
     modes.add_argument("--shim-only",action="store_true")
     modes.add_argument("--daemon-only",action="store_true")
+    modes.add_argument("--live-only",action="store_true")
+    modes.add_argument("--network-only",action="store_true")
+    ap.add_argument("--public-git-dir",type=Path)
+    ap.add_argument("--orchestra-git-dir",type=Path)
+    ap.add_argument("--oracle-deps",type=Path)
+    ap.add_argument("--live-output",type=Path)
     ap.add_argument("--timon-native-source",type=Path)
     ap.add_argument("--timon-runtime-source",type=Path)
     ap.add_argument("--node-binary",type=Path)
     ap.add_argument("--opencode-binary",type=Path)
     args=ap.parse_args()
-    native_mode=args.native_only or args.shim_only or args.daemon_only
-    if args.daemon_only != bool(args.timon_runtime_source and args.node_binary and args.opencode_binary) or (not args.daemon_only and (args.timon_runtime_source or args.node_binary or args.opencode_binary)):
+    public_mode=args.live_only or args.network_only
+    daemon_mode=args.daemon_only or public_mode
+    native_mode=args.native_only or args.shim_only or daemon_mode
+    live_inputs=(args.public_git_dir,args.orchestra_git_dir,args.oracle_deps)
+    if (public_mode and not all(live_inputs)) or (not public_mode and any(live_inputs)) or (args.live_only != (args.live_output is not None)):
+        raise SystemExit("BLOCKED: exact public source, independent runner and output required for live only")
+    if public_mode:
+        from scripts.dr_reset_timon_live_net import ci_only
+        ci_only()
+        if args.live_only and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+            raise SystemExit("BLOCKED: first manual workflow dispatch required")
+    if daemon_mode != bool(args.timon_runtime_source and args.node_binary and args.opencode_binary) or (not daemon_mode and (args.timon_runtime_source or args.node_binary or args.opencode_binary)):
         raise SystemExit("BLOCKED: daemon-only requires exact built runtime and Node binary")
     if native_mode != (args.timon_native_source is not None):
         raise SystemExit("BLOCKED: native-only mode requires its exact source, ordinary reference mode does not")
@@ -217,7 +233,7 @@ def main():
             d=base/(role+"-socket");d.mkdir()
             os.chown(d,users[role].pw_uid,gid);d.chmod(0o2750)
             sockets[role]=d/"service.sock"
-        build(ROOT,base/"reference.zip",native_staging=args.shim_only or args.daemon_only)
+        build(ROOT,base/"reference.zip",native_staging=args.shim_only or daemon_mode)
         lib.mkdir()
         with zipfile.ZipFile(base/"reference.zip") as z:z.extractall(lib)
         for p in lib.rglob("*"):p.chmod(0o755 if p.is_dir() else 0o644)
@@ -333,18 +349,45 @@ def main():
             nr_tree=cmd(["git","-C",nr,"rev-parse","HEAD^{tree}"]).stdout.strip()
             nrunner={"orchestra_commit":ORCHESTRA_COMMIT,"orchestra_tree":ORCHESTRA_TREE,"oracle_sha256":ORACLE_DIGEST,
                 "dependency_inventory_sha256":"a"*64,"adapter_sha256":"b"*64,"python_sha256":"c"*64}
+            if public_mode:
+                from scripts.dr_reset_timon_live_guard import BASE,TREE,SOURCE_PATH,SOURCE_SHA
+                from core.vnext_git_capture import Capture
+                from scripts.dr_reset_repo_verify import manifest
+                # Root makes an immutable copy of public Git objects; no
+                # credentials, worktree, or Git backing store enters the model workspace.
+                public=base/"public-pinned.git"
+                shutil.copytree(args.public_git_dir,public,symlinks=True)
+                for path in [public,*public.rglob("*")]:
+                    if path.is_symlink():raise RuntimeError("symlink in public Git input")
+                    path.chmod(0o555 if path.is_dir() else 0o444)
+                reader=Capture(public);nr_tree,_=reader.commit(BASE);nr_sha=BASE
+                fact=reader.inventory(nr_tree)[SOURCE_PATH]
+                if nr_tree!=TREE or fact["sha256"]!=SOURCE_SHA or reader.object(fact["blob"],"blob")!=before:
+                    raise RuntimeError("historic public source differs from exact B13 input")
+                orchestra=base/"oracle-pinned.git"
+                shutil.copytree(args.orchestra_git_dir,orchestra,symlinks=True)
+                for path in [orchestra,*orchestra.rglob("*")]:
+                    if path.is_symlink():raise RuntimeError("symlink in public Orchestra Git input")
+                    path.chmod(0o555 if path.is_dir() else 0o444)
+                deps=base/"oracle-deps";deps.mkdir(mode=0o755)
+                # The selected B13 suite and candidate use stdlib only. Require
+                # explicitly empty deps and pin their actual inventory.
+                if any(args.oracle_deps.iterdir()):raise RuntimeError("B13 oracle dependencies must be empty")
+                deps.chmod(0o555)
+                nrunner=manifest(orchestra,deps)
             np_plan={"store":store,"tenant":"public","project":"native-fixture","repo":"yanhul/AIOS",
                 "base_commit":nr_sha,"base_tree":nr_tree,"scope":[{"path":"core/vnext_ipc.py","op":"modify"}],
-                "max_changed_bytes":131072,"oracle":"oracle","suite":sha(suite),"runner":digest(nrunner),"expires":now+300,
+                "max_changed_bytes":131072,"oracle":"oracle","suite":sha(suite),"runner":digest(nrunner),"expires":now+(600 if args.live_only else 300),
                 "writer":{"input_sha256":sha(before),"prompt_sha256":sha(prompt),"functions":["recv_frame","send_frame"],
                     "imports":[],"cache_policy":"reproducible-pyc-v1"}}
             nc={**contracts[0],"project":"native-fixture","mission":digest(np_plan),"node":REPO_PUBLIC_WRITER_NODE,
                 "capability":REPO_PUBLIC_WRITER_CAPABILITY,"manifest":REPO_PUBLIC_WRITER_MANIFEST,"policy":REPO_PUBLIC_WRITER_POLICY,
                 "receiver":"receiver","receiver_instance":rbody["instance"],"target":"candidate.py","action":"propose",
-                "source":sha(suite),"proposal_input":sha(before),"oracle_suite":np_plan["suite"],"oracle_runner":np_plan["runner"]}
+                "source":sha(suite),"proposal_input":sha(before),"oracle_suite":np_plan["suite"],"oracle_runner":np_plan["runner"],
+                "expires":now+(540 if args.live_only else 300)}
             ng,nc=public_writer_graph(nc)
-            npermit=dict(id="native-exec-fixture",contract=digest(nc),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
-            native_grant=sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=npermit["id"],permit_digest=digest(npermit),expires=now+270))
+            npermit=dict(id="native-exec-fixture",contract=digest(nc),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+(420 if args.live_only else 280))
+            native_grant=sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=npermit["id"],permit_digest=digest(npermit),expires=now+(400 if args.live_only else 270)))
             cfg=json.loads(config.read_text());cfg["grant"]=[native_grant]
             cfg["public_timon_review"]=digest(np_plan);cfg["public_timon_mode"]="native-backend"
             config.write_text(json.dumps(cfg))
@@ -389,19 +432,66 @@ def main():
             request=sign("receiver","receiver-exec-public-timon",nb)
             no(ask("worker",{"request":request}))
             no(ask("receiver",{"request":sign("receiver","receiver-start-public-timon",nb)}))
-            if args.daemon_only:
+            if daemon_mode:
                 from scripts.dr_reset_timon_daemon_e2e import run_daemon_probe
-                daemon_result=run_daemon_probe(base=base,lib=lib,native=native,receiver=users["receiver"],
-                    receiver_dir=dirs["receiver"],receiver_root=receiver_root,config=config,
-                    plan_envelope=sign("owner","repo-review-plan",np_plan),sub=nsub,
-                    source_git=nr/".git",prompt=prompt,timon_source=args.timon_runtime_source,
-                    node_path=args.node_binary,opencode_path=args.opencode_binary,role_argv=role_argv,cmd=cmd)
-                nquery=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":neffect,
-                    "operation":nop,"receiver_instance":rbody["instance"]})
-                nstat=ok(ask("receiver",{"request":nquery}))
-                assert nstat["reserved"] is False and nstat["state"]=="SUBMITTING" and nstat["receipt"] is None
-                assert ok(operator("owner","graph-stop-witness",sign("owner","mission-graph-stop",
-                    {"store":store,"graph":digest(ng)})))["state"]=="STOPPED_WITNESSED"
+                terminal=False
+                try:
+                    daemon_result=run_daemon_probe(base=base,lib=lib,native=native,receiver=users["receiver"],
+                        receiver_dir=dirs["receiver"],receiver_root=receiver_root,config=config,
+                        plan_envelope=sign("owner","repo-review-plan",np_plan),sub=nsub,
+                        source_git=public if public_mode else nr/".git",prompt=prompt,timon_source=args.timon_runtime_source,
+                        node_path=args.node_binary,opencode_path=args.opencode_binary,role_argv=role_argv,cmd=cmd,
+                        live=args.live_only,network=public_mode,live_output=args.live_output)
+                    nquery=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":neffect,
+                        "operation":nop,"receiver_instance":rbody["instance"]})
+                    nstat=ok(ask("receiver",{"request":nquery}))
+                    if args.live_only:
+                        assert nstat["reserved"] is True and nstat["state"]=="OBSERVED" and nstat["receipt"]==daemon_result["result"]["receipt"]
+                        suite_file=base/"live-suite.json";suite_file.write_bytes(suite);suite_file.chmod(0o444)
+                        candidate=dirs["oracle"]/"candidate.git"
+                        capture_code="""
+import json,sys,hashlib
+from pathlib import Path
+from core.vnext_timon_writer import assemble_public_candidate
+p=json.load(sys.stdin);raw=Path(p["draft"]).read_bytes()
+assert hashlib.sha256(raw).hexdigest()==p["digest"]
+candidate,obs=assemble_public_candidate(Path(p["source"]),Path(p["candidate"]),p["plan"],raw)
+print(json.dumps(obs,sort_keys=True))
+"""
+                        obs=json.loads(run("oracle",capture_code,data=json.dumps({"draft":str(args.live_output/"candidate.py"),"digest":daemon_result["artifact_sha256"],"source":str(public),"candidate":str(candidate),"plan":np_plan})))
+                        observed=ok(ask("oracle",{"request":sign("oracle","repo-review-observation",obs)}))
+                        review_code="""
+import json,sys
+from pathlib import Path
+from scripts.dr_reset_repo_verify import run_review
+p=json.load(sys.stdin);root=Path(p["root"]);root.mkdir(mode=0o700)
+result=run_review(p["plan"],p["obs"],p["proof"],Path(p["candidate"]),Path(p["orchestra"]),Path(p["deps"]),Path(p["suite"]),root)
+print(json.dumps(result,sort_keys=True))
+"""
+                        req={"plan":np_plan,"obs":obs,"proof":observed["proof"],"candidate":str(candidate),"orchestra":str(orchestra),
+                             "deps":str(deps),"suite":str(suite_file),"root":str(dirs["oracle"]/"live-review")}
+                        reviewed=subprocess.run(role_argv("oracle",review_code),input=json.dumps(req),env=ENV,capture_output=True,text=True,timeout=150,check=True)
+                        decision=json.loads(reviewed.stdout.strip())
+                        decision_envelope=sign("oracle","repo-review-decision",decision)
+                        verdict=ok(ask("oracle",{"request":decision_envelope}))
+                        result=ok(ask("oracle",{"request":sign("oracle","repo-writer-finalize",{"effect":neffect,"receipt":nstat["receipt"],"review_proof":verdict["proof"],"result":verdict["verification"]})}))
+                        graph=ok(operator("owner","graph-status",sign("owner","mission-graph-status",{"store":store,"graph":digest(ng)})))
+                        assert result in ("PASS","FAIL") and graph["state"]==("TERMINAL_PASS" if result=="PASS" else "HOLD_FAIL")
+                        terminal=result=="PASS"
+                        for name,value in (("observation.json",obs),("oracle-decision.json",decision_envelope),("graph.json",graph)):
+                            dest=args.live_output/name;dest.write_text(json.dumps(value,sort_keys=True));dest.chmod(0o444)
+                        assert actual_count()==0
+                        print(json.dumps({**daemon_result,"status":"ACTUAL_NATIVE_WRITER_TERMINAL_"+result,"oracle_cases":len(decision["cases"]),
+                            "oracle_verdict":result,"graph_state":graph["state"],"reservation":"RETAINED","receipt":"RETAINED", "production":"HOLD"},sort_keys=True))
+                        if result!="PASS":raise RuntimeError("independent oracle rejected actual proposal")
+                        return
+                    assert nstat["reserved"] is False and nstat["state"]=="SUBMITTING" and nstat["receipt"] is None
+                finally:
+                    if not terminal:
+                        # Includes any UNKNOWN provider or failed oracle path.
+                        # No second send, no fake receipt, durable independent STOP.
+                        assert ok(operator("owner","graph-stop-witness",sign("owner","mission-graph-stop",
+                            {"store":store,"graph":digest(ng)})))["state"]=="STOPPED_WITNESSED"
                 assert actual_count()==0
                 print(json.dumps({**daemon_result,"reservation":"ABSENT","receipt":"ABSENT","stop_retained":True},sort_keys=True))
                 return

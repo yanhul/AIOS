@@ -11,6 +11,10 @@ on:
         description: "Fail the minimind-capability-readiness job unless MiniMind is AVAILABLE"
         type: boolean
         default: false
+      b52_live_public_writer:
+        description: "Run ONE anonymous free public B13 writer mission on review branch (no retry)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -229,6 +233,28 @@ jobs:
         run: |
           set -o pipefail
           sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e --daemon-only --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b51-timon-daemon-reference.json"
+      - name: Checkout exact public B13 historical input
+        if: github.ref == 'refs/heads/dot/aios-dr-reset'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: yanhul/AIOS
+          ref: 2cc0eae16d66544fcd1c65e0a513d0ccd5f647d7
+          path: .b52-public-source
+          persist-credentials: false
+      - name: Checkout exact independent Orchestra evaluator
+        if: github.ref == 'refs/heads/dot/aios-dr-reset'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: simple8x/openduet-dots
+          ref: 777e41dd52edbf01456f7438d4d7dbb56ad7b375
+          path: .b52-orchestra
+          persist-credentials: false
+      - name: Verify restricted HTTPS source and free catalog (no provider inference)
+        if: github.ref == 'refs/heads/dot/aios-dr-reset'
+        run: |
+          set -euo pipefail
+          mkdir -m 755 "$RUNNER_TEMP/b52-empty-deps"
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_EVENT_NAME,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT "$(command -v python)" -m scripts.dr_reset_os_e2e --network-only --public-git-dir "$GITHUB_WORKSPACE/.b52-public-source/.git" --orchestra-git-dir "$GITHUB_WORKSPACE/.b52-orchestra/.git" --oracle-deps "$RUNNER_TEMP/b52-empty-deps" --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b52-metadata-reference.json"
       - name: Exercise actual loopback SSH measurement with separate UIDs
         run: |
           set -o pipefail
@@ -249,5 +275,109 @@ jobs:
             ${{ runner.temp }}/b49-kw-native-reference.json
             ${{ runner.temp }}/b50-shim-native-reference.json
             ${{ runner.temp }}/b51-timon-daemon-reference.json
+            ${{ runner.temp }}/b52-metadata-reference.json
           if-no-files-found: error
+          retention-days: 30
+
+  b52-live-public-writer:
+    name: B52 live public writer (manual staging only)
+    # NEVER inferred from a push, PR, rerun, default branch, or normal CI.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dot/aios-dr-reset' && github.run_attempt == '1' && inputs.b52_live_public_writer == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12.16"
+      - name: Install hash-pinned reference runtime dependencies
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r contracts/vnext/REFERENCE-RUNTIME-DEPENDENCIES.txt
+      - name: Checkout pinned OpenDuet control client
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: simple8x/openduet-dots
+          ref: 423914f569ed56cba0a5195b17d7ae616096c269
+          path: .b26-openduet
+          persist-credentials: false
+      - name: Checkout pinned Timon native launcher source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: simple8x/timon
+          ref: 6df0fe0dcb6abc1497c617242b3acecca6513772
+          path: .b49-timon-native
+          persist-credentials: false
+      - name: Checkout exact public B13 historical input
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: yanhul/AIOS
+          ref: 2cc0eae16d66544fcd1c65e0a513d0ccd5f647d7
+          path: .b52-public-source
+          persist-credentials: false
+      - name: Checkout exact independent Orchestra evaluator
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: simple8x/openduet-dots
+          ref: 777e41dd52edbf01456f7438d4d7dbb56ad7b375
+          path: .b52-orchestra
+          persist-credentials: false
+      - name: Prepare exact Timon daemon dependencies and build (no provider)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22.24.0'
+          cache: npm
+          cache-dependency-path: .b49-timon-native/orchestrator/package-lock.json
+      - name: Build pinned Timon daemon
+        working-directory: .b49-timon-native/orchestrator
+        run: |
+          npm ci --include=dev
+          npm run build
+      - name: Fetch immutable OpenCode v1.19.5 CLI (no inference)
+        run: |
+          set -euo pipefail
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --max-time 180 \
+            https://github.com/anomalyco/opencode/releases/download/v1.19.5/opencode-linux-x64-baseline.tar.gz \
+            -o "$RUNNER_TEMP/opencode-v1.19.5.tar.gz"
+          echo "17c200fd4b2289954cc01552559f9b6d03ec157b2ddfb5eb54144f491656333d  $RUNNER_TEMP/opencode-v1.19.5.tar.gz" | sha256sum -c
+          python - <<'PY'
+          import os, pathlib, tarfile
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          with tarfile.open(root/"opencode-v1.19.5.tar.gz","r:gz") as z:
+              members=[m for m in z.getmembers() if m.name in ("opencode","./opencode")]
+              assert len(members)==1 and members[0].isfile() and 0<members[0].size<500_000_000
+              with z.extractfile(members[0]) as source, (root/"b51-opencode").open("xb") as dest:
+                  import shutil
+                  shutil.copyfileobj(source,dest)
+          (root/"b51-opencode").chmod(0o555)
+          PY
+      - name: One actual native writer mission and independent Oracle
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/dot/aios-dr-reset
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C .b52-public-source rev-parse HEAD^{tree})" = c5bf0c376eef47bc48eaf1d7e02bda8677534531
+          test "$(git -C .b52-orchestra rev-parse HEAD^{tree})" = a023a30dae01b58da8a3f187a2ce7216a11941e0
+          mkdir -m 755 "$RUNNER_TEMP/b52-empty-deps"
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID,GITHUB_EVENT_NAME,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT "$(command -v python)" -m scripts.dr_reset_os_e2e --live-only --public-git-dir "$GITHUB_WORKSPACE/.b52-public-source/.git" --orchestra-git-dir "$GITHUB_WORKSPACE/.b52-orchestra/.git" --oracle-deps "$RUNNER_TEMP/b52-empty-deps" --live-output "$RUNNER_TEMP/b52-public-result" --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" --opencode-binary "$RUNNER_TEMP/b51-opencode" | tee "$RUNNER_TEMP/b52-live-summary.json"
+      - name: Retain public proposal and independent decision only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: b52-public-native-writer-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/b52-live-summary.json
+            ${{ runner.temp }}/b52-public-result/candidate.py
+            ${{ runner.temp }}/b52-public-result/proof.json
+            ${{ runner.temp }}/b52-public-result/plan.json
+            ${{ runner.temp }}/b52-public-result/receipt.json
+            ${{ runner.temp }}/b52-public-result/observation.json
+            ${{ runner.temp }}/b52-public-result/oracle-decision.json
+            ${{ runner.temp }}/b52-public-result/graph.json
+          if-no-files-found: warn
           retention-days: 30

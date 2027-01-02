@@ -34,11 +34,19 @@ def run_daemon_probe(**kwargs):
 
 
 def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root,config,
-                     plan_envelope,sub,source_git,prompt,timon_source,node_path,opencode_path,role_argv,cmd):
+                     plan_envelope,sub,source_git,prompt,timon_source,node_path,opencode_path,role_argv,cmd,live=False,network=False,live_output=None):
     if (os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true"
             or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID",""))
             or Path("/proc/1/comm").read_text().strip()!="systemd"):
         raise RuntimeError("disposable systemd CI required")
+    if live != (live_output is not None) or (live and not network):raise RuntimeError("explicit public live output and isolated network required")
+    lease=None;addresses=None
+    if network:
+        from scripts.dr_reset_timon_live_net import ci_only,resolve_hosts,pinned_hosts_text,EgressLease
+        ci_only()
+        if live and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+            raise RuntimeError("live requires first manually dispatched CI run")
+        addresses=resolve_hosts()
     uid=receiver.pw_uid;gid=receiver.pw_gid;user=receiver.pw_name
     if uid<=0:raise RuntimeError("non-root receiver required")
     op=sub["operation"];agent="aios-fenced-"+op[:24]
@@ -48,6 +56,9 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     def private_dir(p):
         p.mkdir(mode=0o700);os.chown(p,uid,gid);return p
     def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+    if network:
+        hosts=disk/"pinned-hosts";hosts.write_text(pinned_hosts_text(addresses));hosts.chmod(0o444)
+        guard=disk/"live-guard.py";shutil.copyfile(Path(__file__).with_name("dr_reset_timon_live_guard.py"),guard);guard.chmod(0o444)
     workspace_parent=private_dir(disk/"approved-workspaces")
     workspace=private_dir(workspace_parent/"public-fixture")
     state=private_dir(disk/"daemon-state")
@@ -119,7 +130,8 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
         if current not in ("0","") or dropdir.exists():
             raise RuntimeError("fresh private user manager required")
         dropdir.mkdir(mode=0o755)
-        dropin.write_text("[Service]\nPrivateNetwork=yes\n")
+        extra=(f"BindReadOnlyPaths={hosts}:/etc/hosts {node}:/usr/local/bin/node\n" if network else "")
+        dropin.write_text("[Service]\nPrivateNetwork=yes\n"+extra)
         dropin.chmod(0o644);configured=True
         cmd(["systemctl","daemon-reload"])
         cmd(["loginctl","enable-linger",user]);linger=True
@@ -145,6 +157,10 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
             routes=json.loads(cmd([*enter,"/usr/sbin/ip","-j",family,"route","show"]).stdout)
             if any(r.get("dev")!="lo" or r.get("dst")=="default" for r in routes):
                 raise RuntimeError("private namespace contains non-loopback route")
+        if network:
+            # Enter the manager's mount namespace as well, so the receiver
+            # uses the same pinned name resolution and exact Node interpreter.
+            enter=["/usr/bin/nsenter","--net="+str(ns),"--mount="+f"/proc/{mpid}/ns/mnt","--"]
         manager=[*enter,*manager]
         # A newly provisioned system UID has no writable /home/<user>.
         # OpenCode initializes XDG paths even for --version; give the probe
@@ -179,6 +195,14 @@ print('EGRESS_DENIED',flush=True)
             capture_output=True,text=True,timeout=10)
         if check.returncode!=0 or check.stdout.strip()!="EGRESS_DENIED":
             raise RuntimeError("private namespace egress refusal failed: "+check.stderr[-600:])
+        if network:
+            # Before opening the named HTTPS routes, all non-loopback probes
+            # must have failed exactly as in the B51 model-free gate.
+            lease=EgressLease(mpid,addresses).start()
+            check=subprocess.run([*manager,"/usr/bin/python3","-c",net_probe],env=ENV,
+                capture_output=True,text=True,timeout=10)
+            if check.returncode!=0 or check.stdout.strip()!="EGRESS_DENIED":
+                raise RuntimeError("external non-allowlisted address accepted")
         denv={"PATH":path,"HOME":str(daemon_home),"USER":user,"LOGNAME":user,"LANG":"C.UTF-8","PORT":str(port),
             "TIMON_HOME":str(state),"TIMON_API":api,"TIMON_ORCH_URL":api,"TIMON_STRICT_FREE_ONLY":"1",
             "TIMON_MCP_HARD_ALLOWLIST":"1","TIMON_STRICT_RETAINING_ROUTE_ROOTS":str(workspace_parent),
@@ -243,22 +267,86 @@ roster=json.loads(client._run([client.cli,"list"]).stdout)
 assert len([a for a in roster if isinstance(a,dict) and a.get("name")==p["agent"]])==1
 print(json.dumps({"protected_agent_created":True,"source_base":base,"mission_rows":0,"preflight":"PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE","manager_pid":client._manager_pid()}))
 """
+        if network and not live:
+            # The same receiver and namespace must read fresh public source and
+            # price metadata, then perform the existing daemon-only preparation.
+            packet["guard"]=str(guard)
+            worker_code=worker_code.replace("v=load_profile(p[\"profile\"])", "import runpy\nmetadata=runpy.run_path(p['guard'])['preflight']()\nprint('LIVE_METADATA '+json.dumps(metadata,sort_keys=True),file=sys.stderr,flush=True)\nv=load_profile(p[\"profile\"])")
+        if live:
+            packet.update(config=str(config),receiver_root=str(receiver_root),receiver_key=str(receiver_dir/"key"),
+                          plan_envelope=plan_envelope,guard=str(guard))
+            worker_code="""
+import json,runpy,sqlite3,sys,hashlib
+from pathlib import Path
+from core.vnext_service import load_config
+from scripts.dr_reset_timon_receiver import run
+p=json.load(sys.stdin)
+evidence=runpy.run_path(p["guard"])["preflight"]()
+print("LIVE_METADATA "+json.dumps(evidence,sort_keys=True),file=sys.stderr,flush=True)
+try:
+    result=run(load_config(Path(p["config"])),"receiver",Path(p["receiver_root"]),Path(p["receiver_key"]),
+        p["sub"]["effect"],p["sub"]["operation"],p["plan_envelope"],timon_repo=Path(p["repo"]),
+        timon_state=Path(p["state"]),workspace=Path(p["workspace"]),source_git_dir=Path(p["git_dir"]),
+        prompt=bytes.fromhex(p["prompt_hex"]),backend_profile=Path(p["profile"]))
+except Exception as exc:
+    print("LIVE_EXCEPTION "+json.dumps({"type":type(exc).__name__}),file=sys.stderr,flush=True)
+    raise
+ro=(Path(p["state"])/"timon.db").as_uri()+"?mode=ro"
+with sqlite3.connect(ro,uri=True) as db:
+    assert db.execute("SELECT count(*) FROM missions").fetchone()[0]==1
+print(json.dumps({"result":result,"metadata":evidence,"mission_rows":1},sort_keys=True))
+"""
         worker=subprocess.run([*enter,*role_argv("receiver",worker_code)],input=json.dumps(packet),env=ENV,
-            capture_output=True,text=True,timeout=100)
+            capture_output=True,text=True,timeout=360 if live else 100)
         if worker.returncode:
             last=worker.stderr.strip().splitlines()[-1:] or [""]
             # Only the reviewed, static denial class can supply its reason.
             reason=last[0] if last[0].startswith("core.vnext_authority.Denied:") and len(last[0])<240 else "see worker exit status"
             for diag in worker.stderr.splitlines():
-                if (diag.startswith("DOCTOR_DIAGNOSTIC ") or diag.startswith("PREPARE_EXCEPTION ")) and len(diag)<800:print(diag,flush=True)
+                if diag.startswith(("DOCTOR_DIAGNOSTIC ","PREPARE_EXCEPTION ","LIVE_METADATA ","LIVE_EXCEPTION ")) and len(diag)<1200:print(diag,flush=True)
             raise RuntimeError("actual daemon preflight refused: "+reason+"; rc="+str(worker.returncode))
         result=json.loads(worker.stdout.strip())
+        if network:
+            facts=[line for line in worker.stderr.splitlines() if line.startswith("LIVE_METADATA ")]
+            if len(facts)!=1:raise RuntimeError("fresh exact public metadata missing")
+            metadata=json.loads(facts[0].removeprefix("LIVE_METADATA "))
+            if metadata.get("price")!="ZERO_ADVERTISED" or metadata.get("inference")!="NOT_RUN" or metadata.get("source_public_verified") is not True:
+                raise RuntimeError("fresh free catalog or public source proof missing")
+            result["metadata"]=metadata
+        if live:
+            if result["mission_rows"]!=1 or result["result"].get("status")!="PROPOSAL_OBSERVED":raise RuntimeError("actual proposal not observed")
+            # Export only public candidate bytes and signed public proof. Never
+            # copy the receiver DB, key, daemon token, prompt logs or private state.
+            ro=(receiver_root/"receiver.sqlite").as_uri()+"?mode=ro"
+            import sqlite3
+            with sqlite3.connect(ro,uri=True) as db:
+                row=db.execute("SELECT data,proof FROM proposal_artifacts WHERE operation=?",(op,)).fetchone()
+                retained=db.execute("SELECT receipt FROM applied WHERE operation=?",(op,)).fetchone()
+                if row is None or retained is None:raise RuntimeError("actual proposal missing")
+                data,proof=row[0],json.loads(row[1])
+                receipt=json.loads(retained[0])
+            from core.vnext_authority import digest
+            if digest(receipt)!=result["result"]["receipt"] or receipt["body"]["proposal"]!=proof:
+                raise RuntimeError("actual retained receipt mismatch")
+            if hashlib.sha256(data).hexdigest()!=proof["artifact_sha256"] or proof["mission"]!=result["result"]["mission"] or proof.get("local_stop",{}).get("status")!="LOCAL_SCOPE_EMPTY":raise RuntimeError("actual retained proposal mismatch")
+            output=Path(live_output);output.mkdir(mode=0o755)
+            (output/"candidate.py").write_bytes(data)
+            (output/"proof.json").write_text(json.dumps(proof,sort_keys=True))
+            (output/"plan.json").write_text(json.dumps(plan_envelope,sort_keys=True))
+            (output/"receipt.json").write_text(json.dumps(receipt,sort_keys=True))
+            for file in output.iterdir():file.chmod(0o444)
+            return {**result,"status":"PROPOSAL_OBSERVED_NOT_INDEPENDENTLY_REVIEWED","artifact_sha256":proof["artifact_sha256"],
+                   "timon_daemon":"ACTUAL","native_scope":"LOCAL_SCOPE_EMPTY","provider_requests":"COUNT_UNVERIFIED","production":"HOLD","retry":False}
         if result["mission_rows"]!=0 or result["preflight"]!="PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE" or result["manager_pid"]!=actual_pid:
             raise RuntimeError("actual preflight proof missing")
-        return {**result,"status":"PASS_ACTUAL_TIMON_DAEMON_PREPARE_REFERENCE","timon_daemon":"ACTUAL",
+        return {**result,"status":"PASS_ACTUAL_TIMON_PUBLIC_METADATA_PREPARE" if network else "PASS_ACTUAL_TIMON_DAEMON_PREPARE_REFERENCE","timon_daemon":"ACTUAL",
             "provider_requests":0,"timon_result":"NOT_RUN","remote_acceptance":"NOT_RUN",
-            "egress_denied":True,"network_namespace":"ACTUAL_PRIVATE_LOOPBACK_ONLY","opencode_version":version_check,"opencode_binary_sha256":sha(opencode),"production":"HOLD"}
+            "egress_denied":not network,"nonallowlisted_egress_probe_denied":True,"network_namespace":"ACTUAL_PRIVATE_PINNED_IPV4_HTTPS" if network else "ACTUAL_PRIVATE_LOOPBACK_ONLY","opencode_version":version_check,"opencode_binary_sha256":sha(opencode),"production":"HOLD"}
     finally:
+        cleanup_error=None
+        if lease is not None:
+            try:lease.close()
+            except Exception as exc:cleanup_error=exc
         if started:
             subprocess.run([*manager,"/usr/bin/systemctl","--user","stop",unit],env=ENV,capture_output=True,timeout=20)
         if linger:
@@ -268,3 +356,4 @@ print(json.dumps({"protected_agent_created":True,"source_base":base,"mission_row
             subprocess.run(["systemctl","stop",manager_unit],env=ENV,capture_output=True,timeout=15)
             dropin.unlink();dropdir.rmdir()
             subprocess.run(["systemctl","daemon-reload"],env=ENV,capture_output=True,timeout=15)
+        if cleanup_error is not None:raise RuntimeError("live network cleanup unverified") from cleanup_error
