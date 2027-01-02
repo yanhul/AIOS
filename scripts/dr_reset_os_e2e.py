@@ -69,8 +69,11 @@ def verify_systemd_process(uid,properties,status):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--openduet-helper",type=Path,required=True)
-    ap.add_argument("--timon-native-source",type=Path,required=True)
+    ap.add_argument("--native-only",action="store_true")
+    ap.add_argument("--timon-native-source",type=Path)
     args=ap.parse_args()
+    if args.native_only != (args.timon_native_source is not None):
+        raise SystemExit("BLOCKED: native-only mode requires its exact source, ordinary reference mode does not")
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID","")):
         raise SystemExit("BLOCKED: only disposable GitHub Linux CI, never shared VPS")
     if sys.platform!="linux":raise SystemExit("BLOCKED: Linux required")
@@ -275,66 +278,69 @@ def main():
         rp2=dict(id="receiver-local-effect",contract=digest(rc2),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
         grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=rp2["id"],permit_digest=digest(rp2),expires=now+270)))
 
-        # B49: real signed public-writer graph, no provider. The local Git
-        # fixture pins exact bytes; native executable is the reviewed Timon C.
-        from core.vnext_repo_decision import ORCHESTRA_COMMIT,ORCHESTRA_TREE,ORACLE_DIGEST
-        native_source=args.timon_native_source.read_bytes()
-        native_source_sha=hashlib.sha256(native_source).hexdigest()
-        assert native_source_sha=="6aca1c156945f04c8dd7c56c7887567ba62e54c240b1765ed32a88d912eb34fd"
-        native_dir=base/"native-probe";native_dir.mkdir(mode=0o755)
-        native_c=native_dir/"timon-fence.c";native_c.write_bytes(native_source)
-        native=native_dir/"timon-fence"
-        cmd(["/usr/bin/cc","-O2","-Wall","-Wextra","-Werror","-static","-o",native,native_c])
-        native.chmod(0o555)
-        assert cmd([native,"--aios-local-fence-version"]).stdout.strip()=="aios-local-fence/1"
-        benign_c=native_dir/"probe.c";benign=native_dir/"probe"
-        benign_c.write_text(r"""
-#include <errno.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <sys/prctl.h>
-int main(int argc,char **argv) {
-    if (argc != 4) return 1;
-    for (int i=1;i<argc;i++) {
-        errno=0;
-        if (fcntl(atoi(argv[i]),F_GETFD)!=-1 || errno!=EBADF) return 2;
+        assert len(grants)==9
+        if args.native_only:
+            # B49: real signed public-writer graph, no provider. The local Git
+            # fixture pins exact bytes; native executable is the reviewed Timon C.
+            from core.vnext_repo_decision import ORCHESTRA_COMMIT,ORCHESTRA_TREE,ORACLE_DIGEST
+            native_source=args.timon_native_source.read_bytes()
+            native_source_sha=hashlib.sha256(native_source).hexdigest()
+            assert native_source_sha=="6aca1c156945f04c8dd7c56c7887567ba62e54c240b1765ed32a88d912eb34fd"
+            native_dir=base/"native-probe";native_dir.mkdir(mode=0o755)
+            native_c=native_dir/"timon-fence.c";native_c.write_bytes(native_source)
+            native=native_dir/"timon-fence"
+            cmd(["/usr/bin/cc","-O2","-Wall","-Wextra","-Werror","-static","-o",native,native_c])
+            native.chmod(0o555)
+            assert cmd([native,"--aios-local-fence-version"]).stdout.strip()=="aios-local-fence/1"
+            benign_c=native_dir/"probe.c";benign=native_dir/"probe"
+            benign_c.write_text(r"""
+    #include <errno.h>
+    #include <fcntl.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <sys/prctl.h>
+    int main(int argc,char **argv) {
+        if (argc != 4) return 1;
+        for (int i=1;i<argc;i++) {
+            errno=0;
+            if (fcntl(atoi(argv[i]),F_GETFD)!=-1 || errno!=EBADF) return 2;
+        }
+        if (getenv("TIMON_AIOS_LOCAL_FD1") || getenv("TIMON_AIOS_LOCAL_FD2") ||
+            getenv("TIMON_AIOS_LOCAL_DEADLINE")) return 3;
+        if (prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) return 4;
+        puts("ACTUAL_KW_NATIVE_EXEC_NO_AUTHORITY_FDS");
+        return 0;
     }
-    if (getenv("TIMON_AIOS_LOCAL_FD1") || getenv("TIMON_AIOS_LOCAL_FD2") ||
-        getenv("TIMON_AIOS_LOCAL_DEADLINE")) return 3;
-    if (prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) return 4;
-    puts("ACTUAL_KW_NATIVE_EXEC_NO_AUTHORITY_FDS");
-    return 0;
-}
-""")
-        cmd(["/usr/bin/cc","-O2","-Wall","-Wextra","-Werror","-static","-o",benign,benign_c]);benign.chmod(0o555)
-        fixture=ROOT/"tests/dr_reset/fixtures/b13_unicode"
-        before=(fixture/"before.py").read_bytes();prompt=(fixture/"prompt.txt").read_bytes();suite=(fixture/"suite.json").read_bytes()
-        sha=lambda raw:hashlib.sha256(raw).hexdigest()
-        nr=base/"native-plan-repo";nr.mkdir()
-        cmd(["git","-C",nr,"init","-q"]);(nr/"core").mkdir();(nr/"core/vnext_ipc.py").write_bytes(before)
-        cmd(["git","-C",nr,"add","core/vnext_ipc.py"])
-        cmd(["git","-C",nr,"-c","user.name=CI","-c","user.email=ci@example.invalid","commit","-qm","native fixture"])
-        nr_sha=cmd(["git","-C",nr,"rev-parse","HEAD"]).stdout.strip()
-        nr_tree=cmd(["git","-C",nr,"rev-parse","HEAD^{tree}"]).stdout.strip()
-        nrunner={"orchestra_commit":ORCHESTRA_COMMIT,"orchestra_tree":ORCHESTRA_TREE,"oracle_sha256":ORACLE_DIGEST,
-            "dependency_inventory_sha256":"a"*64,"adapter_sha256":"b"*64,"python_sha256":"c"*64}
-        np_plan={"store":store,"tenant":"public","project":"native-fixture","repo":"yanhul/AIOS",
-            "base_commit":nr_sha,"base_tree":nr_tree,"scope":[{"path":"core/vnext_ipc.py","op":"modify"}],
-            "max_changed_bytes":131072,"oracle":"oracle","suite":sha(suite),"runner":digest(nrunner),"expires":now+300,
-            "writer":{"input_sha256":sha(before),"prompt_sha256":sha(prompt),"functions":["recv_frame","send_frame"],
-                "imports":[],"cache_policy":"reproducible-pyc-v1"}}
-        nc={**contracts[0],"project":"native-fixture","mission":digest(np_plan),"node":REPO_PUBLIC_WRITER_NODE,
-            "capability":REPO_PUBLIC_WRITER_CAPABILITY,"manifest":REPO_PUBLIC_WRITER_MANIFEST,"policy":REPO_PUBLIC_WRITER_POLICY,
-            "receiver":"receiver","receiver_instance":rbody["instance"],"target":"candidate.py","action":"propose",
-            "source":sha(suite),"proposal_input":sha(before),"oracle_suite":np_plan["suite"],"oracle_runner":np_plan["runner"]}
-        ng,nc=public_writer_graph(nc)
-        npermit=dict(id="native-exec-fixture",contract=digest(nc),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
-        grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=npermit["id"],permit_digest=digest(npermit),expires=now+270)))
-        assert len(grants)==10
-        cfg=json.loads(config.read_text());cfg["grant"]=grants
-        cfg["public_timon_review"]=digest(np_plan);cfg["public_timon_mode"]="native-backend"
-        config.write_text(json.dumps(cfg))
+    """)
+            cmd(["/usr/bin/cc","-O2","-Wall","-Wextra","-Werror","-static","-o",benign,benign_c]);benign.chmod(0o555)
+            fixture=ROOT/"tests/dr_reset/fixtures/b13_unicode"
+            before=(fixture/"before.py").read_bytes();prompt=(fixture/"prompt.txt").read_bytes();suite=(fixture/"suite.json").read_bytes()
+            sha=lambda raw:hashlib.sha256(raw).hexdigest()
+            nr=base/"native-plan-repo";nr.mkdir()
+            cmd(["git","-C",nr,"init","-q"]);(nr/"core").mkdir();(nr/"core/vnext_ipc.py").write_bytes(before)
+            cmd(["git","-C",nr,"add","core/vnext_ipc.py"])
+            cmd(["git","-C",nr,"-c","user.name=CI","-c","user.email=ci@example.invalid","commit","-qm","native fixture"])
+            nr_sha=cmd(["git","-C",nr,"rev-parse","HEAD"]).stdout.strip()
+            nr_tree=cmd(["git","-C",nr,"rev-parse","HEAD^{tree}"]).stdout.strip()
+            nrunner={"orchestra_commit":ORCHESTRA_COMMIT,"orchestra_tree":ORCHESTRA_TREE,"oracle_sha256":ORACLE_DIGEST,
+                "dependency_inventory_sha256":"a"*64,"adapter_sha256":"b"*64,"python_sha256":"c"*64}
+            np_plan={"store":store,"tenant":"public","project":"native-fixture","repo":"yanhul/AIOS",
+                "base_commit":nr_sha,"base_tree":nr_tree,"scope":[{"path":"core/vnext_ipc.py","op":"modify"}],
+                "max_changed_bytes":131072,"oracle":"oracle","suite":sha(suite),"runner":digest(nrunner),"expires":now+300,
+                "writer":{"input_sha256":sha(before),"prompt_sha256":sha(prompt),"functions":["recv_frame","send_frame"],
+                    "imports":[],"cache_policy":"reproducible-pyc-v1"}}
+            nc={**contracts[0],"project":"native-fixture","mission":digest(np_plan),"node":REPO_PUBLIC_WRITER_NODE,
+                "capability":REPO_PUBLIC_WRITER_CAPABILITY,"manifest":REPO_PUBLIC_WRITER_MANIFEST,"policy":REPO_PUBLIC_WRITER_POLICY,
+                "receiver":"receiver","receiver_instance":rbody["instance"],"target":"candidate.py","action":"propose",
+                "source":sha(suite),"proposal_input":sha(before),"oracle_suite":np_plan["suite"],"oracle_runner":np_plan["runner"]}
+            ng,nc=public_writer_graph(nc)
+            npermit=dict(id="native-exec-fixture",contract=digest(nc),worker="worker",issuer_epoch=1,permit_epoch=1,expires=now+280)
+            native_grant=sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=npermit["id"],permit_digest=digest(npermit),expires=now+270))
+            cfg=json.loads(config.read_text());cfg["grant"]=[native_grant]
+            cfg["public_timon_review"]=digest(np_plan);cfg["public_timon_mode"]="native-backend"
+            config.write_text(json.dumps(cfg))
+        else:
+            cfg=json.loads(config.read_text());cfg["grant"]=grants;config.write_text(json.dumps(cfg))
         run("witness","import sys;from core.vnext_service import witness_init,load_config;witness_init(load_config(sys.argv[1]))",config)
         start("witness");start("kernel")
         checks.append("B20 actual systemd transient units with separate UID, no-new-privileges, zero capabilities and seccomp")
@@ -354,6 +360,74 @@ int main(int argc,char **argv) {
         no(ask("owner",{"op":"receiver-enroll","args":[new_descriptor,new_owner]},"witness"))
         no(ask("receiver",{"op":"checkpoint","args":["issuer","p1","b"*64]},"witness"))
         no(ask("receiver",{"op":"reserve_receiver","args":[store,"c"*64,"receiver",rbody["instance"],"d"*64]},"witness"))
+        if args.native_only:
+            # Three actual OS role UIDs own the native admission. The test
+            # receiver connects to the real kernel and passes its exact SCM_RIGHTS
+            # grant into the pinned Timon native executable. No daemon/provider
+            # or result receipt is fabricated.
+            assert ok(ask("owner",{"request":sign("owner","repo-review-plan",np_plan)}))["authority"]=="NONE"
+            assert ok(operator("owner","graph-plan",sign("owner","mission-graph-plan",ng)))["graph"]==digest(ng)
+            assert ok(product("owner",("mission","bind"),sign("owner","contract",nc)))==digest(nc)
+            neffect=Kernel.effect_id(nc)
+            assert ok(product("worker",("mission","claim"),{"request":sign("worker","claim",{"contract":digest(nc),"effect":neffect}),
+                "permit":sign("issuer","permit",npermit)}))=="CLAIMED"
+            nsub=ok(product("broker",("mission","submit"),sign("broker","submit",{"effect":neffect})))["submission"]
+            nop=nsub["operation"]
+            nhandoff=sign("broker","receiver-handoff",{"effect":neffect,"operation":nop,"submission":digest(nsub)})
+            assert ok(product("broker",("mission","handoff"),nhandoff))["provider_launch"]=="NOT_AUTHORIZED"
+            assert json.loads(run("receiver",rcode,"receiver","accept-handoff",*rargs,"--effect",neffect,"--operation",nop))["status"]=="HANDOFF_RETAINED"
+            nb={"store":store,"effect":neffect,"operation":nop,"receiver_instance":rbody["instance"],"handoff_proof":digest(nhandoff)}
+            request=sign("receiver","receiver-exec-public-timon",nb)
+            no(ask("worker",{"request":request}))
+            no(ask("receiver",{"request":sign("receiver","receiver-start-public-timon",nb)}))
+            # This direct test driver is intentionally NOT the operational shim.
+            # It receives the real grant and verifies its bindings before invoking
+            # the harmless compiled backend. The provider and durable result path
+            # are never opened.
+            native_probe=r"""
+    import fcntl,json,os,stat,sys,time
+    from core.vnext_ipc import connect,send_frame,recv_frame,recv_fence_fds
+    socket_path,kuid,wuid,launcher,backend=sys.argv[1:6]
+    packet=json.load(sys.stdin)
+    with connect(socket_path,int(kuid)) as sock:
+        send_frame(sock,{"request":packet["request"]})
+        reply=recv_frame(sock)
+        assert reply["ok"] is True,reply
+        v=reply["value"]
+        assert v["status"]=="PUBLIC_TIMON_NATIVE_EXEC_FENCED" and v["authority"]=="NATIVE_EXEC_ONLY" and v["remote_acceptance"]=="UNKNOWN"
+        assert v["submission"]==packet["submission"] and type(v["deadline"]) is int and time.time()<v["deadline"]
+        fds=recv_fence_fds(sock,2)
+        infos=list(map(os.fstat,fds))
+        assert len({(i.st_dev,i.st_ino) for i in infos})==2
+        assert all(stat.S_ISREG(i.st_mode) and stat.S_IMODE(i.st_mode)==0o600 and i.st_nlink==1 and i.st_uid==uid
+                   for i,uid in zip(infos,(int(kuid),int(wuid))))
+        mem=os.memfd_create("policy",os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
+        policy=b"timon-fence/1\0unix-sockets\0deny\0ro\0"+os.fsencode(backend)+b"\0"
+        os.write(mem,policy);os.lseek(mem,0,os.SEEK_SET)
+        fcntl.fcntl(mem,fcntl.F_ADD_SEALS,fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
+        env={"PATH":"/usr/bin:/bin","TIMON_AGENT":"aios-fenced-"+v["submission"]["operation"][:24],
+             "TIMON_AIOS_LOCAL_FD1":str(fds[0]),"TIMON_AIOS_LOCAL_FD2":str(fds[1]),"TIMON_AIOS_LOCAL_DEADLINE":str(v["deadline"])}
+        assert not sock.get_inheritable()
+        for fd in (*fds,mem):os.set_inheritable(fd,True)
+        os.execve(launcher,[launcher,"--policy",f"/proc/self/fd/{mem}","--",backend,*map(str,(*fds,mem))],env)
+    """
+            from textwrap import dedent
+            result=run("receiver",dedent(native_probe),sockets["kernel"],users["kernel"].pw_uid,users["witness"].pw_uid,native,benign,
+                data=json.dumps({"request":request,"submission":nsub}))
+            assert result=="ACTUAL_KW_NATIVE_EXEC_NO_AUTHORITY_FDS",result
+            no(ask("receiver",{"request":request}))
+            nquery=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":neffect,"operation":nop,"receiver_instance":rbody["instance"]})
+            nstat=ok(ask("receiver",{"request":nquery}))
+            assert nstat["reserved"] is True and nstat["state"]=="SUBMITTING" and nstat["receipt"] is None and nstat["authority"]=="NONE"
+            assert ok(operator("owner","graph-stop-witness",sign("owner","mission-graph-stop",{"store":store,"graph":digest(ng)})))["state"]=="STOPPED_WITNESSED"
+            no(ask("receiver",{"request":request}))
+            checks.append("B49_ACTUAL_KW_TO_NATIVE_EXEC: actual signed peer-UID K/W grant, distinct-owner SCM_RIGHTS, pinned Timon C static harmless exec, authority descriptors absent in child; replay and wrong peer denied; receipt absent; STOP retained; no daemon/model/provider")
+            native_result={"status":"PASS_ACTUAL_KW_TO_NATIVE_EXEC","source_sha256":native_source_sha,
+                "binary_sha256":sha(native.read_bytes()),"native_child_marker":result,"role_uids":{r:users[r].pw_uid for r in ("kernel","witness","receiver")},
+                "remote_acceptance":"UNKNOWN","provider_requests":0,"timon_daemon":"NOT_RUN","operational_shim":"NOT_RUN","receipt":"ABSENT","production":"HOLD"}
+            assert actual_count()==0
+            print(json.dumps(native_result,sort_keys=True))
+            return
         # Kernel can bind the enrolled identity to a signed graph contract,
         # but enrollment alone does not create an effect/permit/launch.
         graph=ok(operator("owner","graph-plan",sign("owner","mission-graph-plan",rg)))["graph"]
@@ -431,71 +505,6 @@ int main(int argc,char **argv) {
         with sqlite3.connect((receiver_root/"receiver.sqlite").as_uri()+"?mode=ro",uri=True) as db:
             assert db.execute("SELECT operation FROM applied").fetchall()==[(lop,)]
         checks.append("TRANSFERRED_LOCAL_RECEIVER_FENCE: actual two SCM_RIGHTS lock FDs across 9 UIDs, local private receiver committed once, receipt reconciled, STOP/replay denied, no provider launch")
-
-        # Three actual OS role UIDs own the native admission. The test
-        # receiver connects to the real kernel and passes its exact SCM_RIGHTS
-        # grant into the pinned Timon native executable. No daemon/provider
-        # or result receipt is fabricated.
-        assert ok(ask("owner",{"request":sign("owner","repo-review-plan",np_plan)}))["authority"]=="NONE"
-        assert ok(operator("owner","graph-plan",sign("owner","mission-graph-plan",ng)))["graph"]==digest(ng)
-        assert ok(product("owner",("mission","bind"),sign("owner","contract",nc)))==digest(nc)
-        neffect=Kernel.effect_id(nc)
-        assert ok(product("worker",("mission","claim"),{"request":sign("worker","claim",{"contract":digest(nc),"effect":neffect}),
-            "permit":sign("issuer","permit",npermit)}))=="CLAIMED"
-        nsub=ok(product("broker",("mission","submit"),sign("broker","submit",{"effect":neffect})))["submission"]
-        nop=nsub["operation"]
-        nhandoff=sign("broker","receiver-handoff",{"effect":neffect,"operation":nop,"submission":digest(nsub)})
-        assert ok(product("broker",("mission","handoff"),nhandoff))["provider_launch"]=="NOT_AUTHORIZED"
-        assert json.loads(run("receiver",rcode,"receiver","accept-handoff",*rargs,"--effect",neffect,"--operation",nop))["status"]=="HANDOFF_RETAINED"
-        nb={"store":store,"effect":neffect,"operation":nop,"receiver_instance":rbody["instance"],"handoff_proof":digest(nhandoff)}
-        request=sign("receiver","receiver-exec-public-timon",nb)
-        no(ask("worker",{"request":request}))
-        no(ask("receiver",{"request":sign("receiver","receiver-start-public-timon",nb)}))
-        # This direct test driver is intentionally NOT the operational shim.
-        # It receives the real grant and verifies its bindings before invoking
-        # the harmless compiled backend. The provider and durable result path
-        # are never opened.
-        native_probe=r"""
-import fcntl,json,os,stat,sys,time
-from core.vnext_ipc import connect,send_frame,recv_frame,recv_fence_fds
-socket_path,kuid,wuid,launcher,backend=sys.argv[1:6]
-packet=json.load(sys.stdin)
-with connect(socket_path,int(kuid)) as sock:
-    send_frame(sock,{"request":packet["request"]})
-    reply=recv_frame(sock)
-    assert reply["ok"] is True,reply
-    v=reply["value"]
-    assert v["status"]=="PUBLIC_TIMON_NATIVE_EXEC_FENCED" and v["authority"]=="NATIVE_EXEC_ONLY" and v["remote_acceptance"]=="UNKNOWN"
-    assert v["submission"]==packet["submission"] and type(v["deadline"]) is int and time.time()<v["deadline"]
-    fds=recv_fence_fds(sock,2)
-    infos=list(map(os.fstat,fds))
-    assert len({(i.st_dev,i.st_ino) for i in infos})==2
-    assert all(stat.S_ISREG(i.st_mode) and stat.S_IMODE(i.st_mode)==0o600 and i.st_nlink==1 and i.st_uid==uid
-               for i,uid in zip(infos,(int(kuid),int(wuid))))
-    mem=os.memfd_create("policy",os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
-    policy=b"timon-fence/1\0unix-sockets\0deny\0ro\0"+os.fsencode(backend)+b"\0"
-    os.write(mem,policy);os.lseek(mem,0,os.SEEK_SET)
-    fcntl.fcntl(mem,fcntl.F_ADD_SEALS,fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
-    env={"PATH":"/usr/bin:/bin","TIMON_AGENT":"aios-fenced-"+v["submission"]["operation"][:24],
-         "TIMON_AIOS_LOCAL_FD1":str(fds[0]),"TIMON_AIOS_LOCAL_FD2":str(fds[1]),"TIMON_AIOS_LOCAL_DEADLINE":str(v["deadline"])}
-    assert not sock.get_inheritable()
-    for fd in (*fds,mem):os.set_inheritable(fd,True)
-    os.execve(launcher,[launcher,"--policy",f"/proc/self/fd/{mem}","--",backend,*map(str,(*fds,mem))],env)
-"""
-        result=run("receiver",native_probe,sockets["kernel"],users["kernel"].pw_uid,users["witness"].pw_uid,native,benign,
-            data=json.dumps({"request":request,"submission":nsub}))
-        assert result=="ACTUAL_KW_NATIVE_EXEC_NO_AUTHORITY_FDS",result
-        no(ask("receiver",{"request":request}))
-        nquery=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":neffect,"operation":nop,"receiver_instance":rbody["instance"]})
-        nstat=ok(ask("receiver",{"request":nquery}))
-        assert nstat["reserved"] is True and nstat["state"]=="SUBMITTING" and nstat["receipt"] is None and nstat["authority"]=="NONE"
-        assert ok(operator("owner","graph-stop-witness",sign("owner","mission-graph-stop",{"store":store,"graph":digest(ng)})))["state"]=="STOPPED_WITNESSED"
-        no(ask("receiver",{"request":request}))
-        checks.append("B49_ACTUAL_KW_TO_NATIVE_EXEC: actual signed peer-UID K/W grant, distinct-owner SCM_RIGHTS, pinned Timon C static harmless exec, authority descriptors absent in child; replay and wrong peer denied; receipt absent; STOP retained; no daemon/model/provider")
-        native_result={"status":"PASS_ACTUAL_KW_TO_NATIVE_EXEC","source_sha256":native_source_sha,
-            "binary_sha256":sha(native.read_bytes()),"native_child_marker":result,"role_uids":{r:users[r].pw_uid for r in ("kernel","witness","receiver")},
-            "remote_acceptance":"UNKNOWN","provider_requests":0,"timon_daemon":"NOT_RUN","operational_shim":"NOT_RUN","receipt":"ABSENT","production":"HOLD"}
-
 
         # The actual worker cannot read the trusted stores or any other key.
         secrets=[ledger,anchor,*(dirs[r]/"key" for r in ("owner","issuer","broker","oracle","witness","receiver"))]
@@ -786,7 +795,7 @@ with connect(socket_path,int(kuid)) as sock:
         checks.append("restored old ledger refused by independent retained witness head")
         result={"status":"PASS_B5_LINUX_REFERENCE","production":"HOLD","actual_distinct_uids":len(users),
                 "checks":checks,"actual_effects_before_restore":5,"actual_effects_after_restore":0,"actual_graph_effects":len(graph_effects),"actual_graph_stops":1,
-                "external_model_calls":0,"native_exec":native_result,"systemd_unit_starts":starts,"scope":"disposable CI systemd services + isolated local counter + distinct UID signed socket IPC"}
+                "external_model_calls":0,"systemd_unit_starts":starts,"scope":"disposable CI systemd services + isolated local counter + distinct UID signed socket IPC"}
         print(json.dumps(result,sort_keys=True))
     finally:
         for child in bridges:

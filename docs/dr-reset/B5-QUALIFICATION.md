@@ -117,3 +117,10 @@ no durable Timon result or remote acceptance/cancellation is claimed.
 The cgroup observer is qualified separately by B48. No real repo content
 is sent or modified. The real provider plus independently administered
 production custody remain HOLD.
+
+The witness fixture grant limit is nine. B49's first combined run was refused
+before any launch because it appended a tenth grant. B49.1 runs the unchanged
+nine-grant OS reference and a fresh isolated, one-grant native fixture as
+separate bounded invocations. The witness limit and all prior checks stay
+unchanged; fixture stores are never reused and no previously refused attempt
+is retried.
