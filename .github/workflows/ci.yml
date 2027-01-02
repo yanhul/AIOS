@@ -192,6 +192,10 @@ jobs:
         run: |
           set -o pipefail
           sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e --native-only --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" | tee "$RUNNER_TEMP/b49-kw-native-reference.json"
+      - name: Exercise actual operational shim and native cgroup (no provider)
+        run: |
+          set -o pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e --shim-only --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" | tee "$RUNNER_TEMP/b50-shim-native-reference.json"
       - name: Exercise actual loopback SSH measurement with separate UIDs
         run: |
           set -o pipefail
@@ -210,5 +214,6 @@ jobs:
             ${{ runner.temp }}/b25-ssh-reference.json
             ${{ runner.temp }}/b48-native-scope-reference.json
             ${{ runner.temp }}/b49-kw-native-reference.json
+            ${{ runner.temp }}/b50-shim-native-reference.json
           if-no-files-found: error
           retention-days: 30

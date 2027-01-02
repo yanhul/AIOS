@@ -124,3 +124,23 @@ nine-grant OS reference and a fresh isolated, one-grant native fixture as
 separate bounded invocations. The witness limit and all prior checks stay
 unchanged; fixture stores are never reused and no previously refused attempt
 is retried.
+
+## B50 — actual operational shim, real local cgroup and one-grant store
+
+Retain the existing B49.1 direct test and separately provision a new
+one-grant store, root-owned native staging package and exact signed review
+profile. A live, non-root fixture controller records the real local
+attempt. The **actual** operational shim reads the authentic handoff and
+profile, seals the exact policy, obtains K/W's distinct-owner descriptors,
+and execs the pinned native C launcher inside a real transient systemd
+scope. The harmless local executable checks UID, no-new-privileges, absent
+authority FDs and removed synthetic local API token, then waits until the
+observer confirms the populated scope. The actual shim-retained scope
+must match live kernel membership and inode; only a retained kernel FD
+observation of populated zero permits this reference result. Replay and
+STOP checks remain real; W reservation remains, with no receipt.
+No Timon daemon is started: the root-owned profile's loopback API and
+unit name are fixture metadata only. No provider/model call, real repo
+write, durable Timon result, remote acceptance or production approval is
+claimed. The actual Timon daemon preflight, native profile integration,
+durable result/stop and independently administered custody remain HOLD.

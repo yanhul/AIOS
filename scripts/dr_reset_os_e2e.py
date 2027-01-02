@@ -69,10 +69,13 @@ def verify_systemd_process(uid,properties,status):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--openduet-helper",type=Path,required=True)
-    ap.add_argument("--native-only",action="store_true")
+    modes=ap.add_mutually_exclusive_group()
+    modes.add_argument("--native-only",action="store_true")
+    modes.add_argument("--shim-only",action="store_true")
     ap.add_argument("--timon-native-source",type=Path)
     args=ap.parse_args()
-    if args.native_only != (args.timon_native_source is not None):
+    native_mode=args.native_only or args.shim_only
+    if native_mode != (args.timon_native_source is not None):
         raise SystemExit("BLOCKED: native-only mode requires its exact source, ordinary reference mode does not")
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID","")):
         raise SystemExit("BLOCKED: only disposable GitHub Linux CI, never shared VPS")
@@ -208,7 +211,7 @@ def main():
             d=base/(role+"-socket");d.mkdir()
             os.chown(d,users[role].pw_uid,gid);d.chmod(0o2750)
             sockets[role]=d/"service.sock"
-        build(ROOT,base/"reference.zip")
+        build(ROOT,base/"reference.zip",native_staging=args.shim_only)
         lib.mkdir()
         with zipfile.ZipFile(base/"reference.zip") as z:z.extractall(lib)
         for p in lib.rglob("*"):p.chmod(0o755 if p.is_dir() else 0o644)
@@ -279,7 +282,7 @@ def main():
         grants.append(sign("owner","witness-fixture-grant",dict(store=store,issuer="issuer",permit=rp2["id"],permit_digest=digest(rp2),expires=now+270)))
 
         assert len(grants)==9
-        if args.native_only:
+        if native_mode:
             # B49: real signed public-writer graph, no provider. The local Git
             # fixture pins exact bytes; native executable is the reviewed Timon C.
             from core.vnext_repo_decision import ORCHESTRA_COMMIT,ORCHESTRA_TREE,ORACLE_DIGEST
@@ -360,7 +363,7 @@ def main():
         no(ask("owner",{"op":"receiver-enroll","args":[new_descriptor,new_owner]},"witness"))
         no(ask("receiver",{"op":"checkpoint","args":["issuer","p1","b"*64]},"witness"))
         no(ask("receiver",{"op":"reserve_receiver","args":[store,"c"*64,"receiver",rbody["instance"],"d"*64]},"witness"))
-        if args.native_only:
+        if native_mode:
             # Three actual OS role UIDs own the native admission. The test
             # receiver connects to the real kernel and passes its exact SCM_RIGHTS
             # grant into the pinned Timon native executable. No daemon/provider
@@ -411,10 +414,17 @@ def main():
         for fd in (*fds,mem):os.set_inheritable(fd,True)
         os.execve(launcher,[launcher,"--policy",f"/proc/self/fd/{mem}","--",backend,*map(str,(*fds,mem))],env)
     """
-            from textwrap import dedent
-            result=run("receiver",dedent(native_probe),sockets["kernel"],users["kernel"].pw_uid,users["witness"].pw_uid,native,benign,
-                data=json.dumps({"request":request,"submission":nsub}))
-            assert result=="ACTUAL_KW_NATIVE_EXEC_NO_AUTHORITY_FDS",result
+            if args.shim_only:
+                from scripts.dr_reset_native_shim_e2e import run_shim_probe
+                shim_result=run_shim_probe(base=base,lib=lib,native=native,receiver=users["receiver"],
+                    receiver_dir=dirs["receiver"],receiver_root=receiver_root,config=config,
+                    plan_envelope=sign("owner","repo-review-plan",np_plan),sub=nsub,role_argv=role_argv,cmd=cmd)
+                result=shim_result["native_marker"]
+            else:
+                from textwrap import dedent
+                result=run("receiver",dedent(native_probe),sockets["kernel"],users["kernel"].pw_uid,users["witness"].pw_uid,native,benign,
+                    data=json.dumps({"request":request,"submission":nsub}))
+                assert result=="ACTUAL_KW_NATIVE_EXEC_NO_AUTHORITY_FDS",result
             no(ask("receiver",{"request":request}))
             nquery=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":neffect,"operation":nop,"receiver_instance":rbody["instance"]})
             nstat=ok(ask("receiver",{"request":nquery}))
@@ -426,6 +436,9 @@ def main():
                 "binary_sha256":sha(native.read_bytes()),"native_child_marker":result,"role_uids":{r:users[r].pw_uid for r in ("kernel","witness","receiver")},
                 "remote_acceptance":"UNKNOWN","provider_requests":0,"timon_daemon":"NOT_RUN","operational_shim":"NOT_RUN","receipt":"ABSENT","production":"HOLD"}
             assert actual_count()==0
+            if args.shim_only:
+                native_result={**native_result,**shim_result,"operational_shim":"ACTUAL","receipt":"ABSENT",
+                               "replay_denied":True,"stop_retained":True}
             print(json.dumps(native_result,sort_keys=True))
             return
         # Kernel can bind the enrolled identity to a signed graph contract,
