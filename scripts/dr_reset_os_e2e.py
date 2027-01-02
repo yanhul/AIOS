@@ -72,9 +72,14 @@ def main():
     modes=ap.add_mutually_exclusive_group()
     modes.add_argument("--native-only",action="store_true")
     modes.add_argument("--shim-only",action="store_true")
+    modes.add_argument("--daemon-only",action="store_true")
     ap.add_argument("--timon-native-source",type=Path)
+    ap.add_argument("--timon-runtime-source",type=Path)
+    ap.add_argument("--node-binary",type=Path)
     args=ap.parse_args()
-    native_mode=args.native_only or args.shim_only
+    native_mode=args.native_only or args.shim_only or args.daemon_only
+    if args.daemon_only != bool(args.timon_runtime_source and args.node_binary) or (not args.daemon_only and (args.timon_runtime_source or args.node_binary)):
+        raise SystemExit("BLOCKED: daemon-only requires exact built runtime and Node binary")
     if native_mode != (args.timon_native_source is not None):
         raise SystemExit("BLOCKED: native-only mode requires its exact source, ordinary reference mode does not")
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9]+",os.environ.get("GITHUB_RUN_ID","")):
@@ -211,7 +216,7 @@ def main():
             d=base/(role+"-socket");d.mkdir()
             os.chown(d,users[role].pw_uid,gid);d.chmod(0o2750)
             sockets[role]=d/"service.sock"
-        build(ROOT,base/"reference.zip",native_staging=args.shim_only)
+        build(ROOT,base/"reference.zip",native_staging=args.shim_only or args.daemon_only)
         lib.mkdir()
         with zipfile.ZipFile(base/"reference.zip") as z:z.extractall(lib)
         for p in lib.rglob("*"):p.chmod(0o755 if p.is_dir() else 0o644)
@@ -383,6 +388,22 @@ def main():
             request=sign("receiver","receiver-exec-public-timon",nb)
             no(ask("worker",{"request":request}))
             no(ask("receiver",{"request":sign("receiver","receiver-start-public-timon",nb)}))
+            if args.daemon_only:
+                from scripts.dr_reset_timon_daemon_e2e import run_daemon_probe
+                daemon_result=run_daemon_probe(base=base,lib=lib,native=native,receiver=users["receiver"],
+                    receiver_dir=dirs["receiver"],receiver_root=receiver_root,config=config,
+                    plan_envelope=sign("owner","repo-review-plan",np_plan),sub=nsub,
+                    source_git=nr/".git",prompt=prompt,timon_source=args.timon_runtime_source,
+                    node_path=args.node_binary,role_argv=role_argv,cmd=cmd)
+                nquery=sign("receiver","receiver-reconciliation-status",{"store":store,"effect":neffect,
+                    "operation":nop,"receiver_instance":rbody["instance"]})
+                nstat=ok(ask("receiver",{"request":nquery}))
+                assert nstat["reserved"] is False and nstat["state"]=="SUBMITTING" and nstat["receipt"] is None
+                assert ok(operator("owner","graph-stop-witness",sign("owner","mission-graph-stop",
+                    {"store":store,"graph":digest(ng)})))["state"]=="STOPPED_WITNESSED"
+                assert actual_count()==0
+                print(json.dumps({**daemon_result,"reservation":"ABSENT","receipt":"ABSENT","stop_retained":True},sort_keys=True))
+                return
             # This direct test driver is intentionally NOT the operational shim.
             # It receives the real grant and verifies its bindings before invoking
             # the harmless compiled backend. The provider and durable result path

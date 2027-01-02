@@ -155,7 +155,7 @@ jobs:
     # Never run for PRs, manual dispatch, another ref, or a shared VPS.
     if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dot/aios-dr-reset') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -196,6 +196,21 @@ jobs:
         run: |
           set -o pipefail
           sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e --shim-only --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" | tee "$RUNNER_TEMP/b50-shim-native-reference.json"
+      - name: Prepare exact Timon daemon dependencies and build (no provider)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22.24.0'
+          cache: npm
+          cache-dependency-path: .b49-timon-native/orchestrator/package-lock.json
+      - name: Build pinned Timon daemon
+        working-directory: .b49-timon-native/orchestrator
+        run: |
+          npm ci --include=dev
+          npm run build
+      - name: Exercise actual Timon daemon native-profile preparation (no spawn)
+        run: |
+          set -o pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_os_e2e --daemon-only --openduet-helper "$GITHUB_WORKSPACE/.b26-openduet/scripts/aios-task-control.py" --timon-native-source "$GITHUB_WORKSPACE/.b49-timon-native/native/timon-fence/timon-fence.c" --timon-runtime-source "$GITHUB_WORKSPACE/.b49-timon-native" --node-binary "$(command -v node)" | tee "$RUNNER_TEMP/b51-timon-daemon-reference.json"
       - name: Exercise actual loopback SSH measurement with separate UIDs
         run: |
           set -o pipefail
@@ -215,5 +230,6 @@ jobs:
             ${{ runner.temp }}/b48-native-scope-reference.json
             ${{ runner.temp }}/b49-kw-native-reference.json
             ${{ runner.temp }}/b50-shim-native-reference.json
+            ${{ runner.temp }}/b51-timon-daemon-reference.json
           if-no-files-found: error
           retention-days: 30

@@ -144,3 +144,24 @@ unit name are fixture metadata only. No provider/model call, real repo
 write, durable Timon result, remote acceptance or production approval is
 claimed. The actual Timon daemon preflight, native profile integration,
 durable result/stop and independently administered custody remain HOLD.
+
+## B51 — actual daemon preflight and protected-agent preparation, no spawn
+
+In a fresh one-grant disposable store, build the exact reviewed Timon
+commit and copy it with its Git identity and lockfile dependencies into
+a root-owned runtime on disk. Use the exact CI Node release, root-owned
+native launcher, signed native profile and the enrolled receiver's real
+systemd user manager. The distinct user's slice blocks non-loopback
+traffic, and a kernel-refused connect to a reserved TEST-NET address
+must be observed before proceeding. Start the actual local daemon
+with only explicitly allowed native settings. Exercise the existing
+PublicWriterCLI.prepare (including real strict host doctor/preflight)
+against the daemon and check the protected agent exists and the daemon
+has zero mission rows. The actual W reservation and receipt remain
+absent and owner STOP is retained.
+
+There is no spawn, provider call, synthetic provider response, generated
+artifact or invented durable result. The live provider route, launch
+integration with daemon's actual queue and durable result/stop plus
+independent external custody still require qualification. No production
+or deployment claim follows.
