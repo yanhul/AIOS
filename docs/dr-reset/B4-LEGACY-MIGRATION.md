@@ -127,3 +127,19 @@ specialized domains (PCB/physical RX50, Android, research, MiniMind etc.)
 remain BLOCKED, not falsely marked migrated/available. B5 must still qualify
 real separate principals, socket, independent witness and verifier, host
 limits and full dependency lock. No deployment or main merge authorized.
+
+## B46 — TRY proposal declaration compatibility
+
+The public TRY manifest at `cfe92d7efc6ee399cb0c63d67db80934f029f95f`,
+`aios/workload.json` (Git blob `3ad6279ef585cc7ee19448863ba58c581a9b45f6`),
+declares five additional verification labels beyond the four in the reviewed
+AIOS catalog. Its exact bytes previously failed the data-only proposal parser.
+Recognize only these five known declaration labels for `try.research@1`
+proposals; unknown and cross-capability labels still fail closed. The catalog,
+catalog digest, verification requirements and activation rules are unchanged.
+The additional labels are not verification evidence, authorization, new
+terminal conditions or an activation route. The CLI still returns BLOCKED with
+`authority=NONE`; it never executes the adapter or reads legacy receipts.
+The regression includes the exact public manifest bytes, an inert adapter
+fixture, digest mismatch, unknown labels and the retired CLI's nonexecution.
+No TRY research, external provider, trading or fresh held-out evaluation runs.

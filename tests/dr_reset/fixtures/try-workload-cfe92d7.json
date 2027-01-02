@@ -1,0 +1,14 @@
+{
+  "protocol_version": 1,
+  "capability": "try.research@1",
+  "owner": "yanhul/try",
+  "aios_authority": "yanhul/AIOS",
+  "role": "capability_workload",
+  "adapter": "aios/adapter.py",
+  "entrypoint": "execute",
+  "terminal_states": ["PASS", "EDGE_FOUND", "NO_EDGE_FOUND", "INCONCLUSIVE", "BLOCKED"],
+  "verification_classes": ["regression_tests", "locked_validation", "locked_oos", "provenance", "locked_dataset", "research_pipeline", "IS", "validation_gate", "OOS"],
+  "durable_loop": ["OBSERVE", "DECIDE", "ACT", "VERIFY", "PERSIST", "RESUME"],
+  "agent_may_modify_policy": false,
+  "agent_may_modify_terminal_conditions": false
+}

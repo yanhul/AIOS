@@ -41,6 +41,13 @@ VERIFICATION = {
     "minimind.model@1":{"artifact_lineage","independent_evaluation","locked_holdout","provenance"},
     "software.audit@1":{"report_contract","regression_tests","provenance"},
 }
+# Additional descriptive labels from the actual legacy TRY declaration at
+# cfe92d7efc6ee399cb0c63d67db80934f029f95f (aios/workload.json). They do not
+# amend the normative catalog's verification requirements or qualify evidence.
+# Admit them only for an inert, exact-byte legacy proposal for this capability.
+PROPOSAL_ONLY_VERIFICATION_LABELS = {
+    "try.research@1":{"locked_dataset","research_pipeline","IS","validation_gate","OOS"},
+}
 MAX_MANIFEST = 12*1024
 MAX_ADAPTER = 24*1024
 MAX_HISTORY = 24*1024
@@ -96,7 +103,8 @@ def manifest_data(workload,manifest):
     if type(terminal) is not list or not terminal or any(type(t) is not str or t not in terminals for t in terminal):
         raise ValueError("invalid manifest terminal states")
     verification=body.get("verification_classes")
-    if type(verification) is not list or not verification or any(type(v) is not str or v not in VERIFICATION[capability] for v in verification):
+    allowed_labels=VERIFICATION[capability] | PROPOSAL_ONLY_VERIFICATION_LABELS.get(capability,set())
+    if type(verification) is not list or not verification or any(type(v) is not str or v not in allowed_labels for v in verification):
         raise ValueError("invalid manifest verification classes")
     if not isinstance(body.get("entrypoint"),str) or body["entrypoint"]!="execute":
         raise ValueError("unsupported legacy entrypoint")
