@@ -60,10 +60,13 @@ def test_remote_witness_failure_does_not_fallback(monkeypatch):
 def test_qualification_job_is_reference_only():
     root=Path(__file__).resolve().parents[2]
     y=(root/".github/workflows/ci.yml").read_text()
-    assert "github.event_name == 'push' && github.ref == 'refs/heads/dot/aios-dr-reset'" in y
     import re, yaml
     jobs=yaml.safe_load(y)["jobs"]
     assert len(jobs)==4 and "vnext-os-qualification" in jobs
+    assert jobs["vnext-os-qualification"]["if"] == (
+        "${{ github.event_name == 'push' && "
+        "(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dot/aios-dr-reset') }}"
+    )
     assert all(re.fullmatch(r"[a-f0-9]{40}",s) for s in re.findall(r"uses: [^@]+@([^\s]+)",y))
     assert "persist-credentials: false" in y
     assert "--require-hashes --only-binary=:all:" in y
