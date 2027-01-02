@@ -273,7 +273,8 @@ def test_a_later_nonterminal_result_cannot_hide_behind_end_turn(reason,recovery,
 
 
 @pytest.mark.parametrize("configured",[None,"http://localhost:33002","http://127.0.0.1:33001","http://127.0.0.1:33002"])
-def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monkeypatch,configured):
+@pytest.mark.parametrize("path_ok",[True,False])
+def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monkeypatch,configured,path_ok):
     import os
     from pathlib import Path
     from types import SimpleNamespace
@@ -284,10 +285,18 @@ def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monk
     client.backend_profile=tmp_path/"profile"
     client.env["TIMON_API"]="http://127.0.0.1:33002"
     token=client.state/"daemon-token";token.write_text("fixture");token.chmod(0o600)
-    monkeypatch.setattr(client,"_git",lambda *a,**kw: TIMON_SHA if a[-1]=="HEAD" and a[0]=="rev-parse" else TIMON_TREE)
+    git_calls=[]
+    def git(*a,**kw):
+        git_calls.append(a)
+        return TIMON_SHA if a[-1]=="HEAD" and a[0]=="rev-parse" else TIMON_TREE
+    monkeypatch.setattr(client,"_git",git)
     monkeypatch.setattr(client,"_manager_pid",lambda:123)
     chosen="/opt/immutable-runtime/bin:/usr/bin"
-    monkeypatch.setattr("core.vnext_timon_stage.native_cli_path",lambda raw: raw.decode() if raw==chosen.encode() else pytest.fail("wrong path source"))
+    def checked(raw):
+        assert raw==chosen.encode()
+        if not path_ok:raise Denied("native executable path missing or mutable")
+        return raw.decode()
+    monkeypatch.setattr("core.vnext_timon_stage.native_cli_path",checked)
     proc_env={"PATH":chosen,"TIMON_STRICT_FREE_ONLY":"1","TIMON_MCP_HARD_ALLOWLIST":"1","TIMON_HOME":str(client.state),
         "TIMON_AIOS_PUBLIC_FENCE_PROFILE":str(client.backend_profile),"TIMON_RESOURCE_GUARD_ENABLED":"1",
         "TIMON_STRICT_RETAINING_ROUTE_ROOTS":str(ws.parent),"TIMON_API":client.env["TIMON_API"],"PORT":"33002"}
@@ -299,11 +308,15 @@ def test_native_preflight_requires_explicit_exact_orchestrator_url(tmp_path,monk
     monkeypatch.setattr(client,"_run",lambda *a,**kw:SimpleNamespace(stdout=json.dumps({"strictHostPreflight":{
         "enabled":True,"host":{"fence":"verified","mechanism":"landlock","abi":7,"systemd":"verified"}}}).encode()))
     monkeypatch.setattr(os,"statvfs",lambda _:SimpleNamespace(f_bavail=2**30,f_frsize=2))
-    if configured==client.env["TIMON_API"]:
+    if configured==client.env["TIMON_API"] and path_ok:
         client.preflight()
-        assert client.env["PATH"]==chosen
+        assert client.env["PATH"]==chosen and len(git_calls)==3
+    elif configured==client.env["TIMON_API"]:
+        with pytest.raises(Denied,match="native executable path"):client.preflight()
+        assert not git_calls
     else:
         with pytest.raises(Denied,match="orchestrator URL"):client.preflight()
+        assert not git_calls
 
 
 @pytest.mark.parametrize("payload",[

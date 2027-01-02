@@ -264,6 +264,7 @@ def native_cli_path(raw):
     import ambient PATH, accept relative search entries, or use a search path
     containing a non-root/writable parent or selected executable.
     """
+    stage="format"
     try:
         if not isinstance(raw,bytes) or not 0<len(raw)<=4096:raise ValueError
         path=raw.decode("utf-8")
@@ -276,7 +277,7 @@ def native_cli_path(raw):
             current=Path("/")
             pending=list(location.parts[1:]);links=0
             root=current.lstat()
-            if root.st_uid!=0 or not stat.S_ISDIR(root.st_mode) or root.st_mode&0o022:raise ValueError
+            if root.st_uid!=0 or not stat.S_ISDIR(root.st_mode) or root.st_mode&0o022:raise ValueError("root")
             while pending:
                 part=pending.pop(0)
                 if part=="..":
@@ -284,10 +285,10 @@ def native_cli_path(raw):
                     continue
                 candidate=current/part
                 st=candidate.lstat()
-                if st.st_uid!=0:raise ValueError
+                if st.st_uid!=0:raise ValueError("owner")
                 if stat.S_ISLNK(st.st_mode):
                     links+=1
-                    if links>40:raise ValueError
+                    if links>40:raise ValueError("link-limit")
                     target=candidate.readlink()
                     if target.is_absolute():
                         if target.anchor!="/":raise ValueError
@@ -298,22 +299,26 @@ def native_cli_path(raw):
                     if len(pending)>512:raise ValueError
                     continue
                 if executable and not pending:
-                    if not stat.S_ISREG(st.st_mode) or st.st_mode&0o022 or not st.st_mode&0o111:raise ValueError
-                elif not stat.S_ISDIR(st.st_mode) or st.st_mode&0o022:raise ValueError
+                    if not stat.S_ISREG(st.st_mode) or st.st_mode&0o022 or not st.st_mode&0o111:raise ValueError("file-mode")
+                elif not stat.S_ISDIR(st.st_mode) or st.st_mode&0o022:raise ValueError("directory-mode")
                 current=candidate
             if executable and not stat.S_ISREG(current.lstat().st_mode):raise ValueError
-        for entry in entries:
+        for index,entry in enumerate(entries):
+            stage="entry-"+str(index)
             directory=Path(entry)
             if not entry or not directory.is_absolute() or str(directory)!=entry or ".." in directory.parts or directory==Path("/"):
                 raise ValueError
             controlled(directory)
         for executable in ("node","opencode","git"):
+            stage="tool-"+executable
             selected=shutil.which(executable,path=path)
-            if not selected:raise ValueError
+            if not selected:raise ValueError("not-found")
             controlled(Path(selected),executable=True)
         return path
     except (OSError,ValueError,UnicodeError,RuntimeError) as exc:
-        raise Denied("native executable path missing or mutable") from exc
+        reason=exc.args[0] if type(exc) is ValueError and exc.args and exc.args[0] in ("root","owner","directory-mode","file-mode","link-limit","not-found") else "invalid"
+        # Only bounded labels, never a caller-controlled path or OS error text.
+        raise Denied("native executable path missing or mutable: "+stage+"/"+reason) from exc
 
 
 # Derived from the pinned Timon anonymousFreeProcessEnv, missionIdentityEnv
@@ -519,10 +524,6 @@ class TimonCLI:
         return int(p.stdout.strip())
 
     def preflight(self):
-        source_pin=getattr(self,"source_pin",(TIMON_SHA,TIMON_TREE))
-        if self._git("rev-parse","HEAD",cwd=self.repo)!=source_pin[0] or self._git("rev-parse","HEAD^{tree}",cwd=self.repo)!=source_pin[1]:
-            raise Denied("Timon exact source mismatch")
-        self._git("diff","--quiet","HEAD",cwd=self.repo)
         # Explicitly verify the deployed user-service, not old port 3000.
         pid=self._manager_pid()
         if pid<=0:
@@ -543,6 +544,10 @@ class TimonCLI:
             # The authenticated daemon's immutable tools (especially OpenCode)
             # may not be on the ordinary system PATH used for legacy clients.
             self.env["PATH"]=native_cli_path(env.get(b"PATH",b""))
+        source_pin=getattr(self,"source_pin",(TIMON_SHA,TIMON_TREE))
+        if self._git("rev-parse","HEAD",cwd=self.repo)!=source_pin[0] or self._git("rev-parse","HEAD^{tree}",cwd=self.repo)!=source_pin[1]:
+            raise Denied("Timon exact source mismatch")
+        self._git("diff","--quiet","HEAD",cwd=self.repo)
         require_approved_workspace(self.workspace,env.get(b"TIMON_STRICT_RETAINING_ROUTE_ROOTS",b"").decode())
         token=self.state/"daemon-token"
         if not token.is_file() or stat.S_IMODE(token.stat().st_mode)!=0o600:

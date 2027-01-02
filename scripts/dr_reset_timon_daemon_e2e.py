@@ -94,7 +94,10 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
         raise RuntimeError("unexpected Node release")
     opencode=bindir/"opencode";shutil.copyfile(Path(opencode_path).resolve(strict=True),opencode);opencode.chmod(0o555)
     if sha(opencode)!="7df4e4136301f16589b0f30bf91a61380fca5f8ef22dd36570f5ebe1d4ec802c":raise RuntimeError("OpenCode binary digest mismatch")
-    path=str(bindir)+":/usr/local/bin:/usr/bin:/bin"
+    # Hosted runner /usr/local can be writable to groups or contain
+    # runner-installed tools. Only the immutable copied runtime and distro
+    # tool directory are needed; never relax native_cli_path validation.
+    path=str(bindir)+":/usr/bin"
     shim=lib/"scripts/dr_reset_timon_backend_shim.py"
     plan=base/"daemon-plan.json";plan.write_text(json.dumps(plan_envelope));plan.chmod(0o644)
     profile=base/"daemon-profile.json"

@@ -68,3 +68,12 @@ counts/finite attempt states, never provider data or credentials.
 
 CI on ordinary push runs only no-inference actual preparation using this
 same factory; a new mission requires a separate explicit approval.
+
+B52.3: push CI 53352435090 confirmed the new tests (2,437 passed,
+20 skipped, 15 subtests) but correctly refused a mutable/missing executable
+search path before provider use; native reference preparation did not pass.
+The disposable CI daemon now searches only its immutable runtime copy
+and /usr/bin, excluding hosted-runner /usr/local paths. Verify the daemon
+PATH before even invoking native Git commands. Refusals include only safe,
+bounded search-entry/tool and reason labels. The exact failing path is
+not independently established from the earlier generic diagnostic.
