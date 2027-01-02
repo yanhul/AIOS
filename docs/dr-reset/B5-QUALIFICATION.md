@@ -165,3 +165,14 @@ artifact or invented durable result. The live provider route, launch
 integration with daemon's actual queue and durable result/stop plus
 independent external custody still require qualification. No production
 or deployment claim follows.
+
+B51.1: the first run stopped before daemon startup because the cgroup
+IP-filter probe did not prove egress denial. Preserve that failure; it
+does not establish whether the filter or probe was at fault. Replace the
+probe environment with an independently verified systemd PrivateNetwork
+namespace for the uniquely created receiver user manager. Require a
+different kernel namespace identity, only a live loopback interface, no
+non-loopback routes, and actual refused IPv4/IPv6 TEST-NET connections.
+The daemon PID and preparation client must use that exact namespace.
+The transient override is limited to this disposable CI user's manager
+and removed during cleanup. Any unverified condition refuses startup.

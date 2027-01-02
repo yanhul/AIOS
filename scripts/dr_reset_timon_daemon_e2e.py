@@ -1,7 +1,7 @@
 """B51: actual pinned Timon daemon preflight and protected agent creation.
 
 Only the disposable CI receiver identity. No spawn, model, provider call or
-application result. A slice denies non-loopback networking before startup.
+application result. A verified private loopback-only namespace isolates the manager.
 """
 import hashlib
 import json
@@ -43,7 +43,6 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     if uid<=0:raise RuntimeError("non-root receiver required")
     op=sub["operation"];agent="aios-fenced-"+op[:24]
     unit="timon-ci-"+uuid.uuid4().hex[:8]+".service"
-    slice_name=f"user-{uid}.slice"
     runtime=Path(f"/run/user/{uid}");bus=runtime/"bus"
     if runtime.exists():raise RuntimeError("receiver user manager must be fresh")
     def private_dir(p):
@@ -102,29 +101,59 @@ def _run_daemon_probe(*,disk,base,lib,native,receiver,receiver_dir,receiver_root
     manager_env=[f"XDG_RUNTIME_DIR={runtime}",f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}"]
     manager=["/usr/sbin/runuser","-u",user,"--","/usr/bin/env",*manager_env]
     started=linger=False
+    manager_unit=f"user@{uid}.service"
+    dropdir=Path("/run/systemd/system")/(manager_unit+".d")
+    dropin=dropdir/"80-aios-ci-private-network.conf"
+    configured=False
     try:
+        current=cmd(["systemctl","show",manager_unit,"-p","MainPID","--value"]).stdout.strip()
+        if current not in ("0","") or dropdir.exists():
+            raise RuntimeError("fresh private user manager required")
+        dropdir.mkdir(mode=0o755)
+        dropin.write_text("[Service]\nPrivateNetwork=yes\n")
+        dropin.chmod(0o644);configured=True
+        cmd(["systemctl","daemon-reload"])
         cmd(["loginctl","enable-linger",user]);linger=True
         until=time.monotonic()+25
         while time.monotonic()<until:
             if bus.is_socket() and bus.stat().st_uid==uid:break
             time.sleep(.1)
         else:raise RuntimeError("receiver user manager bus unavailable")
-        cmd(["systemctl","set-property","--runtime",slice_name,"IPAddressDeny=any","IPAddressAllow=localhost"])
-        # Prove the enforced egress denial rather than trusting a unit option.
-        # Reserved TEST-NET destination: no payload or credential is sent.
+        # Prove the actual user manager is in a fresh, loopback-only
+        # namespace before launching any daemon or CLI.
+        mpid=int(cmd(["systemctl","show",manager_unit,"-p","MainPID","--value"]).stdout.strip())
+        if mpid<=1 or Path(f"/proc/{mpid}").stat().st_uid!=uid:
+            raise RuntimeError("wrong actual user-manager process")
+        ns=Path(f"/proc/{mpid}/ns/net")
+        ns_identity=os.readlink(ns)
+        if ns_identity==os.readlink("/proc/self/ns/net"):
+            raise RuntimeError("user manager network namespace is not private")
+        enter=["/usr/bin/nsenter","--net="+str(ns),"--"]
+        links=json.loads(cmd([*enter,"/usr/sbin/ip","-j","link","show"]).stdout)
+        if [v["ifname"] for v in links]!=["lo"] or "UP" not in links[0].get("flags",[]):
+            raise RuntimeError("private namespace contains unexpected interface")
+        for family in ("-4","-6"):
+            routes=json.loads(cmd([*enter,"/usr/sbin/ip","-j",family,"route","show"]).stdout)
+            if any(r.get("dev")!="lo" or r.get("dst")=="default" for r in routes):
+                raise RuntimeError("private namespace contains non-loopback route")
+        manager=[*enter,*manager]
+        # Verify actual kernel non-loopback refusal in this exact namespace.
         net_probe="""
 import errno,socket
-s=socket.socket();s.settimeout(2)
-try:s.connect(('192.0.2.1',443))
-except OSError as e:
-    if e.errno not in (errno.EACCES,errno.EPERM):raise RuntimeError('kernel egress denial not observed') from e
-else:raise RuntimeError('external connect unexpectedly succeeded')
-finally:s.close()
+for family,address in ((socket.AF_INET,('192.0.2.1',443)),(socket.AF_INET6,('2001:db8::1',443,0,0))):
+    try:
+        with socket.socket(family) as s:
+            s.settimeout(2);s.connect(address)
+    except OSError as e:
+        if e.errno not in (errno.EACCES,errno.EPERM,errno.ENETUNREACH,errno.EHOSTUNREACH,errno.EAFNOSUPPORT):
+            raise RuntimeError('kernel non-loopback refusal not observed: errno='+str(e.errno)) from e
+    else:raise RuntimeError('external connect unexpectedly succeeded')
 print('EGRESS_DENIED',flush=True)
 """
-        check=cmd([*manager,"/usr/bin/systemd-run","--user","--quiet","--wait","--pipe","--collect",
-            "--unit=timon-ci-egress-"+uuid.uuid4().hex[:8]+".service","/usr/bin/python3","-c",net_probe])
-        if "EGRESS_DENIED" not in check.stdout.splitlines():raise RuntimeError("kernel egress proof absent")
+        check=subprocess.run([*manager,"/usr/bin/python3","-c",net_probe],env=ENV,
+            capture_output=True,text=True,timeout=10)
+        if check.returncode!=0 or check.stdout.strip()!="EGRESS_DENIED":
+            raise RuntimeError("private namespace egress refusal failed: "+check.stderr[-600:])
         denv={"PATH":path,"HOME":str(daemon_home),"USER":user,"LOGNAME":user,"LANG":"C.UTF-8","PORT":str(port),
             "TIMON_HOME":str(state),"TIMON_API":api,"TIMON_ORCH_URL":api,"TIMON_STRICT_FREE_ONLY":"1",
             "TIMON_MCP_HARD_ALLOWLIST":"1","TIMON_STRICT_RETAINING_ROUTE_ROOTS":str(workspace_parent),
@@ -137,12 +166,15 @@ print('EGRESS_DENIED',flush=True)
             *[f"{k}={v}" for k,v in denv.items()],node,release/"orchestrator/dist/index.js"])
         until=time.monotonic()+45
         while time.monotonic()<until:
-            try:
-                with socket.create_connection(("127.0.0.1",port),timeout=.2):pass
-                if (state/"daemon-token").is_file():break
-            except OSError:pass
+            ready=subprocess.run([*enter,"/usr/bin/python3","-c",
+                "import socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),timeout=.2);s.close()",str(port)],
+                env=ENV,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=1)
+            if ready.returncode==0 and (state/"daemon-token").is_file():break
             time.sleep(.2)
         else:raise RuntimeError("actual isolated Timon daemon not ready")
+        actual_pid=int(cmd([*manager,"/usr/bin/systemctl","--user","show",unit,"-p","MainPID","--value"]).stdout.strip())
+        if actual_pid<=1 or Path(f"/proc/{actual_pid}").stat().st_uid!=uid or os.readlink(f"/proc/{actual_pid}/ns/net")!=ns_identity:
+            raise RuntimeError("daemon not in verified private namespace")
         packet={"repo":str(release),"state":str(state),"workspace":str(workspace),"home":str(home),
             "git_dir":str(source_git),"prompt_hex":prompt.hex(),"plan":plan_envelope["body"],"profile":str(profile),
             "unit":unit,"api":api,"agent":agent,"path":path,"sub":sub}
@@ -168,16 +200,26 @@ roster=json.loads(client._run([client.cli,"list"]).stdout)
 assert len([a for a in roster if isinstance(a,dict) and a.get("name")==p["agent"]])==1
 print(json.dumps({"protected_agent_created":True,"source_base":base,"mission_rows":0,"preflight":"PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE","manager_pid":client._manager_pid()}))
 """
-        result=json.loads(subprocess.run(role_argv("receiver",worker_code),input=json.dumps(packet),env=ENV,
-            capture_output=True,text=True,timeout=100,check=True).stdout.strip())
-        if result["mission_rows"]!=0 or result["preflight"]!="PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE":
+        worker=subprocess.run([*enter,*role_argv("receiver",worker_code)],input=json.dumps(packet),env=ENV,
+            capture_output=True,text=True,timeout=100)
+        if worker.returncode:
+            last=worker.stderr.strip().splitlines()[-1:] or [""]
+            # Only the reviewed, static denial class can supply its reason.
+            reason=last[0] if last[0].startswith("core.vnext_authority.Denied:") and len(last[0])<240 else "see worker exit status"
+            raise RuntimeError("actual daemon preflight refused: "+reason+"; rc="+str(worker.returncode))
+        result=json.loads(worker.stdout.strip())
+        if result["mission_rows"]!=0 or result["preflight"]!="PASS_ACTUAL_TIMON_DAEMON_NATIVE_PROFILE" or result["manager_pid"]!=actual_pid:
             raise RuntimeError("actual preflight proof missing")
         return {**result,"status":"PASS_ACTUAL_TIMON_DAEMON_PREPARE_REFERENCE","timon_daemon":"ACTUAL",
             "provider_requests":0,"timon_result":"NOT_RUN","remote_acceptance":"NOT_RUN",
-            "egress_denied":True,"production":"HOLD"}
+            "egress_denied":True,"network_namespace":"ACTUAL_PRIVATE_LOOPBACK_ONLY","production":"HOLD"}
     finally:
         if started:
             subprocess.run([*manager,"/usr/bin/systemctl","--user","stop",unit],env=ENV,capture_output=True,timeout=20)
         if linger:
             subprocess.run(["loginctl","disable-linger",user],env=ENV,capture_output=True,timeout=15)
             subprocess.run(["loginctl","terminate-user",user],env=ENV,capture_output=True,timeout=15)
+        if configured:
+            subprocess.run(["systemctl","stop",manager_unit],env=ENV,capture_output=True,timeout=15)
+            dropin.unlink();dropdir.rmdir()
+            subprocess.run(["systemctl","daemon-reload"],env=ENV,capture_output=True,timeout=15)
