@@ -44,11 +44,20 @@ def set_passing_pytest(tmp_path, config):
     config["jobs"][0]["logSha256"] = hashlib.sha256(PASSED_LOG).hexdigest()
 
 
-def run(tmp_path, config, xml=XML, name="aios-full-suite.xml", bind=True):
+def run(tmp_path, config, xml=XML, name="aios-full-suite.xml", bind=True, log_digest=True):
     with zipfile.ZipFile(tmp_path / "tests.zip", "w") as archive:
         archive.writestr(name, xml)
+    digest = hashlib.sha256((tmp_path / "tests.zip").read_bytes()).hexdigest()
     if bind:
-        config["artifact"]["sha256"] = hashlib.sha256((tmp_path / "tests.zip").read_bytes()).hexdigest()
+        config["artifact"]["sha256"] = digest
+    path_log = tmp_path / "job.log"
+    old = path_log.read_bytes()
+    if log_digest and config["jobs"][0]["logSha256"] == hashlib.sha256(old).hexdigest():
+        old = re.sub(rb"^.*SHA256 digest of uploaded artifact zip is [a-f0-9]{64}\n", b"", old, flags=re.M)
+        updated = re.sub(rb"^(.*Artifact aios-full-suite-.*has been successfully uploaded!.*)$",
+                         lambda m: b"SHA256 digest of uploaded artifact zip is " + digest.encode() + b"\n" + m[0], old, flags=re.M)
+        path_log.write_bytes(updated)
+        config["jobs"][0]["logSha256"] = hashlib.sha256(updated).hexdigest()
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(config))
     return subprocess.run([sys.executable, str(SCRIPT), str(path)], text=True, capture_output=True)
@@ -63,7 +72,7 @@ def test_cli_counts_hashes_and_identity(tmp_path, manifest):
     assert h["bundleSha256"] == hashlib.sha256(b"bundle").hexdigest()
     assert h["bundleBytes"] == 6
     assert result["ci"]["sha"] == manifest["candidate"]
-    assert result["ci"]["jobs"][0]["logSha256"] == hashlib.sha256(FULL_LOG).hexdigest()
+    assert result["ci"]["jobs"][0]["logSha256"] == hashlib.sha256((tmp_path / "job.log").read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("xml", [XML.replace(b'tests="3"', b'tests="4"'), XML.replace(b'<error/>', b'<error/><failure/>'), b"<broken>", b'<!DOCTYPE x>'+XML])

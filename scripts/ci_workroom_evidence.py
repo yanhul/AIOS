@@ -6,7 +6,7 @@ the bundle's commit graph. It reads local files and emits Workroom evidence v2.
 The expected artifact SHA256 is also caller-asserted. The supported full-suite
 log format is the pinned pytest step in .github/workflows/ci.yml with a count
 summary before the next GitHub Actions command group, with the finalized
-artifact upload name and ID in the same log. Other formats are refused.
+artifact upload name, ID and ZIP digest in the same upload step. Other formats are refused.
 Run/attempt/job IDs and expected log digests are caller-supplied provenance,
 not authenticated by this offline converter. Successful explicitly carried
 jobs remain labeled as prior-attempt jobs in the v2 display.
@@ -103,12 +103,19 @@ def read_reported(log_bytes):
 def check_artifact_upload(log_bytes, artifact):
     lines = [STAMP.sub("", line) for line in log_bytes.decode("utf-8").splitlines()]
     finalized = []
-    for line in lines:
+    step_start = 0
+    for i, line in enumerate(lines):
+        if line.startswith("##[group]Run "):
+            step_start = i
         match = re.fullmatch(r"Artifact (aios-full-suite-\S+) has been successfully uploaded! Final size is [0-9]+ bytes\. Artifact ID is ([0-9]+)", line)
         if match:
-            finalized.append((match[1], int(match[2])))
-    if finalized != [(artifact["name"], artifact["id"])]:
+            digests = [m[1] for prior in lines[step_start:i]
+                       if (m := re.fullmatch(r"SHA256 digest of uploaded artifact zip is ([a-f0-9]{64})", prior))]
+            finalized.append((match[1], int(match[2]), digests))
+    if [(name, ident) for name, ident, _ in finalized] != [(artifact["name"], artifact["id"])]:
         raise ValueError("full-suite log artifact upload name/ID mismatch or ambiguity")
+    if finalized[0][2] != [artifact["sha256"]]:
+        raise ValueError("full-suite log artifact ZIP digest mismatch or ambiguity")
 
 
 def hash_file(path):

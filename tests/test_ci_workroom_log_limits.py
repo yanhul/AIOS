@@ -43,6 +43,7 @@ class CIWorkroomLogLimits(unittest.TestCase):
                 (directory / "job.log").write_bytes(data)
                 config["jobs"][0]["logSha256"] = hashlib.sha256(data).hexdigest()
                 return evidence.convert(config, directory)
+            log = log.replace(b"Artifact aios-full-suite-", b"SHA256 digest of uploaded artifact zip is " + config["artifact"]["sha256"].encode() + b"\nArtifact aios-full-suite-")
             with patch.object(evidence, "MAX_LOG_BYTES", len(log), create=True):
                 result = convert(log)
                 self.assertEqual(result["handoff"]["checkedPass"], 1)
