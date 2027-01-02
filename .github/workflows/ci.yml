@@ -183,6 +183,10 @@ jobs:
         run: |
           set -o pipefail
           sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_ssh_e2e | tee "$RUNNER_TEMP/b25-ssh-reference.json"
+      - name: Exercise actual native cgroup scope observation (no provider)
+        run: |
+          set -o pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_RUN_ID "$(command -v python)" -m scripts.dr_reset_cgroup_scope_e2e | tee "$RUNNER_TEMP/b48-native-scope-reference.json"
       - name: Publish model-free Linux evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -191,5 +195,6 @@ jobs:
           path: |
             ${{ runner.temp }}/b5-linux-reference.json
             ${{ runner.temp }}/b25-ssh-reference.json
+            ${{ runner.temp }}/b48-native-scope-reference.json
           if-no-files-found: error
           retention-days: 30

@@ -75,3 +75,23 @@ and never runs on a shared VPS. Its verdict remains reference-only.
 The registered-domain Product E2E HOLD and main-only F7 attestation scope
 are unchanged. No production qualification or merge is established by this
 workflow change.
+
+## B48 — actual native scope observation, no provider
+
+The source tests previously used synthetic cgroup files to exercise
+scope identity and population. The review/main disposable Linux reference
+job now launches only a harmless, fresh systemd scope under the original
+non-root runner UID. It verifies real mission membership and the actual
+cgroup inode independently, retains the kernel events descriptor using
+the existing ScopeObserver, rejects wrong mission and inode, and releases
+the child only after observing that the scope is populated. An actual
+kernel populated-zero observation is required; disappearance or a missing
+scope is not success. The dedicated evidence record is included in the
+Linux reference artifact. Failure is not converted to skip or PASS.
+
+This is the native OS observation gate, not a provider-launch qualification.
+The script never starts Timon, obtains a permit, executes model output,
+writes production state or contacts a provider. The separate native
+launcher, durable Timon result/cancellation, independently administered
+custody and host deployment gates remain HOLD. It refuses execution on
+the ordinary developer host and uses only the disposable CI runner.
